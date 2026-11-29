@@ -33,9 +33,23 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
 
 # vercel
 .vercel
+
+# AI Model large weights, datasets & release archives
+ananta_research_ai/foundation_model/
+ananta_research_ai/models/
+ananta_research_ai/datasets/
+ananta_research_ai/data/
+ananta_research_ai/wheels/
+ananta_research_ai/reports/
+*_release.zip
+*.safetensors
+*.safetensors.part*
+__pycache__/
+*.pyc
 .admin_data/
 
 # typescript

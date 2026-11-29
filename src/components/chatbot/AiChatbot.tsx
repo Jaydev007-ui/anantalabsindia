@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Bot, 
@@ -25,6 +26,7 @@ import { LeadConfirmationModal } from './LeadConfirmationModal';
 import { SupportedLanguage } from '@/lib/ai/multilingual';
 
 export default function AiChatbot() {
+  const pathname = usePathname();
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [messages, setMessages] = useState<MessageProps[]>([]);
@@ -221,6 +223,10 @@ export default function AiChatbot() {
       handleSendMessage(lastUser.content);
     }
   };
+
+  if (pathname?.startsWith('/chetak')) {
+    return null;
+  }
 
   return (
     <>

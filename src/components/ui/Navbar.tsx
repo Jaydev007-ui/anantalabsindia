@@ -11,6 +11,7 @@ const navItems = [
   { name: "Capabilities", href: "#capabilities" },
   { name: "Patents", href: "#patents" },
   { name: "Research Hub", href: "/research" },
+  { name: "Chetak AI", href: "/chetak" },
   { name: "Contact", href: "#contact" },
 ];
 

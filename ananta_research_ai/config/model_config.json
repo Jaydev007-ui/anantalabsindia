@@ -1,0 +1,92 @@
+{
+  "model_name": "ANANTA RESEARCH AI",
+  "model_id": "ananta-research-ai-v1",
+  "version": "1.0.0",
+  "foundation_model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "architecture": "Qwen2ForCausalLM",
+  "license": "Apache-2.0",
+  "commercial_use_permitted": true,
+  "hardware_requirements": {
+    "min_vram_gb": 3.5,
+    "recommended_vram_gb": 4.0,
+    "min_system_ram_gb": 8.0,
+    "recommended_system_ram_gb": 16.0,
+    "quantization_support": ["none-fp16", "none-bf16", "4bit-bitsandbytes", "8bit-bitsandbytes"]
+  },
+  "lora_config": {
+    "r": 16,
+    "lora_alpha": 32,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ],
+    "lora_dropout": 0.05,
+    "bias": "none",
+    "task_type": "CAUSAL_LM"
+  },
+  "training_hyperparameters": {
+    "learning_rate": 2e-4,
+    "batch_size": 2,
+    "gradient_accumulation_steps": 4,
+    "warmup_ratio": 0.05,
+    "weight_decay": 0.01,
+    "lr_scheduler_type": "cosine",
+    "max_seq_length": 1024,
+    "optimizer": "adamw_torch",
+    "fp16": false,
+    "logging_steps": 10,
+    "save_strategy": "steps",
+    "save_steps": 100,
+    "evaluation_strategy": "steps",
+    "eval_steps": 100
+  },
+  "benchmark_comparison": {
+    "evaluated_models": [
+      {
+        "name": "Qwen/Qwen2.5-0.5B-Instruct",
+        "params": "0.49B",
+        "license": "Apache 2.0",
+        "math_reasoning_score": 9.2,
+        "scientific_qa_score": 9.1,
+        "vram_training_gb": 3.2,
+        "commercial_use": "Approved",
+        "verdict": "Selected as optimal foundation model"
+      },
+      {
+        "name": "SmolLM2-360M-Instruct",
+        "params": "0.36B",
+        "license": "Apache 2.0",
+        "math_reasoning_score": 6.8,
+        "scientific_qa_score": 7.1,
+        "vram_training_gb": 2.6,
+        "commercial_use": "Approved",
+        "verdict": "Lower mathematical and formal reasoning density"
+      },
+      {
+        "name": "Qwen/Qwen2.5-1.5B-Instruct",
+        "params": "1.54B",
+        "license": "Apache 2.0",
+        "math_reasoning_score": 9.5,
+        "scientific_qa_score": 9.4,
+        "vram_training_gb": 6.5,
+        "commercial_use": "Approved",
+        "verdict": "Exceeds 4GB VRAM without aggressive CPU offloading in full LoRA"
+      },
+      {
+        "name": "microsoft/Phi-3.5-mini-instruct",
+        "params": "3.82B",
+        "license": "MIT",
+        "math_reasoning_score": 9.4,
+        "scientific_qa_score": 9.3,
+        "vram_training_gb": 12.0,
+        "commercial_use": "Approved",
+        "verdict": "Significantly exceeds local 4GB VRAM hardware capacity"
+      }
+    ]
+  }
+}

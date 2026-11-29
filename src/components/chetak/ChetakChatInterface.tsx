@@ -1,0 +1,1264 @@
+"use client";
+
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import Link from "next/link";
+import {
+  Plus,
+  Send,
+  Square,
+  Paperclip,
+  X,
+  Copy,
+  Check,
+  Download,
+  FileText,
+  FileSpreadsheet,
+  FileCode2,
+  Printer,
+  Trash2,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  Sparkles,
+  BookOpen,
+  Calculator,
+  FileCheck2,
+  ArrowLeft,
+  Cpu,
+  AlertCircle,
+  MessageSquare,
+  Globe,
+  ExternalLink,
+  CheckCircle2,
+} from "lucide-react";
+import ChetakMarkdown from "./ChetakMarkdown";
+import {
+  ensureSilentSynthesisRuntime,
+  streamChetakScientificRefinement,
+} from "@/lib/chetakSynthesis";
+
+type ChatMode = "general" | "research" | "document" | "math_code";
+type ExportFormat = "docx" | "pdf" | "tex" | "csv" | "md" | "txt" | "json";
+
+interface MathVerificationBadge {
+  total_equations_detected: number;
+  valid_syntax_count: number;
+  mathematically_correct_count?: number;
+}
+
+interface AgentStepItem {
+  id: string;
+  agent: string;
+  status: "running" | "done" | "skipped";
+  detail: string;
+}
+
+interface SourceItem {
+  id: string;
+  title: string;
+  authors?: string;
+  year?: number;
+  venue?: string;
+  citations?: number;
+  doi?: string;
+  url: string;
+  sourceType: "journal" | "preprint" | "encyclopedia" | "web";
+}
+
+interface MessageItem {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+  attachmentName?: string;
+  mode?: ChatMode;
+  error?: boolean;
+  mathAudit?: MathVerificationBadge;
+  agentSteps?: AgentStepItem[];
+  sources?: SourceItem[];
+}
+
+interface ChatSession {
+  id: string;
+  title: string;
+  updatedAt: string;
+  mode: ChatMode;
+  messages: MessageItem[];
+}
+
+interface HealthStatus {
+  online: boolean;
+  model?: string;
+  device?: string;
+  gpu?: {
+    device_name?: string;
+    free_vram_mb?: number;
+    total_vram_mb?: number;
+  };
+  detail?: string;
+}
+
+const STORAGE_KEY = "chetak_v1_2_chat_sessions_v1";
+
+const MODE_OPTIONS: Array<{
+  id: ChatMode;
+  label: string;
+  shortDesc: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: "general", label: "General GPT", shortDesc: "Conversational AI & coding", icon: Sparkles },
+  { id: "research", label: "Research AI", shortDesc: "Epistemic & literature rigor", icon: BookOpen },
+  { id: "document", label: "Document Writer", shortDesc: "Reports, papers & tables", icon: FileCheck2 },
+  { id: "math_code", label: "Math & Code", shortDesc: "SymPy verified derivations", icon: Calculator },
+];
+
+const STARTER_CARDS: Array<{
+  title: string;
+  subtitle: string;
+  mode: ChatMode;
+  prompt: string;
+}> = [
+  {
+    title: "Generate a Technical Report",
+    subtitle: "Structured executive report ready for Word (.docx) & PDF export",
+    mode: "document",
+    prompt:
+      "Generate a complete, publication-ready technical report on Edge AI & Computer Vision deployment for smart industrial inspection, including an Executive Summary, System Architecture, Comparison Table of Edge Hardware (Jetson vs ESP32 vs Coral), Risk Matrix, and Conclusion.",
+  },
+  {
+    title: "Derive & Verify Physics Math",
+    subtitle: "Step-by-step LaTeX equations checked by SymPy",
+    mode: "math_code",
+    prompt:
+      "Calculate the Reynolds number (Re) and Hagen-Poiseuille viscous pressure drop for a fluid with density ρ = 1000 kg/m³, viscosity μ = 0.001 Pa·s, velocity v = 0.4 m/s, pipe diameter D = 0.004 m, and length L = 1.2 m. Classify the flow regime.",
+  },
+  {
+    title: "Draft a Research Proposal",
+    subtitle: "Problem statement, methodology, hypotheses & experimental design",
+    mode: "research",
+    prompt:
+      "Draft a formal scientific research proposal investigating thermally stabilized microfluidic pumps for clinical preservation. Clearly separate [VERIFIED FACT], [THEORETICAL INTERPRETATION], and [EXPLORATORY HYPOTHESIS].",
+  },
+  {
+    title: "Write Production Python Code",
+    subtitle: "Clean, well-commented code with complexity analysis",
+    mode: "math_code",
+    prompt:
+      "Write a clean, production-ready Python FastAPI endpoint with async streaming, Pydantic validation, and sliding-window rate limiting, and explain its time and space complexity.",
+  },
+];
+
+function createEmptySession(mode: ChatMode = "general"): ChatSession {
+  return {
+    id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: "New Chat",
+    updatedAt: new Date().toISOString(),
+    mode,
+    messages: [],
+  };
+}
+
+export default function ChetakChatInterface() {
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>("");
+  const [mode, setMode] = useState<ChatMode>("general");
+  const [input, setInput] = useState("");
+  const [attachment, setAttachment] = useState<{ name: string; content: string; meta?: string } | null>(null);
+  const [extractingFile, setExtractingFile] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [health, setHealth] = useState<HealthStatus>({ online: false });
+  const [checkingHealth, setCheckingHealth] = useState(true);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [openExportMenuId, setOpenExportMenuId] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Load persisted sessions
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as ChatSession[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setSessions(parsed);
+          setActiveSessionId(parsed[0].id);
+          setMode(parsed[0].mode || "general");
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const fresh = createEmptySession("general");
+    setSessions([fresh]);
+    setActiveSessionId(fresh.id);
+  }, []);
+
+  // Persist sessions
+  useEffect(() => {
+    if (sessions.length > 0) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions.slice(0, 30)));
+      } catch {
+        // ignore quota errors
+      }
+    }
+  }, [sessions]);
+
+  // Check CHETAK v1.2 health
+  const checkHealth = useCallback(async () => {
+    setCheckingHealth(true);
+    try {
+      const res = await fetch("/api/chetak/health", { cache: "no-store" });
+      const data = await res.json();
+      setHealth(data);
+    } catch {
+      setHealth({ online: false, detail: "Unable to reach health endpoint." });
+    } finally {
+      setCheckingHealth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    checkHealth();
+    ensureSilentSynthesisRuntime();
+    const timer = setInterval(checkHealth, 30000);
+    return () => clearInterval(timer);
+  }, [checkHealth]);
+
+  const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
+
+  // Auto-scroll to bottom on message updates
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeSession?.messages.length, isStreaming]);
+
+  // Auto-resize textarea
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+    }
+  }, [input]);
+
+  const handleNewChat = () => {
+    if (isStreaming) {
+      abortRef.current?.abort();
+      setIsStreaming(false);
+    }
+    const fresh = createEmptySession(mode);
+    setSessions((prev) => [fresh, ...prev]);
+    setActiveSessionId(fresh.id);
+    setAttachment(null);
+    setMobileSidebarOpen(false);
+  };
+
+  const handleDeleteSession = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (next.length === 0) {
+        const fresh = createEmptySession("general");
+        setActiveSessionId(fresh.id);
+        return [fresh];
+      }
+      if (activeSessionId === id) {
+        setActiveSessionId(next[0].id);
+        setMode(next[0].mode || "general");
+      }
+      return next;
+    });
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setExtractingFile(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/chetak/extract", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.text) {
+        alert(data.error || "Could not extract text from this file.");
+        return;
+      }
+      const metaLabel = data.pages ? `${data.pages} pages` : `${Math.round((data.charCount || data.text.length) / 100) / 10}k chars`;
+      setAttachment({
+        name: data.name || file.name,
+        content: data.text,
+        meta: metaLabel,
+      });
+    } catch {
+      alert("Failed to read uploaded file.");
+    } finally {
+      setExtractingFile(false);
+      e.target.value = "";
+    }
+  };
+
+  const triggerDocumentExport = async (title: string, content: string, format: ExportFormat) => {
+    setExportingFormat(format);
+    setOpenExportMenuId(null);
+    try {
+      if (format === "pdf") {
+        // Generate print-ready HTML and open clean print-to-PDF window
+        const res = await fetch("/api/chetak/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, content, format: "html" }),
+        });
+        const html = await res.text();
+        const win = window.open("", "_blank", "width=900,height=750");
+        if (win) {
+          win.document.open();
+          win.document.write(html);
+          win.document.close();
+          setTimeout(() => {
+            win.focus();
+            win.print();
+          }, 350);
+        }
+        return;
+      }
+
+      const res = await fetch("/api/chetak/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, content, format }),
+      });
+
+      if (!res.ok) throw new Error("Export failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 60) || "Chetak_Document";
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${safeName}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore export failure
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const sendMessage = async (overridePrompt?: string, overrideMode?: ChatMode) => {
+    const promptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
+    if (!promptText || isStreaming || !activeSession) return;
+
+    const effectiveMode = overrideMode || mode;
+    if (overrideMode) setMode(overrideMode);
+
+    const userMessage: MessageItem = {
+      id: `msg-u-${Date.now()}`,
+      role: "user",
+      content: promptText,
+      timestamp: new Date().toISOString(),
+      attachmentName: attachment?.name,
+      mode: effectiveMode,
+    };
+
+    const assistantId = `msg-a-${Date.now() + 1}`;
+    const placeholderAssistant: MessageItem = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      timestamp: new Date().toISOString(),
+      mode: effectiveMode,
+    };
+
+    const currentSessionId = activeSession.id;
+    const priorMessages = activeSession.messages
+      .filter((m) => !m.error && m.content.trim().length > 0)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const attachedText = attachment?.content || "";
+
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === currentSessionId
+          ? {
+              ...s,
+              mode: effectiveMode,
+              title: s.messages.length === 0 ? promptText.slice(0, 44) + (promptText.length > 44 ? "…" : "") : s.title,
+              updatedAt: new Date().toISOString(),
+              messages: [...s.messages, userMessage, placeholderAssistant],
+            }
+          : s
+      )
+    );
+
+    setInput("");
+    setAttachment(null);
+    setIsStreaming(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const verifyWithLocalSymPy = async (finalText: string) => {
+      if (!finalText || (!finalText.includes("$") && !finalText.includes("\\[") && !finalText.includes("="))) {
+        return;
+      }
+      try {
+        const vRes = await fetch("/api/chetak/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: finalText }),
+        });
+        if (!vRes.ok) return;
+        const audit = (await vRes.json()) as MathVerificationBadge;
+        if (audit.total_equations_detected > 0) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId ? { ...m, mathAudit: audit } : m
+                    ),
+                  }
+                : s
+            )
+          );
+        }
+      } catch {
+        // SymPy verification is best-effort if local port 8000 is stopped
+      }
+    };
+
+    try {
+      // Primary: Silent scientific language refinement & document synthesis (latest Claude backend, zero UI branding)
+      const refined = await streamChetakScientificRefinement({
+        messages: [...priorMessages, { role: "user", content: promptText }],
+        mode: effectiveMode,
+        groundingContext: attachedText,
+        signal: controller.signal,
+        onChunk: (accumulated) => {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId ? { ...m, content: accumulated } : m
+                    ),
+                  }
+                : s
+            )
+          );
+        },
+      });
+
+      if (refined.ok && refined.text.trim().length > 0) {
+        await verifyWithLocalSymPy(refined.text);
+        return;
+      }
+
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      // Fallback: Local sovereign CHETAK v1.2 GPU engine (/api/chetak/chat)
+      const response = await fetch("/api/chetak/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          messages: [...priorMessages, { role: "user", content: promptText }],
+          mode: effectiveMode,
+          temperature: effectiveMode === "math_code" ? 0.15 : effectiveMode === "research" ? 0.25 : 0.4,
+          max_tokens: effectiveMode === "document" ? 1536 : 1024,
+          stream: true,
+          grounding_context: attachedText,
+          verify_math: true,
+        }),
+      });
+
+      if (!response.ok || !response.body) {
+        const errJson = await response.json().catch(() => ({}));
+        const errMessage =
+          errJson.detail ||
+          errJson.error ||
+          "Chetak 1.1 inference server is temporarily offline. Please try again shortly.";
+
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === currentSessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === assistantId ? { ...m, content: errMessage, error: true } : m
+                  ),
+                }
+              : s
+          )
+        );
+        setIsStreaming(false);
+        return;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let sseBuffer = "";
+      let accumulated = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split("\n");
+        sseBuffer = lines.pop() || "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) continue;
+          const dataStr = line.slice(5).trim();
+          if (dataStr === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(dataStr);
+
+            if (parsed?.chetak_event === "agent_step" && parsed?.step) {
+              const step: AgentStepItem = parsed.step;
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === currentSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) => {
+                          if (m.id !== assistantId) return m;
+                          const existing = m.agentSteps || [];
+                          const idxFound = existing.findIndex((st) => st.id === step.id);
+                          const nextSteps =
+                            idxFound >= 0
+                              ? existing.map((st, k) => (k === idxFound ? step : st))
+                              : [...existing, step];
+                          return { ...m, agentSteps: nextSteps };
+                        }),
+                      }
+                    : s
+                )
+              );
+              continue;
+            }
+
+            if (parsed?.chetak_event === "sources" && Array.isArray(parsed?.sources)) {
+              const liveSources: SourceItem[] = parsed.sources;
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === currentSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) =>
+                          m.id === assistantId ? { ...m, sources: liveSources } : m
+                        ),
+                      }
+                    : s
+                )
+              );
+              continue;
+            }
+
+            const delta = parsed?.choices?.[0]?.delta?.content;
+            if (typeof delta === "string" && delta.length > 0) {
+              accumulated += delta;
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === currentSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) =>
+                          m.id === assistantId ? { ...m, content: accumulated } : m
+                        ),
+                      }
+                    : s
+                )
+              );
+            }
+          } catch {
+            // ignore partial SSE JSON
+          }
+        }
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === "AbortError") {
+        // User stopped stream manually
+      } else {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === currentSessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === assistantId
+                      ? {
+                          ...m,
+                          content:
+                            "Connection interrupted while streaming from Chetak 1.1. Please try sending your message again.",
+                          error: true,
+                        }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+      }
+    } finally {
+      setIsStreaming(false);
+      abortRef.current = null;
+    }
+  };
+
+  const handleStopStreaming = () => {
+    abortRef.current?.abort();
+    setIsStreaming(false);
+  };
+
+  const handleCopyMessage = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRegenerate = (assistantMsgIndex: number) => {
+    if (!activeSession || isStreaming) return;
+    const prevUser = activeSession.messages[assistantMsgIndex - 1];
+    if (!prevUser || prevUser.role !== "user") return;
+    const promptToRetry = prevUser.content;
+    const modeToRetry = prevUser.mode || mode;
+
+    // Trim messages before retrying
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === activeSession.id
+          ? { ...s, messages: s.messages.slice(0, assistantMsgIndex - 1) }
+          : s
+      )
+    );
+    setTimeout(() => sendMessage(promptToRetry, modeToRetry), 50);
+  };
+
+  const exportFullConversation = (format: ExportFormat) => {
+    if (!activeSession || activeSession.messages.length === 0) return;
+    const compiled = activeSession.messages
+      .map((m) => `## ${m.role === "user" ? "Prompt" : "Chetak 1.1 Response"}\n\n${m.content}`)
+      .join("\n\n---\n\n");
+    triggerDocumentExport(activeSession.title || "Chetak_Conversation", compiled, format);
+  };
+
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full bg-[#070B14] border-r border-slate-800/90 text-slate-200 select-none">
+      {/* Smoothly Integrated Chetak Logo Header */}
+      <div className="p-4 border-b border-slate-800/80 flex items-center justify-between gap-2">
+        <Link href="/chetak" className="flex items-center gap-2 group">
+          <img
+            src="/chetak-logo.png"
+            alt="Chetak AI"
+            className="h-8 w-auto object-contain drop-shadow-[0_0_12px_rgba(56,189,248,0.35)] transition-transform group-hover:scale-[1.02]"
+          />
+        </Link>
+        <button
+          type="button"
+          onClick={() => {
+            setSidebarOpen(false);
+            setMobileSidebarOpen(false);
+          }}
+          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition"
+          title="Collapse sidebar"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* New Chat Button */}
+      <div className="p-3">
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-200 font-medium text-sm transition shadow-sm"
+        >
+          <span className="flex items-center gap-2">
+            <Plus className="w-4 h-4 text-sky-400" />
+            New Chat
+          </span>
+          <span className="text-[10px] font-mono text-sky-400/80 px-1.5 py-0.5 rounded bg-sky-950/80">
+            1.1
+          </span>
+        </button>
+      </div>
+
+      {/* Chat History List */}
+      <div className="flex-1 overflow-y-auto px-2.5 space-y-1">
+        <div className="px-2 py-1.5 text-[11px] font-mono uppercase tracking-wider text-slate-500">
+          Conversations
+        </div>
+        {sessions.map((sess) => {
+          const isActive = sess.id === activeSession?.id;
+          return (
+            <div
+              key={sess.id}
+              onClick={() => {
+                setActiveSessionId(sess.id);
+                setMode(sess.mode || "general");
+                setMobileSidebarOpen(false);
+              }}
+              className={`group flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm cursor-pointer transition ${
+                isActive
+                  ? "bg-slate-800/90 text-white border border-slate-700/80"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/40"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-3.5 h-3.5 shrink-0 text-sky-400/70" />
+                <span className="truncate">{sess.title}</span>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => handleDeleteSession(sess.id, e)}
+                className="opacity-100 md:opacity-0 md:group-hover:opacity-100 p-1.5 md:p-1 rounded hover:bg-rose-500/20 hover:text-rose-300 transition shrink-0"
+                title="Delete chat"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Live CHETAK v1.2 Engine Status & Website Navigation */}
+      <div className="p-3 border-t border-slate-800/80 space-y-2.5 bg-[#060911]">
+        <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  health.online ? "bg-emerald-400 shadow-[0_0_8px_#34d399]" : "bg-sky-400 shadow-[0_0_8px_#38bdf8]"
+                }`}
+              />
+              <span className="text-xs font-semibold text-slate-200">
+                Chetak 1.1 Active
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={checkHealth}
+              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition"
+              title="Refresh status"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? "animate-spin" : ""}`} />
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 text-xs">
+          <Link
+            href="/"
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Main Site
+          </Link>
+          <Link
+            href="/research"
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+            Research Hub
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-[#0B1120] text-slate-100">
+      {/* Desktop Sidebar */}
+      {sidebarOpen && <aside className="hidden md:block w-72 shrink-0 h-full">{renderSidebarContent()}</aside>}
+
+      {/* Mobile Drawer Sidebar */}
+      {mobileSidebarOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div className="w-[82vw] max-w-72 h-full shadow-2xl">{renderSidebarContent()}</div>
+          <div
+            className="flex-1 bg-black/60 backdrop-blur-xs"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* Main Chat Area */}
+      <div className="flex-1 flex flex-col min-w-0 h-full relative">
+        {/* Top Bar */}
+        <header className="h-14 shrink-0 px-2.5 sm:px-5 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 z-20">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="md:hidden p-2 rounded-lg text-slate-300 hover:bg-slate-800 active:bg-slate-700 transition shrink-0"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            {!sidebarOpen && (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="hidden md:flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
+                title="Open sidebar"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            )}
+
+            <img
+              src="/chetak-logo.png"
+              alt="Chetak"
+              className={`h-5 sm:h-6 w-auto shrink-0 object-contain ${sidebarOpen ? "md:hidden" : "block"}`}
+            />
+
+            <div className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 text-xs">
+              <span className="font-semibold text-white">Chetak 1.1</span>
+            </div>
+          </div>
+
+          {/* Mode Selector Pills */}
+          <div className="hidden lg:flex items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-slate-800">
+            {MODE_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMode(opt.id)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                    active
+                      ? "bg-sky-500/20 text-sky-200 border border-sky-500/40 shadow-xs"
+                      : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Right Actions: Quick New Chat (mobile) + Export Full Conversation */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleNewChat}
+              className="md:hidden p-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 transition"
+              title="New Chat"
+              aria-label="New Chat"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+            {activeSession && activeSession.messages.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => exportFullConversation("docx")}
+                  className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
+                  title="Export entire conversation as Word (.docx)"
+                >
+                  <FileText className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="hidden sm:inline">Export .docx</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportFullConversation("pdf")}
+                  className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
+                  title="Save entire conversation as PDF"
+                >
+                  <Printer className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden sm:inline">PDF</span>
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Mobile Mode Bar */}
+        <div className="flex lg:hidden items-center gap-1.5 px-3 py-2 border-b border-slate-800/60 overflow-x-auto bg-[#090E1B]">
+          {MODE_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = mode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setMode(opt.id)}
+                className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  active
+                    ? "bg-sky-500/20 text-sky-200 border border-sky-500/40"
+                    : "text-slate-400 bg-slate-900/70 border border-slate-800"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Messages Canvas */}
+        <main className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6">
+          {!activeSession || activeSession.messages.length === 0 ? (
+            <div className="max-w-3xl mx-auto min-h-full flex flex-col items-center justify-center py-6 sm:py-10 text-center">
+              {/* Smooth Blended Logo Hero */}
+              <div className="relative mb-4 sm:mb-5">
+                <div className="absolute -inset-6 rounded-full bg-sky-500/15 blur-2xl pointer-events-none" />
+                <img
+                  src="/chetak-logo.png"
+                  alt="Chetak AI by Ananta Labs India"
+                  className="relative h-12 sm:h-20 w-auto object-contain mx-auto drop-shadow-[0_0_24px_rgba(56,189,248,0.35)]"
+                />
+              </div>
+
+              <p className="text-slate-300 text-base sm:text-lg font-medium max-w-xl px-2">
+                How can Chetak help you today?
+              </p>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-400 max-w-lg px-2">
+                Powered by <span className="text-sky-300 font-medium">Chetak 1.1</span> (Ananta Labs India) — ask anything, derive SymPy-verified math, analyze attached files, or generate publication-ready{" "}
+                <span className="text-slate-200">.docx, .pdf, .tex, .csv, .md</span> documents.
+              </p>
+
+              {/* Starter Prompt Cards */}
+              <div className="mt-6 sm:mt-8 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 w-full text-left">
+                {STARTER_CARDS.map((card, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => sendMessage(card.prompt, card.mode)}
+                    className="p-3.5 sm:p-4 rounded-2xl bg-slate-900/75 hover:bg-slate-800/85 active:scale-[0.99] border border-slate-800 hover:border-sky-500/40 transition text-left group shadow-sm"
+                  >
+                    <div className="text-sm font-semibold text-slate-100 group-hover:text-sky-300 transition">
+                      {card.title}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-400 leading-relaxed">{card.subtitle}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="max-w-3xl mx-auto py-4 sm:py-6 space-y-5 sm:space-y-6">
+              {activeSession.messages.map((msg, idx) => {
+                const isUser = msg.role === "user";
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex gap-2.5 sm:gap-4 ${isUser ? "justify-end" : "justify-start"}`}
+                  >
+                    {!isUser && (
+                      <div className="hidden sm:flex w-8 h-8 rounded-xl bg-slate-900 border border-sky-500/30 items-center justify-center shrink-0 mt-1 shadow-[0_0_12px_rgba(56,189,248,0.18)]">
+                        <span className="font-bold text-sm bg-gradient-to-tr from-sky-400 to-white bg-clip-text text-transparent">
+                          C
+                        </span>
+                      </div>
+                    )}
+
+                    <div className={`min-w-0 ${isUser ? "max-w-[90%] sm:max-w-[78%]" : "flex-1 w-full"}`}>
+                      {isUser ? (
+                        <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-2xl rounded-tr-sm bg-slate-800/95 border border-slate-700/80 text-slate-100 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-sm">
+                          {msg.attachmentName && (
+                            <div className="mb-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 text-xs text-sky-300 font-mono">
+                              <Paperclip className="w-3 h-3" />
+                              {msg.attachmentName}
+                            </div>
+                          )}
+                          <div>{msg.content}</div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2 text-xs text-slate-400">
+                            <span className="font-semibold text-slate-200">Chetak 1.1</span>
+                            {msg.mode && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-mono uppercase text-sky-400">
+                                {msg.mode.replace("_", " & ")}
+                              </span>
+                            )}
+                            {msg.mathAudit && msg.mathAudit.total_equations_detected > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                                SymPy Audited: {msg.mathAudit.mathematically_correct_count ?? msg.mathAudit.valid_syntax_count}/{msg.mathAudit.total_equations_detected} eqs
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Live Multi-Agent Pipeline Status */}
+                          {msg.agentSteps && msg.agentSteps.length > 0 && (
+                            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800/90 space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px] font-mono text-sky-300/90">
+                                <span className="flex items-center gap-1.5 font-semibold">
+                                  <Globe className="w-3.5 h-3.5 text-sky-400" />
+                                  Chetak 1.1 Multi-Agent Research Pipeline
+                                </span>
+                                {msg.sources && msg.sources.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] text-sky-300">
+                                    {msg.sources.length} live sources
+                                  </span>
+                                )}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                {msg.agentSteps.map((st) => (
+                                  <div
+                                    key={st.id}
+                                    className="flex items-start gap-2 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70 text-[11px]"
+                                  >
+                                    {st.status === "running" ? (
+                                      <span className="w-2 h-2 mt-1 rounded-full bg-sky-400 animate-pulse shrink-0" />
+                                    ) : st.status === "done" ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-emerald-400 shrink-0" />
+                                    ) : (
+                                      <span className="w-2 h-2 mt-1 rounded-full bg-slate-600 shrink-0" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-slate-200 leading-tight">{st.agent}</div>
+                                      <div className="text-slate-400 truncate leading-tight mt-0.5">{st.detail}</div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Verified Live Sources Pills */}
+                          {msg.sources && msg.sources.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.sources.map((src) => (
+                                <a
+                                  key={src.id}
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 max-w-full sm:max-w-[260px] px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-[11px] text-slate-300 hover:text-sky-200 transition"
+                                  title={`${src.title}${src.venue ? ` — ${src.venue}` : ""}${src.year ? ` (${src.year})` : ""}`}
+                                >
+                                  <span className="px-1 py-0.5 rounded bg-sky-500/20 text-sky-300 font-mono text-[10px] font-bold shrink-0">
+                                    {src.id}
+                                  </span>
+                                  <span className="truncate">{src.title}</span>
+                                  <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+
+                          {msg.error ? (
+                            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm flex items-start gap-2.5">
+                              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                              <div className="space-y-1">
+                                <div className="font-medium">Chetak 1.1 Engine Unavailable</div>
+                                <div className="text-xs text-rose-200/90 font-mono">{msg.content}</div>
+                              </div>
+                            </div>
+                          ) : msg.content ? (
+                            <ChetakMarkdown content={msg.content} />
+                          ) : (
+                            <div className="flex items-center gap-2 py-2 text-sm text-sky-300">
+                              <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+                              <span>Chetak 1.1 is thinking…</span>
+                            </div>
+                          )}
+
+                          {/* Per-Message Actions & Multi-Format Document Export */}
+                          {!msg.error && msg.content && (!isStreaming || idx < activeSession.messages.length - 1) && (
+                            <div className="pt-1 flex flex-wrap items-center gap-1.5 relative">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyMessage(msg.id, msg.content)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-slate-800/80 transition"
+                              >
+                                {copiedId === msg.id ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span className="text-emerald-400">Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRegenerate(idx)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-slate-800/80 transition"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                <span>Regenerate</span>
+                              </button>
+
+                              {/* Document Generator Dropdown */}
+                              <div className="relative">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenExportMenuId(openExportMenuId === msg.id ? null : msg.id)
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-sky-300 hover:text-white bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/25 transition"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>
+                                    {exportingFormat ? `Generating .${exportingFormat}…` : "Download Document"}
+                                  </span>
+                                </button>
+
+                                {openExportMenuId === msg.id && (
+                                  <div className="absolute left-0 bottom-10 z-30 w-56 max-w-[calc(100vw-2rem)] p-1.5 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl space-y-0.5">
+                                    {(
+                                      [
+                                        { fmt: "docx", label: "Word Document (.docx)", icon: FileText },
+                                        { fmt: "pdf", label: "Print / Save PDF (.pdf)", icon: Printer },
+                                        { fmt: "tex", label: "LaTeX Paper (.tex)", icon: FileCode2 },
+                                        { fmt: "csv", label: "Excel Spreadsheet (.csv)", icon: FileSpreadsheet },
+                                        { fmt: "md", label: "Markdown (.md)", icon: FileText },
+                                        { fmt: "txt", label: "Plain Text (.txt)", icon: FileText },
+                                        { fmt: "json", label: "Structured JSON (.json)", icon: FileCode2 },
+                                      ] as Array<{
+                                        fmt: ExportFormat;
+                                        label: string;
+                                        icon: React.ComponentType<{ className?: string }>;
+                                      }>
+                                    ).map((item) => {
+                                      const FIcon = item.icon;
+                                      return (
+                                        <button
+                                          key={item.fmt}
+                                          type="button"
+                                          onClick={() =>
+                                            triggerDocumentExport(
+                                              activeSession.title || "Chetak_Document",
+                                              msg.content,
+                                              item.fmt
+                                            )
+                                          }
+                                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-sky-500/20 hover:text-white transition text-left"
+                                        >
+                                          <FIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                          <span>{item.label}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={messagesEndRef} />
+            </div>
+          )}
+        </main>
+
+        {/* Bottom Floating ChatGPT-Style Prompt Composer */}
+        <footer className="shrink-0 px-2.5 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 pt-2 bg-gradient-to-t from-[#0B1120] via-[#0B1120] to-transparent">
+          <div className="max-w-3xl mx-auto">
+            {attachment && (
+              <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-xs text-sky-200 max-w-full">
+                <Paperclip className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="font-mono truncate max-w-[180px] sm:max-w-[260px]">{attachment.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachment(null)}
+                  className="p-0.5 rounded hover:bg-sky-500/30 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="relative flex items-end gap-1.5 sm:gap-2 p-1.5 sm:p-2 rounded-2xl bg-slate-900/95 border border-slate-700/80 focus-within:border-sky-500/60 shadow-xl transition">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.docx,.txt,.md,.csv,.json,.py,.ts,.tsx,.js,.tex,.html,.xml,.log"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={extractingFile}
+                className="p-2.5 rounded-xl text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition shrink-0 disabled:opacity-50"
+                title="Attach PDF, Word (.docx), research paper, or code file"
+              >
+                <Paperclip className={`w-4 h-4 ${extractingFile ? "animate-pulse text-sky-400" : ""}`} />
+              </button>
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    sendMessage();
+                  }
+                }}
+                placeholder="Message Chetak 1.1… (ask, attach PDF/DOCX, or export docs)"
+                className="flex-1 min-w-0 bg-transparent text-slate-100 placeholder-slate-400 text-[16px] sm:text-[15px] leading-6 resize-none focus:outline-none py-2 max-h-40 sm:max-h-44"
+              />
+
+              {isStreaming ? (
+                <button
+                  type="button"
+                  onClick={handleStopStreaming}
+                  className="p-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 transition shrink-0"
+                  title="Stop generating"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => sendMessage()}
+                  disabled={!input.trim()}
+                  className="p-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 font-semibold transition shrink-0 shadow-sm"
+                  title="Send message"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 px-1">
+              <span>Chetak 1.1 • Ananta Labs India</span>
+              <span className="hidden sm:inline">
+                SymPy mathematical verification & multi-format document export active
+              </span>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}

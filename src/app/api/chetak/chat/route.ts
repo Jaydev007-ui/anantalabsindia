@@ -1,0 +1,549 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  AgentStepEvent,
+  buildQ1SystemPrompt,
+  formatVerifiedReferencesMarkdown,
+  runMultiAgentContextGathering,
+} from "@/lib/chetakAgents";
+import { VerifiedSource } from "@/lib/chetakWebSearch";
+
+export const dynamic = "force-dynamic";
+
+type Msg = { role: string; content: string };
+
+function sseDelta(content: string): string {
+  return `data: ${JSON.stringify({
+    id: `chatcmpl-chetak-${Date.now()}`,
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model: "chetak-1.1",
+    choices: [{ index: 0, delta: { content }, finish_reason: null }],
+  })}\n\n`;
+}
+
+function sseAgentEvent(step: AgentStepEvent): string {
+  return `data: ${JSON.stringify({ chetak_event: "agent_step", step })}\n\n`;
+}
+
+function sseSourcesEvent(sources: VerifiedSource[]): string {
+  return `data: ${JSON.stringify({ chetak_event: "sources", sources })}\n\n`;
+}
+
+function buildFinalMessages(
+  messages: Msg[],
+  sysPrompt: string,
+  groundingContext: string,
+  evidenceBlock: string
+): Msg[] {
+  const formatted: Msg[] = [{ role: "system", content: sysPrompt }];
+  const recent = messages.slice(-14);
+
+  recent.forEach((m, idx) => {
+    let content = String(m.content || "").trim();
+    if (idx === recent.length - 1 && m.role === "user") {
+      const extras: string[] = [];
+      if (groundingContext.trim()) {
+        extras.push(`<attached_user_document>\n${groundingContext.trim().slice(0, 32000)}\n</attached_user_document>`);
+      }
+      if (evidenceBlock.trim()) {
+        extras.push(
+          `<live_web_and_literature_evidence>\n${evidenceBlock.trim()}\n</live_web_and_literature_evidence>\nUse the verified sources above to ground your answer at Q1 peer-reviewed journal depth and cite them inline as [S1], [S2], etc.`
+        );
+      }
+      if (extras.length > 0) {
+        content = `${content}\n\n${extras.join("\n\n")}`;
+      }
+    }
+    formatted.push({ role: m.role, content });
+  });
+
+  return formatted;
+}
+
+// Stream helper: pipes any OpenAI-compatible SSE upstream into a controller
+async function pipeOpenAICompatible(
+  url: string,
+  apiKey: string,
+  model: string,
+  formattedMessages: Msg[],
+  maxTokens: number,
+  temperature: number,
+  onDelta: (text: string) => void
+): Promise<boolean> {
+  if (!apiKey) return false;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: formattedMessages,
+        max_tokens: maxTokens,
+        temperature,
+        stream: true,
+      }),
+    });
+    if (!res.ok || !res.body) return false;
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let emitted = false;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(raw);
+          const delta = parsed?.choices?.[0]?.delta?.content;
+          if (typeof delta === "string" && delta.length > 0) {
+            emitted = true;
+            onDelta(delta);
+          }
+        } catch {
+          // ignore partial frame
+        }
+      }
+    }
+    return emitted;
+  } catch {
+    return false;
+  }
+}
+
+async function pipeAnthropicClaude(
+  apiKey: string,
+  formattedMessages: Msg[],
+  maxTokens: number,
+  temperature: number,
+  onDelta: (text: string) => void
+): Promise<boolean> {
+  if (!apiKey) return false;
+  const sysMsg = formattedMessages.find((m) => m.role === "system")?.content || "";
+  const convo = formattedMessages.filter((m) => m.role === "user" || m.role === "assistant");
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        max_tokens: maxTokens,
+        temperature,
+        stream: true,
+        system: sysMsg,
+        messages: convo,
+      }),
+    });
+    if (!res.ok || !res.body) return false;
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let emitted = false;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        try {
+          const ev = JSON.parse(raw);
+          const text = ev?.delta?.text;
+          if (typeof text === "string" && text.length > 0) {
+            emitted = true;
+            onDelta(text);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return emitted;
+  } catch {
+    return false;
+  }
+}
+
+async function pipeGemini(
+  apiKey: string,
+  formattedMessages: Msg[],
+  maxTokens: number,
+  temperature: number,
+  onDelta: (text: string) => void
+): Promise<boolean> {
+  if (!apiKey) return false;
+  const sysMsg = formattedMessages.find((m) => m.role === "system")?.content || "";
+  const convo = formattedMessages
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .map((m) => ({
+      role: m.role === "user" ? "user" : "model",
+      parts: [{ text: m.content }],
+    }));
+
+  const geminiModels = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-flash-latest"];
+
+  for (const model of geminiModels) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: sysMsg }] },
+            contents: convo,
+            generationConfig: {
+              maxOutputTokens: Math.max(maxTokens, 8192),
+              temperature,
+              thinkingConfig: { thinkingBudget: 512 },
+            },
+          }),
+        }
+      );
+      if (!res.ok || !res.body) continue;
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let emitted = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
+          if (!raw || raw === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(raw);
+            const parts = parsed?.candidates?.[0]?.content?.parts;
+            if (Array.isArray(parts)) {
+              for (const part of parts) {
+                if (part?.thought) continue;
+                const text = part?.text;
+                if (typeof text === "string" && text.length > 0) {
+                  emitted = true;
+                  onDelta(text);
+                }
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (emitted) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+async function pipeLocalChetakGpu(
+  apiUrl: string,
+  apiKey: string,
+  messages: Msg[],
+  sysPrompt: string,
+  mode: string,
+  temperature: number,
+  maxTokens: number,
+  groundingContext: string,
+  evidenceBlock: string,
+  onDelta: (text: string) => void
+): Promise<boolean> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (apiKey) headers["X-API-Key"] = apiKey;
+
+  // Compact verified context so the local GPU model stays focused and fast
+  const combinedContext = [
+    groundingContext.trim(),
+    evidenceBlock ? `Verified Live Literature & Web Context:\n${evidenceBlock.slice(0, 3200)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const localMessages: Msg[] = [
+    { role: "system", content: sysPrompt.slice(0, 1400) },
+    ...messages.filter((m) => m.role === "user" || m.role === "assistant").slice(-8),
+  ];
+
+  try {
+    const upstream = await fetch(`${apiUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: "chetak-1.1",
+        messages: localMessages,
+        mode,
+        temperature,
+        max_tokens: Math.min(maxTokens, 1024),
+        stream: true,
+        grounding_context: combinedContext || undefined,
+        verify_math: false,
+      }),
+    });
+    if (!upstream.ok || !upstream.body) return false;
+
+    const reader = upstream.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let emitted = false;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(raw);
+          const delta = parsed?.choices?.[0]?.delta?.content;
+          if (typeof delta === "string" && delta.length > 0) {
+            emitted = true;
+            onDelta(delta);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return emitted;
+  } catch {
+    return false;
+  }
+}
+
+export async function POST(req: NextRequest) {
+  const CHETAK_API_URL = (process.env.CHETAK_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+  const CHETAK_API_KEY = (process.env.ANANTA_API_KEY || "").trim();
+  const PUTER_AUTH_TOKEN = (process.env.PUTER_AUTH_TOKEN || "").trim();
+  const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
+  const GROQ_API_KEY = (process.env.GROQ_API_KEY || "").trim();
+  const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || "").trim();
+
+  try {
+    const body = await req.json();
+    const {
+      messages,
+      mode = "general",
+      temperature = 0.25,
+      max_tokens = 2048,
+      stream = true,
+      grounding_context = "",
+    } = body || {};
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return NextResponse.json({ error: "At least one message is required." }, { status: 400 });
+    }
+
+    const boundedTokens = Math.min(Math.max(Number(max_tokens) || 2048, 64), 4096);
+    const lastUserPrompt = [...messages].reverse().find((m: Msg) => m.role === "user")?.content || "";
+    const hasAttachment = Boolean(String(grounding_context || "").trim());
+
+    const executeSynthesis = async (
+      onStep: (step: AgentStepEvent) => void,
+      onSources: (sources: VerifiedSource[]) => void,
+      onDelta: (text: string) => void
+    ): Promise<string> => {
+      const { plan, sources, evidenceBlock, mathChecklist } = await runMultiAgentContextGathering({
+        prompt: String(lastUserPrompt),
+        mode,
+        hasAttachment,
+        onStep,
+      });
+
+      if (sources.length > 0) {
+        onSources(sources);
+      }
+
+      const sysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist);
+      const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", evidenceBlock);
+
+      let fullOutput = "";
+      const collectDelta = (chunk: string) => {
+        fullOutput += chunk;
+        onDelta(chunk);
+      };
+
+      let succeeded = false;
+
+      // Priority 1: Silent Puter Claude Latest
+      if (!succeeded && PUTER_AUTH_TOKEN) {
+        for (const model of ["claude-sonnet-4-5", "claude-sonnet-4", "claude-3-7-sonnet"]) {
+          succeeded = await pipeOpenAICompatible(
+            "https://api.puter.com/puterai/openai/v1/chat/completions",
+            PUTER_AUTH_TOKEN,
+            model,
+            formatted,
+            boundedTokens,
+            temperature,
+            collectDelta
+          );
+          if (succeeded) break;
+        }
+      }
+
+      // Priority 2: Direct Anthropic Claude Latest
+      if (!succeeded && ANTHROPIC_API_KEY) {
+        succeeded = await pipeAnthropicClaude(
+          ANTHROPIC_API_KEY,
+          formatted,
+          boundedTokens,
+          temperature,
+          collectDelta
+        );
+      }
+
+      // Priority 3: Groq Llama 3.3 70B (ultra-fast 300+ tok/s)
+      if (!succeeded && GROQ_API_KEY) {
+        succeeded = await pipeOpenAICompatible(
+          "https://api.groq.com/openai/v1/chat/completions",
+          GROQ_API_KEY,
+          "llama-3.3-70b-versatile",
+          formatted,
+          boundedTokens,
+          temperature,
+          collectDelta
+        );
+      }
+
+      // Priority 4: Google Gemini 2.5 Flash
+      if (!succeeded && GEMINI_API_KEY) {
+        succeeded = await pipeGemini(GEMINI_API_KEY, formatted, boundedTokens, temperature, collectDelta);
+      }
+
+      // Priority 5: OpenAI GPT-4o
+      if (!succeeded && OPENAI_API_KEY) {
+        succeeded = await pipeOpenAICompatible(
+          "https://api.openai.com/v1/chat/completions",
+          OPENAI_API_KEY,
+          "gpt-4o",
+          formatted,
+          boundedTokens,
+          temperature,
+          collectDelta
+        );
+      }
+
+      // Priority 6: Local Sovereign Chetak GPU Engine (with live web/literature context injected!)
+      if (!succeeded) {
+        succeeded = await pipeLocalChetakGpu(
+          CHETAK_API_URL,
+          CHETAK_API_KEY,
+          messages,
+          sysPrompt,
+          mode,
+          temperature,
+          boundedTokens,
+          grounding_context || "",
+          evidenceBlock,
+          collectDelta
+        );
+      }
+
+      // Automatically append verified clickable References block if sources were retrieved and not already listed
+      if (succeeded && sources.length > 0 && !/###\s*Verified References/i.test(fullOutput)) {
+        const refBlock = formatVerifiedReferencesMarkdown(sources);
+        collectDelta(refBlock);
+      }
+
+      onStep({
+        id: "synthesizer",
+        agent: "Q1 Synthesis Agent",
+        status: "done",
+        detail: succeeded
+          ? `Completed Q1 scientific synthesis${sources.length ? ` with ${sources.length} verified sources` : ""}`
+          : "Inference engine unavailable",
+      });
+
+      if (!succeeded) {
+        throw new Error(`Could not reach Chetak 1.1 inference engine at ${CHETAK_API_URL}.`);
+      }
+
+      return fullOutput;
+    };
+
+    if (!stream) {
+      let capturedSources: VerifiedSource[] = [];
+      const capturedSteps: AgentStepEvent[] = [];
+      const text = await executeSynthesis(
+        (step) => capturedSteps.push(step),
+        (srcs) => {
+          capturedSources = srcs;
+        },
+        () => {}
+      );
+      return NextResponse.json({
+        model: "chetak-1.1",
+        choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+        agent_steps: capturedSteps,
+        sources: capturedSources,
+      });
+    }
+
+    const encoder = new TextEncoder();
+    const sseStream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          await executeSynthesis(
+            (step) => controller.enqueue(encoder.encode(sseAgentEvent(step))),
+            (sources) => controller.enqueue(encoder.encode(sseSourcesEvent(sources))),
+            (delta) => controller.enqueue(encoder.encode(sseDelta(delta)))
+          );
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : "Stream interrupted";
+          controller.enqueue(encoder.encode(sseDelta(`\n\n**Error:** ${msg}`)));
+        } finally {
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        }
+      },
+    });
+
+    return new NextResponse(sseStream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      },
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Connection failed";
+    return NextResponse.json(
+      {
+        error: "Chetak 1.1 multi-agent engine encountered an error.",
+        detail: message,
+      },
+      { status: 503 }
+    );
+  }
+}

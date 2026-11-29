@@ -1,0 +1,821 @@
+import { NextRequest, NextResponse } from "next/server";
+import zlib from "zlib";
+import katex from "katex";
+import {
+  convertMarkdownMathToUnicode,
+  latexExprToWordSegments,
+} from "@/lib/scientificMath";
+
+export const dynamic = "force-dynamic";
+
+type ExportFormat = "docx" | "md" | "tex" | "csv" | "html" | "txt" | "json";
+
+// ---------------------------------------------------------------------------
+// Minimal standards-compliant ZIP builder (Store + Deflate + CRC32) for .docx
+// ---------------------------------------------------------------------------
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function createZipBuffer(files: Array<{ name: string; content: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, "utf8");
+    const raw = file.content;
+    const compressed = zlib.deflateRawSync(raw);
+    const crc = crc32(raw);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, compressed);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function renderWordMathRunsXml(rawTex: string, isDisplay: boolean, bold = false): string {
+  const segments = latexExprToWordSegments(rawTex);
+  const sz = isDisplay ? "24" : "22";
+  const color = isDisplay ? "0F172A" : "0369A1";
+  return segments
+    .map((seg) => {
+      const vertAlign = seg.script ? `<w:vertAlign w:val="${seg.script}"/>` : "";
+      const bTag = bold ? "<w:b/>" : "";
+      const iTag = /^[a-zA-Z]$/.test(seg.text.trim()) ? "<w:i/>" : "";
+      return `<w:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math" w:cs="Cambria Math"/>${bTag}${iTag}<w:sz w:val="${sz}"/><w:color w:val="${color}"/>${vertAlign}</w:rPr><w:t xml:space="preserve">${escapeXml(
+        seg.text
+      )}</w:t></w:r>`;
+    })
+    .join("");
+}
+
+function renderInlineRunsXml(text: string, forceBold = false): string {
+  // Parse inline math \(...\), $...$, **bold**, `code`, *italic* into genuine Word OOXML runs
+  const pattern = /(\\\([\s\S]+?\\\)|(?<!\$)\$(?!\$)[^$\n]+?(?<!\$)\$(?!\$)|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  const tokens = text.split(pattern);
+  return tokens
+    .filter((t) => t.length > 0)
+    .map((tok) => {
+      if (tok.startsWith("\\(") && tok.endsWith("\\)")) {
+        return renderWordMathRunsXml(tok.slice(2, -2), false, forceBold);
+      }
+      if (tok.startsWith("$") && tok.endsWith("$") && tok.length > 2) {
+        return renderWordMathRunsXml(tok.slice(1, -1), false, forceBold);
+      }
+      if (tok.startsWith("**") && tok.endsWith("**")) {
+        const inner = tok.slice(2, -2);
+        if (/\$|\\\(|`/.test(inner)) {
+          return renderInlineRunsXml(inner, true);
+        }
+        return `<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${escapeXml(inner)}</w:t></w:r>`;
+      }
+      if (tok.startsWith("`") && tok.endsWith("`")) {
+        return `<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>${
+          forceBold ? "<w:b/>" : ""
+        }<w:color w:val="0369A1"/></w:rPr><w:t xml:space="preserve">${escapeXml(tok.slice(1, -1))}</w:t></w:r>`;
+      }
+      if (tok.startsWith("*") && tok.endsWith("*")) {
+        return `<w:r><w:rPr><w:i/>${forceBold ? "<w:b/>" : ""}</w:rPr><w:t xml:space="preserve">${escapeXml(
+          tok.slice(1, -1)
+        )}</w:t></w:r>`;
+      }
+      const rPr = forceBold ? "<w:rPr><w:b/></w:rPr>" : "";
+      return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(tok)}</w:t></w:r>`;
+    })
+    .join("");
+}
+
+function buildDocxBuffer(title: string, markdown: string): Buffer {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const bodyBlocks: string[] = [];
+
+  // Title banner
+  bodyBlocks.push(
+    `<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>${escapeXml(title)}</w:t></w:r></w:p>`
+  );
+  bodyBlocks.push(
+    `<w:p><w:pPr><w:spacing w:after="240"/></w:pPr><w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/></w:rPr><w:t>Generated by Chetak 1.1 (Ananta Labs India) • ${escapeXml(
+      new Date().toISOString().split("T")[0]
+    )}</w:t></w:r></w:p>`
+  );
+
+  let i = 0;
+  let inCode = false;
+  let codeLines: string[] = [];
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      if (!inCode) {
+        inCode = true;
+        codeLines = [];
+      } else {
+        inCode = false;
+        const codeBlock = codeLines
+          .map(
+            (cl) =>
+              `<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/><w:spacing w:after="40"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="18"/><w:color w:val="0F172A"/></w:rPr><w:t xml:space="preserve">${escapeXml(
+                cl
+              )}</w:t></w:r></w:p>`
+          )
+          .join("");
+        bodyBlocks.push(codeBlock);
+      }
+      i++;
+      continue;
+    }
+
+    if (inCode) {
+      codeLines.push(line);
+      i++;
+      continue;
+    }
+
+    // Display Equation Block: $$...$$ or \[...\]
+    if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+      const closeDelim = trimmed.startsWith("\\[") ? "\\]" : "$$";
+      let texBody = "";
+      if (trimmed.endsWith(closeDelim) && trimmed.length > 4) {
+        texBody = trimmed.slice(2, -2);
+        i++;
+      } else {
+        const buf: string[] = [trimmed.slice(2)];
+        i++;
+        while (i < lines.length && !lines[i].trim().includes(closeDelim)) {
+          buf.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) {
+          buf.push(lines[i].trim().replace(closeDelim, ""));
+          i++;
+        }
+        texBody = buf.join(" ");
+      }
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:jc w:val="center"/><w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="0284C7"/></w:pBdr><w:spacing w:before="140" w:after="140"/></w:pPr>${renderWordMathRunsXml(
+          texBody,
+          true
+        )}</w:p>`
+      );
+      continue;
+    }
+
+    // Markdown table detection
+    if (trimmed.startsWith("|") && i + 1 < lines.length && lines[i + 1].trim().match(/^\|[\s\-:|]+\|$/)) {
+      const tableLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        tableLines.push(lines[i].trim());
+        i++;
+      }
+      const rows = tableLines
+        .filter((_, idx) => idx !== 1)
+        .map((r) =>
+          r
+            .replace(/^\||\|$/g, "")
+            .split("|")
+            .map((c) => c.trim())
+        );
+
+      const xmlRows = rows
+        .map((cells, rIdx) => {
+          const isHeader = rIdx === 0;
+          const xmlCells = cells
+            .map((cell) => {
+              const fill = isHeader ? `<w:shd w:val="clear" w:color="auto" w:fill="0F172A"/>` : "";
+              const run = isHeader
+                ? `<w:r><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr><w:t xml:space="preserve">${escapeXml(
+                    convertMarkdownMathToUnicode(cell.replace(/\*\*/g, ""))
+                  )}</w:t></w:r>`
+                : renderInlineRunsXml(cell);
+              return `<w:tc><w:tcPr>${fill}<w:tcMar><w:top w:w="80" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar></w:tcPr><w:p>${run}</w:p></w:tc>`;
+            })
+            .join("");
+          return `<w:tr>${xmlCells}</w:tr>`;
+        })
+        .join("");
+
+      bodyBlocks.push(
+        `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="E2E8F0"/><w:insideV w:val="single" w:sz="4" w:color="E2E8F0"/></w:tblBorders></w:tblPr>${xmlRows}</w:tbl>`
+      );
+      bodyBlocks.push(`<w:p><w:pPr><w:spacing w:after="120"/></w:pPr></w:p>`);
+      continue;
+    }
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith("#### ")) {
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr>${renderInlineRunsXml(trimmed.slice(5), true)}</w:p>`
+      );
+    } else if (trimmed.startsWith("### ")) {
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr>${renderInlineRunsXml(trimmed.slice(4), true)}</w:p>`
+      );
+    } else if (trimmed.startsWith("## ")) {
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>${renderInlineRunsXml(trimmed.slice(3), true)}</w:p>`
+      );
+    } else if (trimmed.startsWith("# ")) {
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>${renderInlineRunsXml(trimmed.slice(2), true)}</w:p>`
+      );
+    } else if (/^[-*]\s+/.test(trimmed)) {
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:ind w:left="360"/><w:spacing w:after="80"/></w:pPr><w:r><w:t xml:space="preserve">• </w:t></w:r>${renderInlineRunsXml(
+          trimmed.replace(/^[-*]\s+/, "")
+        )}</w:p>`
+      );
+    } else if (/^\d+\.\s+/.test(trimmed)) {
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:ind w:left="360"/><w:spacing w:after="80"/></w:pPr>${renderInlineRunsXml(trimmed)}</w:p>`
+      );
+    } else {
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:spacing w:after="120"/></w:pPr>${renderInlineRunsXml(trimmed)}</w:p>`
+      );
+    }
+    i++;
+  }
+
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    ${bodyBlocks.join("\n    ")}
+    <w:sectPr>
+      <w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:color w:val="1E293B"/></w:rPr></w:rPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:styleId="Title">
+    <w:name w:val="Title"/><w:pPr><w:spacing w:after="120"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="44"/><w:color w:val="0F172A"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/><w:pPr><w:spacing w:before="280" w:after="120"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="32"/><w:color w:val="0369A1"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2">
+    <w:name w:val="heading 2"/><w:pPr><w:spacing w:before="220" w:after="100"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="26"/><w:color w:val="0F172A"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3">
+    <w:name w:val="heading 3"/><w:pPr><w:spacing w:before="180" w:after="80"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="24"/><w:color w:val="334155"/></w:rPr>
+  </w:style>
+</w:styles>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`;
+
+  const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+
+  const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  return createZipBuffer([
+    { name: "[Content_Types].xml", content: Buffer.from(contentTypesXml, "utf8") },
+    { name: "_rels/.rels", content: Buffer.from(relsXml, "utf8") },
+    { name: "word/_rels/document.xml.rels", content: Buffer.from(docRelsXml, "utf8") },
+    { name: "word/styles.xml", content: Buffer.from(stylesXml, "utf8") },
+    { name: "word/document.xml", content: Buffer.from(documentXml, "utf8") },
+  ]);
+}
+
+function buildLatexSource(title: string, markdown: string): string {
+  // Preserve inline $...$ and \(...\) math intact while escaping prose characters outside math
+  const escTexPreservingMath = (line: string): string => {
+    const parts = line.split(/(\\\([\s\S]+?\\\)|(?<!\$)\$(?!\$)[^$\n]+?(?<!\$)\$(?!\$))/g);
+    return parts
+      .map((part) => {
+        if ((part.startsWith("$") && part.endsWith("$")) || (part.startsWith("\\(") && part.endsWith("\\)"))) {
+          return part;
+        }
+        return part
+          .replace(/%/g, "\\%")
+          .replace(/&/g, "\\&")
+          .replace(/#/g, "\\#")
+          .replace(/\*\*([^*]+)\*\*/g, "\\textbf{$1}")
+          .replace(/\*([^*]+)\*/g, "\\textit{$1}")
+          .replace(/`([^`]+)`/g, "\\texttt{$1}");
+      })
+      .join("");
+  };
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let inList = false;
+  let idx = 0;
+
+  while (idx < lines.length) {
+    const t = lines[idx].trim();
+    if (!t) {
+      if (inList) {
+        out.push("\\end{itemize}");
+        inList = false;
+      }
+      out.push("");
+      idx++;
+      continue;
+    }
+
+    // Markdown table -> booktabs LaTeX table
+    if (t.startsWith("|") && idx + 1 < lines.length && /^\|[\s\-:|]+\|$/.test(lines[idx + 1].trim())) {
+      if (inList) { out.push("\\end{itemize}"); inList = false; }
+      const tblLines: string[] = [];
+      while (idx < lines.length && lines[idx].trim().startsWith("|")) {
+        tblLines.push(lines[idx].trim());
+        idx++;
+      }
+      const rows = tblLines
+        .filter((_, r) => r !== 1)
+        .map((r) => r.replace(/^\||\|$/g, "").split("|").map((c) => escTexPreservingMath(c.trim())));
+      const colCount = rows[0]?.length || 2;
+      out.push("\\begin{table}[h]");
+      out.push("\\centering");
+      out.push(`\\begin{tabular}{${"l".repeat(colCount)}}`);
+      out.push("\\toprule");
+      if (rows.length > 0) {
+        out.push(`${rows[0].map((c) => `\\textbf{${c}}`).join(" & ")} \\\\`);
+        out.push("\\midrule");
+      }
+      for (let r = 1; r < rows.length; r++) {
+        out.push(`${rows[r].join(" & ")} \\\\`);
+      }
+      out.push("\\bottomrule");
+      out.push("\\end{tabular}");
+      out.push("\\end{table}");
+      continue;
+    }
+
+    if (t.startsWith("# ")) {
+      if (inList) { out.push("\\end{itemize}"); inList = false; }
+      out.push(`\\section{${escTexPreservingMath(t.slice(2))}}`);
+    } else if (t.startsWith("## ")) {
+      if (inList) { out.push("\\end{itemize}"); inList = false; }
+      out.push(`\\subsection{${escTexPreservingMath(t.slice(3))}}`);
+    } else if (t.startsWith("### ")) {
+      if (inList) { out.push("\\end{itemize}"); inList = false; }
+      out.push(`\\subsubsection{${escTexPreservingMath(t.slice(4))}}`);
+    } else if (t.startsWith("#### ")) {
+      if (inList) { out.push("\\end{itemize}"); inList = false; }
+      out.push(`\\paragraph{${escTexPreservingMath(t.slice(5))}}`);
+    } else if (/^[-*]\s+/.test(t)) {
+      if (!inList) { out.push("\\begin{itemize}"); inList = true; }
+      out.push(`  \\item ${escTexPreservingMath(t.replace(/^[-*]\s+/, ""))}`);
+    } else if (t.startsWith("$$") || t.startsWith("\\[")) {
+      out.push(t);
+    } else {
+      out.push(escTexPreservingMath(t));
+    }
+    idx++;
+  }
+  if (inList) out.push("\\end{itemize}");
+
+  return `\\documentclass[11pt,a4paper]{article}
+\\usepackage[margin=1in]{geometry}
+\\usepackage{amsmath,amssymb,bm}
+\\usepackage{booktabs}
+\\usepackage{hyperref}
+
+\\title{${escTexPreservingMath(title)}}
+\\author{Generated by Chetak 1.1 — Ananta Labs India}
+\\date{\\today}
+
+\\begin{document}
+\\maketitle
+
+${out.join("\n")}
+
+\\end{document}
+`;
+}
+
+function buildCsvContent(title: string, markdown: string): string {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const csvRows: string[] = [];
+  const escapeCsv = (val: string) => `"${convertMarkdownMathToUnicode(val).replace(/"/g, '""')}"`;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (l.startsWith("|") && l.endsWith("|") && !/^\|[\s\-:|]+\|$/.test(l)) {
+      const cells = l
+        .replace(/^\||\|$/g, "")
+        .split("|")
+        .map((c) => escapeCsv(c.trim().replace(/\*\*/g, "")));
+      csvRows.push(cells.join(","));
+    }
+  }
+
+  if (csvRows.length > 0) {
+    return csvRows.join("\r\n");
+  }
+
+  const fallback: string[] = [`"Document Title","Section","Content"`];
+  let currentSection = "Overview";
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (t.startsWith("#")) {
+      currentSection = t.replace(/^#+\s*/, "");
+    } else {
+      fallback.push([escapeCsv(title), escapeCsv(currentSection), escapeCsv(t.replace(/\*\*/g, ""))].join(","));
+    }
+  }
+  return fallback.join("\r\n");
+}
+
+function escHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderKatexHtml(tex: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(tex.trim(), {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+      output: "htmlAndMathml",
+    });
+  } catch {
+    return escHtml(tex);
+  }
+}
+
+function renderInlineHtml(text: string): string {
+  const pattern = /(\\\([\s\S]+?\\\)|(?<!\$)\$(?!\$)[^$\n]+?(?<!\$)\$(?!\$)|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  return text
+    .split(pattern)
+    .map((part) => {
+      if (!part) return "";
+      if (part.startsWith("\\(") && part.endsWith("\\)")) {
+        return renderKatexHtml(part.slice(2, -2), false);
+      }
+      if (part.startsWith("$") && part.endsWith("$") && part.length > 2) {
+        return renderKatexHtml(part.slice(1, -1), false);
+      }
+      if (part.startsWith("**") && part.endsWith("**")) {
+        return `<strong>${renderInlineHtml(part.slice(2, -2))}</strong>`;
+      }
+      if (part.startsWith("`") && part.endsWith("`")) {
+        return `<code>${escHtml(part.slice(1, -1))}</code>`;
+      }
+      if (part.startsWith("*") && part.endsWith("*")) {
+        return `<em>${renderInlineHtml(part.slice(1, -1))}</em>`;
+      }
+      return escHtml(part);
+    })
+    .join("");
+}
+
+function renderMarkdownToScientificHtml(markdown: string): string {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+
+    if (trimmed.startsWith("```")) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      i++;
+      out.push(`<pre><code>${escHtml(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+      const closeDelim = trimmed.startsWith("\\[") ? "\\]" : "$$";
+      let tex = "";
+      if (trimmed.endsWith(closeDelim) && trimmed.length > 4) {
+        tex = trimmed.slice(2, -2);
+        i++;
+      } else {
+        const buf: string[] = [trimmed.slice(2)];
+        i++;
+        while (i < lines.length && !lines[i].trim().includes(closeDelim)) {
+          buf.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) {
+          buf.push(lines[i].trim().replace(closeDelim, ""));
+          i++;
+        }
+        tex = buf.join("\n");
+      }
+      out.push(`<div class="eq-block">${renderKatexHtml(tex, true)}</div>`);
+      continue;
+    }
+
+    if (trimmed.startsWith("|") && i + 1 < lines.length && /^\|[\s\-:|]+\|$/.test(lines[i + 1].trim())) {
+      const tLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        tLines.push(lines[i].trim());
+        i++;
+      }
+      const headers = tLines[0].replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const rows = tLines.slice(2).map((r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+      out.push(
+        `<table><thead><tr>${headers.map((h) => `<th>${renderInlineHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows
+          .map((row) => `<tr>${row.map((cell) => `<td>${renderInlineHtml(cell)}</td>`).join("")}</tr>`)
+          .join("")}</tbody></table>`
+      );
+      continue;
+    }
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (trimmed === "---" || trimmed === "***") {
+      out.push("<hr/>");
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("#### ")) {
+      out.push(`<h4>${renderInlineHtml(trimmed.slice(5))}</h4>`);
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("### ")) {
+      out.push(`<h3>${renderInlineHtml(trimmed.slice(4))}</h3>`);
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("## ")) {
+      out.push(`<h2>${renderInlineHtml(trimmed.slice(3))}</h2>`);
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("# ")) {
+      out.push(`<h1>${renderInlineHtml(trimmed.slice(2))}</h1>`);
+      i++;
+      continue;
+    }
+    if (/^[-*]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineHtml(lines[i].trim().replace(/^[-*]\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineHtml(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    out.push(`<p>${renderInlineHtml(trimmed)}</p>`);
+    i++;
+  }
+
+  return out.join("\n");
+}
+
+function buildPrintHtml(title: string, markdown: string): string {
+  const renderedBody = renderMarkdownToScientificHtml(markdown);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>${escHtml(title)} — Chetak 1.1</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" crossorigin="anonymous"/>
+<style>
+  body { font-family: 'Segoe UI', 'Georgia', system-ui, sans-serif; color: #0f172a; max-width: 840px; margin: 36px auto; padding: 0 28px; line-height: 1.7; font-size: 15px; }
+  header { border-bottom: 2px solid #0284c7; padding-bottom: 14px; margin-bottom: 28px; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+  header h1 { margin: 0; font-size: 24px; color: #0f172a; }
+  header span { font-size: 12px; color: #64748b; white-space: nowrap; }
+  h1, h2, h3, h4 { color: #0f172a; margin-top: 1.4em; margin-bottom: 0.5em; }
+  h2 { border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; font-size: 19px; color: #0369a1; }
+  h3 { font-size: 16px; color: #1e293b; }
+  .eq-block { margin: 16px 0; padding: 14px 18px; background: #f8fafc; border-left: 3px solid #0284c7; border-radius: 6px; overflow-x: auto; text-align: center; }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px; }
+  th { background: #0f172a; color: #ffffff; text-align: left; padding: 8px 12px; }
+  td { border: 1px solid #cbd5e1; padding: 8px 12px; }
+  tr:nth-child(even) td { background: #f8fafc; }
+  pre { background: #f1f5f9; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; border: 1px solid #e2e8f0; }
+  code { font-family: 'Consolas', 'Courier New', monospace; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; color: #0369a1; font-size: 0.92em; }
+  pre code { background: none; padding: 0; color: #0f172a; }
+  ul, ol { padding-left: 24px; margin: 10px 0; }
+  li { margin: 4px 0; }
+  @media print { body { margin: 0; max-width: 100%; } .eq-block { break-inside: avoid; } table { break-inside: avoid; } }
+</style>
+</head>
+<body>
+  <header>
+    <h1>${escHtml(title)}</h1>
+    <span>Chetak 1.1 • Ananta Labs India • ${new Date().toISOString().split("T")[0]}</span>
+  </header>
+  <main>${renderedBody}</main>
+</body>
+</html>`;
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const title = String(body?.title || "Chetak_Document").trim().slice(0, 140);
+    const content = String(body?.content || "");
+    const format = (body?.format || "docx") as ExportFormat;
+
+    if (!content.trim()) {
+      return NextResponse.json({ error: "Document content is empty." }, { status: 400 });
+    }
+
+    const safeSlug = title.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "Chetak_Document";
+
+    if (format === "docx") {
+      const docxBuf = buildDocxBuffer(title, content);
+      return new NextResponse(new Uint8Array(docxBuf), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "Content-Disposition": `attachment; filename="${safeSlug}.docx"`,
+        },
+      });
+    }
+
+    if (format === "tex") {
+      const tex = buildLatexSource(title, content);
+      return new NextResponse(tex, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-tex; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${safeSlug}.tex"`,
+        },
+      });
+    }
+
+    if (format === "csv") {
+      const csv = buildCsvContent(title, content);
+      return new NextResponse(csv, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${safeSlug}.csv"`,
+        },
+      });
+    }
+
+    if (format === "html") {
+      const html = buildPrintHtml(title, content);
+      return new NextResponse(html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${safeSlug}.html"`,
+        },
+      });
+    }
+
+    if (format === "json") {
+      const payload = JSON.stringify(
+        {
+          title,
+          generator: "Chetak 1.1 (Ananta Labs India)",
+          exportedAt: new Date().toISOString(),
+          content,
+        },
+        null,
+        2
+      );
+      return new NextResponse(payload, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${safeSlug}.json"`,
+        },
+      });
+    }
+
+    if (format === "txt") {
+      const plain = `${title}\nGenerated by Chetak 1.1 (Ananta Labs India)\n${"=".repeat(60)}\n\n${convertMarkdownMathToUnicode(
+        content.replace(/\*\*/g, "")
+      )}`;
+      return new NextResponse(plain, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${safeSlug}.txt"`,
+        },
+      });
+    }
+
+    // Default: Markdown (.md)
+    const md = `---\ntitle: "${title.replace(/"/g, '\\"')}"\ngenerator: "Chetak 1.1 (Ananta Labs India)"\ndate: "${new Date().toISOString()}"\n---\n\n${content}`;
+    return new NextResponse(md, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${safeSlug}.md"`,
+      },
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Export failed";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
