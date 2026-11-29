@@ -174,6 +174,7 @@ export default function ChetakChatInterface() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [openExportMenuId, setOpenExportMenuId] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const [usageLimitModal, setUsageLimitModal] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -490,10 +491,28 @@ export default function ChetakChatInterface() {
 
       if (!response.ok || !response.body) {
         const errJson = await response.json().catch(() => ({}));
+        if (response.status === 429 || errJson?.code === "USAGE_LIMIT_REACHED") {
+          const limitMsg = errJson?.error || "Chetak usage limit reached. Please wait a moment and try again.";
+          setUsageLimitModal(limitMsg);
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId ? { ...m, content: limitMsg, error: true } : m
+                    ),
+                  }
+                : s
+            )
+          );
+          setIsStreaming(false);
+          return;
+        }
         const errMessage =
           errJson.detail ||
           errJson.error ||
-          "Chetak 1.1 inference server is temporarily offline. Please try again shortly.";
+          "Chetak 1.1 is temporarily busy. Please try again shortly.";
 
         setSessions((prev) =>
           prev.map((s) =>
@@ -549,6 +568,25 @@ export default function ChetakChatInterface() {
                               : [...existing, step];
                           return { ...m, agentSteps: nextSteps };
                         }),
+                      }
+                    : s
+                )
+              );
+              continue;
+            }
+
+            if (parsed?.chetak_event === "usage_limit") {
+              const limitMsg =
+                parsed?.message || "Chetak usage limit reached. Please wait a moment and try again.";
+              setUsageLimitModal(limitMsg);
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === currentSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) =>
+                          m.id === assistantId ? { ...m, content: limitMsg, error: true } : m
+                        ),
                       }
                     : s
                 )
@@ -1259,6 +1297,45 @@ export default function ChetakChatInterface() {
           </div>
         </footer>
       </div>
+      {/* Chetak Usage Limit Reached Popup Modal */}
+      {usageLimitModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          onClick={() => setUsageLimitModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#0D1528] border border-sky-500/35 shadow-2xl shadow-sky-950/60 p-6 text-center space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-center">
+              <div className="relative">
+                <div className="absolute -inset-3 rounded-full bg-amber-500/15 blur-xl pointer-events-none" />
+                <img
+                  src="/chetak-logo.png"
+                  alt="Chetak 1.1"
+                  className="relative h-9 w-auto object-contain"
+                />
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-mono font-semibold">
+              <AlertCircle className="w-3.5 h-3.5" />
+              Chetak Usage Limit Reached
+            </div>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              {usageLimitModal}
+            </p>
+            <div className="pt-1 flex items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setUsageLimitModal(null)}
+                className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition shadow-sm"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

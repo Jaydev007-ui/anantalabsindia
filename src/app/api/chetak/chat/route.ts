@@ -29,6 +29,12 @@ function sseSourcesEvent(sources: VerifiedSource[]): string {
   return `data: ${JSON.stringify({ chetak_event: "sources", sources })}\n\n`;
 }
 
+function sseUsageLimitEvent(message: string): string {
+  return `data: ${JSON.stringify({ chetak_event: "usage_limit", message })}\n\n`;
+}
+
+type PipeResult = { ok: boolean; rateLimited?: boolean };
+
 function buildFinalMessages(
   messages: Msg[],
   sysPrompt: string,
@@ -69,8 +75,8 @@ async function pipeOpenAICompatible(
   maxTokens: number,
   temperature: number,
   onDelta: (text: string) => void
-): Promise<boolean> {
-  if (!apiKey) return false;
+): Promise<PipeResult> {
+  if (!apiKey) return { ok: false };
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -86,7 +92,9 @@ async function pipeOpenAICompatible(
         stream: true,
       }),
     });
-    if (!res.ok || !res.body) return false;
+    if (!res.ok || !res.body) {
+      return { ok: false, rateLimited: res.status === 429 || res.status === 402 };
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -115,9 +123,9 @@ async function pipeOpenAICompatible(
         }
       }
     }
-    return emitted;
+    return { ok: emitted };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
@@ -127,8 +135,8 @@ async function pipeAnthropicClaude(
   maxTokens: number,
   temperature: number,
   onDelta: (text: string) => void
-): Promise<boolean> {
-  if (!apiKey) return false;
+): Promise<PipeResult> {
+  if (!apiKey) return { ok: false };
   const sysMsg = formattedMessages.find((m) => m.role === "system")?.content || "";
   const convo = formattedMessages.filter((m) => m.role === "user" || m.role === "assistant");
   try {
@@ -148,7 +156,9 @@ async function pipeAnthropicClaude(
         messages: convo,
       }),
     });
-    if (!res.ok || !res.body) return false;
+    if (!res.ok || !res.body) {
+      return { ok: false, rateLimited: res.status === 429 || res.status === 402 };
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -177,9 +187,9 @@ async function pipeAnthropicClaude(
         }
       }
     }
-    return emitted;
+    return { ok: emitted };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
@@ -189,8 +199,8 @@ async function pipeGemini(
   maxTokens: number,
   temperature: number,
   onDelta: (text: string) => void
-): Promise<boolean> {
-  if (!apiKey) return false;
+): Promise<PipeResult> {
+  if (!apiKey) return { ok: false };
   const sysMsg = formattedMessages.find((m) => m.role === "system")?.content || "";
   const convo = formattedMessages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -200,6 +210,7 @@ async function pipeGemini(
     }));
 
   const geminiModels = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-flash-latest"];
+  let hitLimit = false;
 
   for (const model of geminiModels) {
     try {
@@ -219,7 +230,10 @@ async function pipeGemini(
           }),
         }
       );
-      if (!res.ok || !res.body) continue;
+      if (!res.ok || !res.body) {
+        if (res.status === 429 || res.status === 402) hitLimit = true;
+        continue;
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -254,12 +268,12 @@ async function pipeGemini(
           }
         }
       }
-      if (emitted) return true;
+      if (emitted) return { ok: true };
     } catch {
       continue;
     }
   }
-  return false;
+  return { ok: false, rateLimited: hitLimit };
 }
 
 async function pipeLocalChetakGpu(
@@ -371,8 +385,9 @@ export async function POST(req: NextRequest) {
     const executeSynthesis = async (
       onStep: (step: AgentStepEvent) => void,
       onSources: (sources: VerifiedSource[]) => void,
-      onDelta: (text: string) => void
-    ): Promise<string> => {
+      onDelta: (text: string) => void,
+      onUsageLimit: (message: string) => void
+    ): Promise<{ text: string; usageLimitReached: boolean }> => {
       const { plan, sources, evidenceBlock, mathChecklist } = await runMultiAgentContextGathering({
         prompt: String(lastUserPrompt),
         mode,
@@ -394,11 +409,12 @@ export async function POST(req: NextRequest) {
       };
 
       let succeeded = false;
+      let anyRateLimited = false;
 
       // Priority 1: Silent Puter Claude Latest
       if (!succeeded && PUTER_AUTH_TOKEN) {
         for (const model of ["claude-sonnet-4-5", "claude-sonnet-4", "claude-3-7-sonnet"]) {
-          succeeded = await pipeOpenAICompatible(
+          const res = await pipeOpenAICompatible(
             "https://api.puter.com/puterai/openai/v1/chat/completions",
             PUTER_AUTH_TOKEN,
             model,
@@ -407,24 +423,27 @@ export async function POST(req: NextRequest) {
             temperature,
             collectDelta
           );
-          if (succeeded) break;
+          if (res.rateLimited) anyRateLimited = true;
+          if (res.ok) { succeeded = true; break; }
         }
       }
 
       // Priority 2: Direct Anthropic Claude Latest
       if (!succeeded && ANTHROPIC_API_KEY) {
-        succeeded = await pipeAnthropicClaude(
+        const res = await pipeAnthropicClaude(
           ANTHROPIC_API_KEY,
           formatted,
           boundedTokens,
           temperature,
           collectDelta
         );
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
       }
 
-      // Priority 3: Groq Llama 3.3 70B (ultra-fast 300+ tok/s)
+      // Priority 3: Groq Llama 3.3 70B
       if (!succeeded && GROQ_API_KEY) {
-        succeeded = await pipeOpenAICompatible(
+        const res = await pipeOpenAICompatible(
           "https://api.groq.com/openai/v1/chat/completions",
           GROQ_API_KEY,
           "llama-3.3-70b-versatile",
@@ -433,16 +452,20 @@ export async function POST(req: NextRequest) {
           temperature,
           collectDelta
         );
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
       }
 
-      // Priority 4: Google Gemini 2.5 Flash
+      // Priority 4: Google Gemini 3 Flash
       if (!succeeded && GEMINI_API_KEY) {
-        succeeded = await pipeGemini(GEMINI_API_KEY, formatted, boundedTokens, temperature, collectDelta);
+        const res = await pipeGemini(GEMINI_API_KEY, formatted, boundedTokens, temperature, collectDelta);
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
       }
 
       // Priority 5: OpenAI GPT-4o
       if (!succeeded && OPENAI_API_KEY) {
-        succeeded = await pipeOpenAICompatible(
+        const res = await pipeOpenAICompatible(
           "https://api.openai.com/v1/chat/completions",
           OPENAI_API_KEY,
           "gpt-4o",
@@ -451,9 +474,11 @@ export async function POST(req: NextRequest) {
           temperature,
           collectDelta
         );
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
       }
 
-      // Priority 6: Local Sovereign Chetak GPU Engine (with live web/literature context injected!)
+      // Priority 6: Local Sovereign Chetak GPU Engine (offline fallback)
       if (!succeeded) {
         succeeded = await pipeLocalChetakGpu(
           CHETAK_API_URL,
@@ -469,10 +494,22 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Automatically append verified clickable References block if sources were retrieved and not already listed
+      // Automatically append verified clickable References block if sources were retrieved
       if (succeeded && sources.length > 0 && !/###\s*Verified References/i.test(fullOutput)) {
         const refBlock = formatVerifiedReferencesMarkdown(sources);
         collectDelta(refBlock);
+      }
+
+      if (!succeeded && anyRateLimited) {
+        const limitMsg = "Chetak usage limit reached. Please wait a moment and try again.";
+        onStep({
+          id: "synthesizer",
+          agent: "Q1 Synthesis Agent",
+          status: "skipped",
+          detail: "Usage limit reached",
+        });
+        onUsageLimit(limitMsg);
+        return { text: "", usageLimitReached: true };
       }
 
       onStep({
@@ -485,25 +522,35 @@ export async function POST(req: NextRequest) {
       });
 
       if (!succeeded) {
-        throw new Error(`Could not reach Chetak 1.1 inference engine at ${CHETAK_API_URL}.`);
+        throw new Error("Chetak 1.1 is temporarily busy. Please try again in a moment.");
       }
 
-      return fullOutput;
+      return { text: fullOutput, usageLimitReached: false };
     };
 
     if (!stream) {
       let capturedSources: VerifiedSource[] = [];
       const capturedSteps: AgentStepEvent[] = [];
-      const text = await executeSynthesis(
+      let limitMessage = "";
+      const result = await executeSynthesis(
         (step) => capturedSteps.push(step),
         (srcs) => {
           capturedSources = srcs;
         },
-        () => {}
+        () => {},
+        (msg) => {
+          limitMessage = msg;
+        }
       );
+      if (result.usageLimitReached) {
+        return NextResponse.json(
+          { code: "USAGE_LIMIT_REACHED", error: limitMessage || "Chetak usage limit reached." },
+          { status: 429 }
+        );
+      }
       return NextResponse.json({
         model: "chetak-1.1",
-        choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+        choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }],
         agent_steps: capturedSteps,
         sources: capturedSources,
       });
@@ -516,11 +563,12 @@ export async function POST(req: NextRequest) {
           await executeSynthesis(
             (step) => controller.enqueue(encoder.encode(sseAgentEvent(step))),
             (sources) => controller.enqueue(encoder.encode(sseSourcesEvent(sources))),
-            (delta) => controller.enqueue(encoder.encode(sseDelta(delta)))
+            (delta) => controller.enqueue(encoder.encode(sseDelta(delta))),
+            (msg) => controller.enqueue(encoder.encode(sseUsageLimitEvent(msg)))
           );
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Stream interrupted";
-          controller.enqueue(encoder.encode(sseDelta(`\n\n**Error:** ${msg}`)));
+          controller.enqueue(encoder.encode(sseDelta(`\n\n**Notice:** ${msg}`)));
         } finally {
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
           controller.close();
