@@ -641,6 +641,7 @@ export default function ChetakChatInterface() {
 
             if (parsed?.chetak_event === "open_canvas") {
               setCanvasOpen(true);
+              setSidebarOpen(false);
               setCanvasTitle(String(parsed?.title || promptText.slice(0, 72) || "Chetak Scientific Paper"));
               setCanvasMsgId(assistantId);
               setCanvasContent("");
@@ -994,9 +995,9 @@ export default function ChetakChatInterface() {
       )}
 
       {/* Main Chat Area */}
-      <div className="flex-1 flex flex-col min-w-0 h-full relative">
+      <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden">
         {/* Top Bar */}
-        <header className="h-14 shrink-0 px-2.5 sm:px-5 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 z-20">
+        <header className="h-14 shrink-0 px-2.5 sm:px-4 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 z-20 overflow-hidden">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1028,8 +1029,12 @@ export default function ChetakChatInterface() {
             </div>
           </div>
 
-          {/* Mode Selector Pills */}
-          <div className="hidden lg:flex items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-slate-800">
+          {/* Mode Selector Pills (hidden inside header when Canvas is open so header never crowds/overlaps) */}
+          <div
+            className={`${
+              canvasOpen ? "hidden" : "hidden xl:flex"
+            } items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-slate-800 shrink-0`}
+          >
             {MODE_OPTIONS.map((opt) => {
               const Icon = opt.icon;
               const active = mode === opt.id;
@@ -1038,13 +1043,13 @@ export default function ChetakChatInterface() {
                   key={opt.id}
                   type="button"
                   onClick={() => setMode(opt.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  className={`whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
                     active
                       ? "bg-sky-500/20 text-sky-200 border border-sky-500/40 shadow-xs"
                       : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   {opt.label}
                 </button>
               );
@@ -1055,7 +1060,13 @@ export default function ChetakChatInterface() {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setCanvasOpen((prev) => !prev)}
+              onClick={() => {
+                setCanvasOpen((prev) => {
+                  const next = !prev;
+                  if (next) setSidebarOpen(false);
+                  return next;
+                });
+              }}
               className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
                 canvasOpen
                   ? "bg-sky-500/20 border-sky-500/50 text-sky-200"
@@ -1121,8 +1132,12 @@ export default function ChetakChatInterface() {
           </div>
         </header>
 
-        {/* Mobile Mode Bar */}
-        <div className="flex lg:hidden items-center gap-1.5 px-3 py-2 border-b border-slate-800/60 overflow-x-auto bg-[#090E1B]">
+        {/* Secondary / Mobile / Split-Canvas Mode Bar */}
+        <div
+          className={`${
+            canvasOpen ? "flex" : "flex xl:hidden"
+          } items-center gap-1.5 px-3 py-2 border-b border-slate-800/60 overflow-x-auto bg-[#090E1B] shrink-0`}
+        >
           {MODE_OPTIONS.map((opt) => {
             const Icon = opt.icon;
             const active = mode === opt.id;
@@ -1400,6 +1415,7 @@ export default function ChetakChatInterface() {
                                 type="button"
                                 onClick={() => {
                                   setCanvasOpen(true);
+                                  setSidebarOpen(false);
                                   setCanvasTitle(activeSession.title || "Chetak Scientific Paper");
                                   setCanvasMsgId(msg.id);
                                   setCanvasContent(msg.content);
@@ -1511,7 +1527,7 @@ export default function ChetakChatInterface() {
                 title="Upload PDF, Word (.docx), LaTeX, or research paper"
               >
                 <Paperclip className={`w-4 h-4 text-sky-400 ${extractingFile ? "animate-pulse" : ""}`} />
-                <span className="hidden sm:inline">{extractingFile ? "Reading…" : "Upload"}</span>
+                <span className={canvasOpen ? "hidden" : "hidden sm:inline"}>{extractingFile ? "Reading…" : "Upload"}</span>
               </button>
 
               <button
@@ -1525,7 +1541,7 @@ export default function ChetakChatInterface() {
                 title="Toggle Chetak Academic Humanizer"
               >
                 <Wand2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Humanizer</span>
+                <span className={canvasOpen ? "hidden" : "hidden sm:inline"}>Humanizer</span>
               </button>
 
               <textarea
