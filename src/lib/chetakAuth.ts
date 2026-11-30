@@ -2,7 +2,7 @@
 
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { ChetakUser, findUserById } from "./chetakDb";
+import { ChetakUser, findUserById, upsertUser } from "./chetakDb";
 
 export const SESSION_COOKIE_NAME = "chetak_session";
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
@@ -60,13 +60,23 @@ export function decryptPersonalApiKey(encValue: string | null | undefined): stri
 interface SessionPayload {
   uid: string;
   email: string;
+  name?: string;
+  avatar?: string | null;
+  provider?: "local" | "google";
+  dailyLimit?: number;
   exp: number;
 }
 
-export function createSessionToken(user: Pick<ChetakUser, "id" | "email">): string {
+export function createSessionToken(
+  user: Pick<ChetakUser, "id" | "email"> & Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit">>
+): string {
   const payload: SessionPayload = {
     uid: user.id,
     email: user.email,
+    name: user.name || user.email.split("@")[0],
+    avatar: user.avatar || null,
+    provider: user.provider || "local",
+    dailyLimit: user.dailyLimit || Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "50")),
     exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SEC,
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -94,7 +104,10 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
   }
 }
 
-export function setSessionCookie(res: NextResponse, user: Pick<ChetakUser, "id" | "email">): void {
+export function setSessionCookie(
+  res: NextResponse,
+  user: Pick<ChetakUser, "id" | "email"> & Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit">>
+): void {
   const token = createSessionToken(user);
   res.cookies.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
@@ -119,7 +132,33 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   const payload = verifySessionToken(token);
   if (!payload) return null;
-  return findUserById(payload.uid);
+
+  const existing = await findUserById(payload.uid);
+  if (existing) return existing;
+
+  // Serverless cold-start resilience: re-hydrate verified user from the HMAC-signed 30-day session cookie
+  // so users NEVER get auto-logged out when Vercel routes requests to a fresh Lambda instance.
+  const now = new Date().toISOString();
+  const rehydrated: ChetakUser = {
+    id: payload.uid,
+    email: payload.email,
+    name: payload.name || payload.email.split("@")[0] || "Chetak User",
+    avatar: payload.avatar || null,
+    provider: payload.provider === "google" ? "google" : "local",
+    googleId: null,
+    passwordHash: null,
+    dailyLimit: payload.dailyLimit || Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "50")),
+    personalApiKeyEnc: null,
+    personalApiProvider: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  try {
+    await upsertUser(rehydrated);
+  } catch {
+    // ignore read-only fs errors; signed cookie remains authoritative
+  }
+  return rehydrated;
 }
 
 export function toPublicUser(user: ChetakUser) {
