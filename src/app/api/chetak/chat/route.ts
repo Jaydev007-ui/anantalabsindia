@@ -10,6 +10,7 @@ import { getAuthenticatedUser } from "@/lib/chetakAuth";
 import { getDailyUsageCount, incrementDailyUsageCount } from "@/lib/chetakDb";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 type Msg = { role: string; content: string };
 

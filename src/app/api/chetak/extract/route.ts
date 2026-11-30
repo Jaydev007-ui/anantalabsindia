@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import zlib from "zlib";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const CHETAK_API_URL = (process.env.CHETAK_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const CHETAK_API_KEY = process.env.ANANTA_API_KEY || "";
@@ -132,6 +133,73 @@ function extractDocxText(buffer: Buffer): string {
   return "";
 }
 
+/**
+ * Native multimodal PDF reader using Gemini 3 Flash (handles Springer/IEEE CID-font PDFs,
+ * LaTeX equations, tables, AND scanned image PDFs natively on Vercel serverless).
+ */
+async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<string | null> {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  if (!apiKey) return null;
+  // Inline data cap ~15 MB
+  if (buf.length > 15 * 1024 * 1024) return null;
+
+  const base64Pdf = buf.toString("base64");
+  const models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
+
+  for (const model of models) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 35000);
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    inline_data: {
+                      mime_type: "application/pdf",
+                      data: base64Pdf,
+                    },
+                  },
+                  {
+                    text: `Extract the complete text and structure of this PDF document ("${fileName}") faithfully and cleanly. Include the exact title, authors, abstract, keywords, section headings, all key tables, all mathematical equations in clean LaTeX ($...$ / $$...$$), quantitative results, limitations, and conclusions. Output ONLY the extracted document text without commentary.`,
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              maxOutputTokens: 16384,
+              temperature: 0.0,
+              thinkingConfig: { thinkingBudget: 0 },
+            },
+          }),
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts;
+      if (Array.isArray(parts)) {
+        const text = parts
+          .filter((p: { thought?: boolean; text?: string }) => !p?.thought && typeof p?.text === "string")
+          .map((p: { text: string }) => p.text)
+          .join("\n")
+          .trim();
+        if (text.length > 30) return text;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
@@ -146,55 +214,77 @@ export async function POST(req: NextRequest) {
     const buf = Buffer.from(arrayBuf);
 
     if (lower.endsWith(".pdf")) {
-      // 1. Try local pypdf service first (3s timeout) for highest-fidelity layout extraction
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3000);
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        if (CHETAK_API_KEY) headers["X-API-Key"] = CHETAK_API_KEY;
+      // 1. Try local pypdf service first (2s timeout) if running on localhost
+      if (CHETAK_API_URL.includes("127.0.0.1") || CHETAK_API_URL.includes("localhost")) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 2000);
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (CHETAK_API_KEY) headers["X-API-Key"] = CHETAK_API_KEY;
 
-        const res = await fetch(`${CHETAK_API_URL}/v1/extract_document`, {
-          method: "POST",
-          headers,
-          signal: controller.signal,
-          body: JSON.stringify({
-            filename: fileName,
-            content_base64: buf.toString("base64"),
-          }),
-        });
-        clearTimeout(timer);
+          const res = await fetch(`${CHETAK_API_URL}/v1/extract_document`, {
+            method: "POST",
+            headers,
+            signal: controller.signal,
+            body: JSON.stringify({
+              filename: fileName,
+              content_base64: buf.toString("base64"),
+            }),
+          });
+          clearTimeout(timer);
 
-        if (res.ok) {
-          const data = await res.json();
-          const extractedText = String(data.text || "").trim();
-          if (extractedText.length > 40) {
-            return NextResponse.json({
-              name: fileName,
-              text: extractedText.slice(0, 40000),
-              pages: data.pages || 0,
-              charCount: extractedText.length,
-            });
+          if (res.ok) {
+            const data = await res.json();
+            const extractedText = String(data.text || "").trim();
+            if (extractedText.length > 40) {
+              return NextResponse.json({
+                name: fileName,
+                text: extractedText.slice(0, 40000),
+                pages: data.pages || 0,
+                charCount: extractedText.length,
+              });
+            }
           }
+        } catch {
+          // Fall through cleanly
         }
-      } catch {
-        // Fall through cleanly to built-in pure Node.js PDF extractor
       }
 
-      // 2. Built-in pure Node.js PDF extractor (works on Vercel serverless & offline)
-      const fallback = extractPdfTextPureNode(buf);
-      if (!fallback.text || fallback.text.length < 20) {
-        return NextResponse.json(
-          { error: "Could not extract selectable text from this PDF (it may be a scanned image PDF)." },
-          { status: 422 }
-        );
+      // 2. Pure Node.js PDF extractor (fast path for standard uncompressed/ASCII PDFs)
+      const nodeResult = extractPdfTextPureNode(buf);
+      if (nodeResult.text && nodeResult.text.length > 250) {
+        return NextResponse.json({
+          name: fileName,
+          text: nodeResult.text.slice(0, 40000),
+          pages: nodeResult.pages,
+          charCount: nodeResult.text.length,
+        });
       }
 
-      return NextResponse.json({
-        name: fileName,
-        text: fallback.text.slice(0, 40000),
-        pages: fallback.pages,
-        charCount: fallback.text.length,
-      });
+      // 3. Multimodal Gemini PDF extraction (reads CID-font Springer/IEEE PDFs, equations, tables & scanned PDFs!)
+      const multimodalText = await extractPdfWithGemini(buf, fileName);
+      if (multimodalText && multimodalText.length > 30) {
+        return NextResponse.json({
+          name: fileName,
+          text: multimodalText.slice(0, 40000),
+          pages: nodeResult.pages || 1,
+          charCount: multimodalText.length,
+        });
+      }
+
+      if (nodeResult.text && nodeResult.text.length >= 20) {
+        return NextResponse.json({
+          name: fileName,
+          text: nodeResult.text.slice(0, 40000),
+          pages: nodeResult.pages,
+          charCount: nodeResult.text.length,
+        });
+      }
+
+      return NextResponse.json(
+        { error: "Could not read this PDF file. Please ensure it is under 15 MB or upload as .docx / .txt." },
+        { status: 422 }
+      );
     }
 
     if (lower.endsWith(".docx")) {
