@@ -1571,11 +1571,29 @@ export default function ChetakChatInterface() {
               )}
             </div>
 
-            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 px-1">
-              <span>Chetak 1.1 • Ananta Labs India</span>
-              <span className="hidden sm:inline">
-                SymPy mathematical verification & multi-format document export active
-              </span>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2">
+                <span>Chetak 1.1 • Ananta Labs India</span>
+                <span className="hidden md:inline text-slate-600">•</span>
+                <span className="hidden md:inline">
+                  SymPy mathematical verification &amp; multi-format document export active
+                </span>
+              </div>
+              <a
+                href="https://overbid.in/product/anantalabsindia"
+                target="_blank"
+                rel="nofollow"
+                title="Find us on overbid.in"
+                className="inline-flex items-center shrink-0 opacity-90 hover:opacity-100 transition"
+              >
+                <img
+                  src="https://overbid.in/badge.svg"
+                  alt="Find us on overbid.in"
+                  width={168}
+                  height={54}
+                  className="h-8 sm:h-9 w-auto object-contain"
+                />
+              </a>
             </div>
           </div>
         </footer>
