@@ -31,7 +31,7 @@ export interface UserUsageSummary {
   personalProvider: string | null;
 }
 
-const DEFAULT_DAILY_LIMIT = Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "25"));
+const DEFAULT_DAILY_LIMIT = Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "50"));
 
 export function getTodayUtcDate(): string {
   return new Date().toISOString().slice(0, 10); // YYYY-MM-DD

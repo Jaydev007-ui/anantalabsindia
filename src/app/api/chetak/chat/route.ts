@@ -366,6 +366,10 @@ export async function POST(req: NextRequest) {
   const PUTER_AUTH_TOKEN = (process.env.PUTER_AUTH_TOKEN || "").trim();
   const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
   const GROQ_API_KEY = (process.env.GROQ_API_KEY || "").trim();
+  const CEREBRAS_API_KEY = (process.env.CEREBRAS_API_KEY || "").trim();
+  const SAMBANOVA_API_KEY = (process.env.SAMBANOVA_API_KEY || "").trim();
+  const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || "").trim();
+  const MISTRAL_API_KEY = (process.env.MISTRAL_API_KEY || "").trim();
   const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
   const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || "").trim();
 
@@ -393,7 +397,7 @@ export async function POST(req: NextRequest) {
       req.headers.get("x-real-ip") ||
       "local-guest";
     const accountKey = authUser ? `user:${authUser.id}` : `guest:${clientIp}`;
-    const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "5"));
+    const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "15"));
     const accountDailyLimit = authUser ? authUser.dailyLimit : guestLimit;
 
     const currentUsed = await getDailyUsageCount(accountKey);
@@ -518,7 +522,69 @@ export async function POST(req: NextRequest) {
         if (res.ok) succeeded = true;
       }
 
-      // Priority 5: OpenAI GPT-4o
+      // Priority 5: Cerebras Free Tier (1M tokens/day, ~2000 tok/s)
+      if (!succeeded && CEREBRAS_API_KEY) {
+        const res = await pipeOpenAICompatible(
+          "https://api.cerebras.ai/v1/chat/completions",
+          CEREBRAS_API_KEY,
+          "llama-3.3-70b",
+          formatted,
+          Math.min(effectiveMaxTokens, 16384),
+          temperature,
+          collectDelta
+        );
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
+      }
+
+      // Priority 6: SambaNova Free Tier (Llama 3.3 70B)
+      if (!succeeded && SAMBANOVA_API_KEY) {
+        const res = await pipeOpenAICompatible(
+          "https://api.sambanova.ai/v1/chat/completions",
+          SAMBANOVA_API_KEY,
+          "Meta-Llama-3.3-70B-Instruct",
+          formatted,
+          Math.min(effectiveMaxTokens, 16384),
+          temperature,
+          collectDelta
+        );
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
+      }
+
+      // Priority 7: OpenRouter Free Models (:free)
+      if (!succeeded && OPENROUTER_API_KEY) {
+        for (const orModel of ["meta-llama/llama-3.3-70b-instruct:free", "deepseek/deepseek-r1:free", "qwen/qwen-2.5-72b-instruct:free"]) {
+          const res = await pipeOpenAICompatible(
+            "https://openrouter.ai/api/v1/chat/completions",
+            OPENROUTER_API_KEY,
+            orModel,
+            formatted,
+            Math.min(effectiveMaxTokens, 16384),
+            temperature,
+            collectDelta
+          );
+          if (res.rateLimited) anyRateLimited = true;
+          if (res.ok) { succeeded = true; break; }
+        }
+      }
+
+      // Priority 8: Mistral Free Experiment Tier
+      if (!succeeded && MISTRAL_API_KEY) {
+        const res = await pipeOpenAICompatible(
+          "https://api.mistral.ai/v1/chat/completions",
+          MISTRAL_API_KEY,
+          "mistral-small-latest",
+          formatted,
+          Math.min(effectiveMaxTokens, 16384),
+          temperature,
+          collectDelta
+        );
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
+      }
+
+      // Priority 9: OpenAI GPT-4o
       if (!succeeded && OPENAI_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.openai.com/v1/chat/completions",
