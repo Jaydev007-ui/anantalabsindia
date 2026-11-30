@@ -223,7 +223,7 @@ async function pipeGemini(
             system_instruction: { parts: [{ text: sysMsg }] },
             contents: convo,
             generationConfig: {
-              maxOutputTokens: Math.max(maxTokens, 8192),
+              maxOutputTokens: Math.max(maxTokens, 32768),
               temperature,
               thinkingConfig: { thinkingBudget: 512 },
             },
@@ -369,7 +369,7 @@ export async function POST(req: NextRequest) {
       messages,
       mode = "general",
       temperature = 0.25,
-      max_tokens = 2048,
+      max_tokens = 16384,
       stream = true,
       grounding_context = "",
     } = body || {};
@@ -378,7 +378,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "At least one message is required." }, { status: 400 });
     }
 
-    const boundedTokens = Math.min(Math.max(Number(max_tokens) || 2048, 64), 4096);
+    const boundedTokens = Math.min(Math.max(Number(max_tokens) || 16384, 256), 65536);
     const lastUserPrompt = [...messages].reverse().find((m: Msg) => m.role === "user")?.content || "";
     const hasAttachment = Boolean(String(grounding_context || "").trim());
 
@@ -388,12 +388,16 @@ export async function POST(req: NextRequest) {
       onDelta: (text: string) => void,
       onUsageLimit: (message: string) => void
     ): Promise<{ text: string; usageLimitReached: boolean }> => {
-      const { plan, sources, evidenceBlock, mathChecklist } = await runMultiAgentContextGathering({
+      const { plan, sources, journals, evidenceBlock, mathChecklist } = await runMultiAgentContextGathering({
         prompt: String(lastUserPrompt),
         mode,
         hasAttachment,
         onStep,
       });
+
+      const effectiveMaxTokens = plan.requestedWords
+        ? Math.min(Math.max(boundedTokens, Math.ceil(plan.requestedWords * 2.2) + 2048), 65536)
+        : boundedTokens;
 
       if (sources.length > 0) {
         onSources(sources);
@@ -419,7 +423,7 @@ export async function POST(req: NextRequest) {
             PUTER_AUTH_TOKEN,
             model,
             formatted,
-            boundedTokens,
+            Math.min(effectiveMaxTokens, 16384),
             temperature,
             collectDelta
           );
@@ -433,7 +437,7 @@ export async function POST(req: NextRequest) {
         const res = await pipeAnthropicClaude(
           ANTHROPIC_API_KEY,
           formatted,
-          boundedTokens,
+          Math.min(effectiveMaxTokens, 16384),
           temperature,
           collectDelta
         );
@@ -448,7 +452,7 @@ export async function POST(req: NextRequest) {
           GROQ_API_KEY,
           "llama-3.3-70b-versatile",
           formatted,
-          boundedTokens,
+          Math.min(effectiveMaxTokens, 32768),
           temperature,
           collectDelta
         );
@@ -456,9 +460,9 @@ export async function POST(req: NextRequest) {
         if (res.ok) succeeded = true;
       }
 
-      // Priority 4: Google Gemini 3 Flash
+      // Priority 4: Google Gemini 3 Flash (supports up to 65,536 output tokens)
       if (!succeeded && GEMINI_API_KEY) {
-        const res = await pipeGemini(GEMINI_API_KEY, formatted, boundedTokens, temperature, collectDelta);
+        const res = await pipeGemini(GEMINI_API_KEY, formatted, effectiveMaxTokens, temperature, collectDelta);
         if (res.rateLimited) anyRateLimited = true;
         if (res.ok) succeeded = true;
       }
@@ -470,7 +474,7 @@ export async function POST(req: NextRequest) {
           OPENAI_API_KEY,
           "gpt-4o",
           formatted,
-          boundedTokens,
+          Math.min(effectiveMaxTokens, 16384),
           temperature,
           collectDelta
         );
@@ -487,7 +491,7 @@ export async function POST(req: NextRequest) {
           sysPrompt,
           mode,
           temperature,
-          boundedTokens,
+          effectiveMaxTokens,
           grounding_context || "",
           evidenceBlock,
           collectDelta
@@ -504,7 +508,7 @@ export async function POST(req: NextRequest) {
         const limitMsg = "Chetak usage limit reached. Please wait a moment and try again.";
         onStep({
           id: "synthesizer",
-          agent: "Q1 Synthesis Agent",
+          agent: "Scientific Synthesis Agent",
           status: "skipped",
           detail: "Usage limit reached",
         });
@@ -514,10 +518,10 @@ export async function POST(req: NextRequest) {
 
       onStep({
         id: "synthesizer",
-        agent: "Q1 Synthesis Agent",
+        agent: "Scientific Synthesis Agent",
         status: "done",
         detail: succeeded
-          ? `Completed Q1 scientific synthesis${sources.length ? ` with ${sources.length} verified sources` : ""}`
+          ? `Completed synthesis${journals.length ? ` • ${journals.length} journals` : ""}${sources.length ? ` & ${sources.length} articles` : ""}`
           : "Inference engine unavailable",
       });
 

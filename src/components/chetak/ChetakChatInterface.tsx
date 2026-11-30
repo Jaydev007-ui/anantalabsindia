@@ -482,7 +482,7 @@ export default function ChetakChatInterface() {
           messages: [...priorMessages, { role: "user", content: promptText }],
           mode: effectiveMode,
           temperature: effectiveMode === "math_code" ? 0.15 : effectiveMode === "research" ? 0.25 : 0.4,
-          max_tokens: effectiveMode === "document" ? 1536 : 1024,
+          max_tokens: 16384,
           stream: true,
           grounding_context: attachedText,
           verify_math: true,

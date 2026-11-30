@@ -1,5 +1,10 @@
-// Chetak 1.1 — Automatic Live Internet & Q1 Academic Literature Search Engine
-// Parallel zero-key live retrieval across OpenAlex (Q1 journals), arXiv, and Wikipedia.
+// Chetak 1.1 — Automatic Live Internet & All-Tier Academic Journal Discovery Engine
+// Parallel zero-key live retrieval across:
+//   1. OpenAlex Journals/Sources API (discovers matching journals across ALL tiers: Q1, Q2, Q3, Q4 & open-access)
+//   2. OpenAlex Works API (peer-reviewed articles across all journal tiers with DOIs & abstracts)
+//   3. CrossRef Works API (global DOI registry covering Elsevier, Springer, IEEE, Wiley, MDPI, Taylor & Francis, etc.)
+//   4. arXiv API (physics, mathematics, CS, engineering preprints)
+//   5. Wikipedia REST API (foundational scientific reference fallback)
 
 export interface VerifiedSource {
   id: string; // e.g., "S1", "S2"
@@ -10,21 +15,34 @@ export interface VerifiedSource {
   citations?: number;
   doi?: string;
   url: string;
-  sourceType: "journal" | "preprint" | "encyclopedia" | "web";
+  sourceType: "journal" | "journal_venue" | "preprint" | "encyclopedia" | "web";
   snippet: string;
+}
+
+export interface DiscoveredJournal {
+  name: string;
+  publisher?: string;
+  issn?: string;
+  isOpenAccess?: boolean;
+  hIndex?: number;
+  worksCount?: number;
+  citedByCount?: number;
+  homepageUrl: string;
 }
 
 const STOP_WORDS = new Set([
   "the", "a", "an", "and", "or", "for", "of", "to", "in", "on", "at", "by", "with",
   "is", "are", "was", "were", "be", "been", "being", "can", "could", "should", "would",
   "what", "why", "how", "when", "where", "who", "which", "give", "me", "write", "explain",
-  "about", "please", "make", "tell", "describe", "summarize", "summary", "paper", "q1",
+  "about", "please", "make", "tell", "describe", "summarize", "summary", "paper", "q1", "q2", "q3", "q4",
   "scientific", "introduction", "detailed", "complete", "analysis", "analyze", "latest",
   "research", "recent", "using", "from", "into", "their", "this", "that", "these", "those",
+  "find", "journals", "journal", "list", "all", "related", "topic", "words", "word", "long",
 ]);
 
 export function extractSearchQuery(rawPrompt: string): string {
   const cleaned = rawPrompt
+    .replace(/\b\d+\s*words?\b/gi, " ")
     .replace(/[^\w\s-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -36,12 +54,13 @@ export function extractSearchQuery(rawPrompt: string): string {
 export function shouldAutoSearchWeb(prompt: string, hasAttachment: boolean): boolean {
   const p = prompt.trim().toLowerCase();
   if (p.length < 6) return false;
-  // Skip trivial greetings
   if (/^(hi|hello|hey|thanks|thank you|ok|okay|good morning|good evening|bye)[!.\s]*$/.test(p)) {
     return false;
   }
-  // If user uploaded a document and is only asking to summarize it without asking for external refs
-  if (hasAttachment && !/\b(compare|literature|recent|latest|cite|citation|q1|reference|state of the art|sota|web|search)\b/i.test(p)) {
+  if (
+    hasAttachment &&
+    !/\b(compare|literature|recent|latest|cite|citation|journal|journals|q1|q2|q3|q4|reference|state of the art|sota|web|search)\b/i.test(p)
+  ) {
     return false;
   }
   return true;
@@ -53,14 +72,18 @@ function reconstructOpenAlexAbstract(invertedIndex: Record<string, number[]> | n
   for (const [word, positions] of Object.entries(invertedIndex)) {
     if (!Array.isArray(positions)) continue;
     for (const pos of positions) {
-      if (pos < 120) pairs.push([pos, word]);
+      if (pos < 140) pairs.push([pos, word]);
     }
   }
   pairs.sort((a, b) => a[0] - b[0]);
-  return pairs.map((p) => p[1]).join(" ").slice(0, 650);
+  return pairs.map((p) => p[1]).join(" ").slice(0, 750);
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 4500, headers?: Record<string, string>): Promise<Response | null> {
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = 5000,
+  headers?: Record<string, string>
+): Promise<Response | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -80,7 +103,41 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500, headers?: Record<
   }
 }
 
-async function searchOpenAlex(query: string, limit = 4): Promise<Omit<VerifiedSource, "id">[]> {
+/**
+ * Discovers matching peer-reviewed journals across ALL tiers (Q1, Q2, Q3, Q4, open-access, specialized)
+ * via OpenAlex Sources API.
+ */
+async function searchOpenAlexJournals(query: string, limit = 10): Promise<DiscoveredJournal[]> {
+  const url = `https://api.openalex.org/sources?search=${encodeURIComponent(
+    query
+  )}&filter=type:journal&per-page=${limit}&sort=relevance_score:desc&select=display_name,host_organization_name,issn_l,is_oa,summary_stats,works_count,cited_by_count,homepage_url,id`;
+  const res = await fetchWithTimeout(url, 4500);
+  if (!res) return [];
+  try {
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const out: DiscoveredJournal[] = [];
+    for (const item of results) {
+      const name = String(item?.display_name || "").trim();
+      if (!name) continue;
+      out.push({
+        name,
+        publisher: item?.host_organization_name ? String(item.host_organization_name) : undefined,
+        issn: item?.issn_l ? String(item.issn_l) : undefined,
+        isOpenAccess: Boolean(item?.is_oa),
+        hIndex: typeof item?.summary_stats?.h_index === "number" ? item.summary_stats.h_index : undefined,
+        worksCount: typeof item?.works_count === "number" ? item.works_count : undefined,
+        citedByCount: typeof item?.cited_by_count === "number" ? item.cited_by_count : undefined,
+        homepageUrl: String(item?.homepage_url || item?.id || "https://openalex.org"),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<VerifiedSource, "id">[]> {
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(
     query
   )}&per-page=${limit}&sort=relevance_score:desc&select=title,authorships,publication_year,cited_by_count,doi,primary_location,abstract_inverted_index`;
@@ -114,6 +171,56 @@ async function searchOpenAlex(query: string, limit = 4): Promise<Omit<VerifiedSo
         url: doiRaw || landingUrl,
         sourceType: "journal",
         snippet: abstractText || `Published in ${venue} (${item?.publication_year || "n.d."}).`,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Searches CrossRef global DOI registry across all publishers and journal tiers (Q1–Q4, regional, specialized).
+ */
+async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSource, "id">[]> {
+  const url = `https://api.crossref.org/works?query=${encodeURIComponent(
+    query
+  )}&rows=${limit}&select=title,author,published-print,published-online,container-title,DOI,URL,is-referenced-by-count,abstract`;
+  const res = await fetchWithTimeout(url, 4500);
+  if (!res) return [];
+  try {
+    const data = await res.json();
+    const items = Array.isArray(data?.message?.items) ? data.message.items : [];
+    const out: Omit<VerifiedSource, "id">[] = [];
+    for (const item of items) {
+      const title = Array.isArray(item?.title) ? String(item.title[0] || "").trim() : "";
+      if (!title) continue;
+      const authors = Array.isArray(item?.author)
+        ? item.author
+            .slice(0, 3)
+            .map((a: { given?: string; family?: string }) => [a?.given, a?.family].filter(Boolean).join(" "))
+            .filter(Boolean)
+            .join(", ")
+        : "";
+      const venue = Array.isArray(item?.["container-title"])
+        ? String(item["container-title"][0] || "Peer-Reviewed Journal")
+        : "Peer-Reviewed Journal";
+      const year =
+        item?.["published-print"]?.["date-parts"]?.[0]?.[0] ||
+        item?.["published-online"]?.["date-parts"]?.[0]?.[0] ||
+        undefined;
+      const doi = item?.DOI ? String(item.DOI) : undefined;
+      const rawAbs = item?.abstract ? String(item.abstract).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : "";
+      out.push({
+        title,
+        authors: authors || undefined,
+        year: typeof year === "number" ? year : undefined,
+        venue,
+        citations: typeof item?.["is-referenced-by-count"] === "number" ? item["is-referenced-by-count"] : undefined,
+        doi,
+        url: doi ? `https://doi.org/${doi}` : String(item?.URL || "https://www.crossref.org"),
+        sourceType: "journal",
+        snippet: rawAbs.slice(0, 600) || `Published in ${venue}${year ? ` (${year})` : ""}.`,
       });
     }
     return out;
@@ -177,7 +284,8 @@ async function searchWikipedia(query: string): Promise<Omit<VerifiedSource, "id"
       if (sumRes) {
         const sumData = await sumRes.json();
         const extract = String(sumData?.extract || "").trim();
-        const pageUrl = sumData?.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(pageTitle)}`;
+        const pageUrl =
+          sumData?.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(pageTitle)}`;
         if (extract) {
           out.push({
             title: pageTitle,
@@ -196,27 +304,28 @@ async function searchWikipedia(query: string): Promise<Omit<VerifiedSource, "id"
 }
 
 /**
- * Automatically searches OpenAlex (Q1 journals), arXiv, and Wikipedia in parallel,
- * deduplicates by title, and returns ranked, citation-tagged VerifiedSource items.
+ * Automatically searches OpenAlex Journals (ALL tiers Q1-Q4), OpenAlex Works, CrossRef,
+ * arXiv, and Wikipedia in parallel, deduplicates, and returns ranked VerifiedSource + DiscoveredJournal items.
  */
 export async function runAutoScientificWebSearch(rawPrompt: string): Promise<{
   query: string;
   sources: VerifiedSource[];
+  journals: DiscoveredJournal[];
 }> {
   const query = extractSearchQuery(rawPrompt);
-  if (!query) return { query: "", sources: [] };
+  if (!query) return { query: "", sources: [], journals: [] };
 
-  const [openAlexRes, arxivRes, wikiRes] = await Promise.all([
-    searchOpenAlex(query, 4),
+  const [journalsRes, openAlexRes, crossRefRes, arxivRes, wikiRes] = await Promise.all([
+    searchOpenAlexJournals(query, 10),
+    searchOpenAlexWorks(query, 6),
+    searchCrossRef(query, 4),
     searchArxiv(query, 3),
     searchWikipedia(query),
   ]);
 
-  // Prefer peer-reviewed journals & arXiv preprints; only add Wikipedia if academic hits < 4
-  const combined =
-    openAlexRes.length + arxivRes.length >= 4
-      ? [...openAlexRes, ...arxivRes]
-      : [...openAlexRes, ...arxivRes, ...wikiRes];
+  const academicCombined = [...openAlexRes, ...crossRefRes, ...arxivRes];
+  const combined = academicCombined.length >= 5 ? academicCombined : [...academicCombined, ...wikiRes];
+
   const seen = new Set<string>();
   const deduped: VerifiedSource[] = [];
 
@@ -228,25 +337,59 @@ export async function runAutoScientificWebSearch(rawPrompt: string): Promise<{
       ...item,
       id: `S${deduped.length + 1}`,
     });
-    if (deduped.length >= 6) break;
+    if (deduped.length >= 10) break;
   }
 
-  return { query, sources: deduped };
+  // Also collect unique journal venues discovered from the works themselves so ALL matching journals appear
+  const journalSeen = new Set(journalsRes.map((j) => j.name.toLowerCase()));
+  const allJournals: DiscoveredJournal[] = [...journalsRes];
+  for (const src of deduped) {
+    if (src.sourceType === "journal" && src.venue && !journalSeen.has(src.venue.toLowerCase())) {
+      journalSeen.add(src.venue.toLowerCase());
+      allJournals.push({
+        name: src.venue,
+        homepageUrl: src.url,
+      });
+    }
+  }
+
+  return { query, sources: deduped, journals: allJournals.slice(0, 15) };
 }
 
-export function formatSourcesForPrompt(sources: VerifiedSource[]): string {
-  if (!sources.length) return "";
-  return sources
-    .map((s) => {
+export function formatSourcesForPrompt(sources: VerifiedSource[], journals: DiscoveredJournal[] = []): string {
+  const blocks: string[] = [];
+
+  if (journals.length > 0) {
+    const journalLines = journals.map((j, i) => {
+      const parts = [
+        j.publisher ? `Publisher: ${j.publisher}` : null,
+        j.issn ? `ISSN: ${j.issn}` : null,
+        typeof j.hIndex === "number" ? `h-index: ${j.hIndex}` : null,
+        typeof j.isOpenAccess === "boolean" ? (j.isOpenAccess ? "Open Access" : "Subscription/Hybrid") : null,
+        typeof j.worksCount === "number" ? `Published Works: ${j.worksCount}` : null,
+        `URL: ${j.homepageUrl}`,
+      ].filter(Boolean);
+      return `${i + 1}. ${j.name} — ${parts.join(" | ")}`;
+    });
+    blocks.push(
+      `DISCOVERED PEER-REVIEWED JOURNALS ACROSS ALL TIERS (Q1, Q2, Q3, Q4 & SPECIALIZED):\n${journalLines.join("\n")}`
+    );
+  }
+
+  if (sources.length > 0) {
+    const workLines = sources.map((s) => {
       const metaParts = [
         s.authors ? `Authors: ${s.authors}` : null,
-        s.venue ? `Venue: ${s.venue}` : null,
+        s.venue ? `Journal/Venue: ${s.venue}` : null,
         s.year ? `Year: ${s.year}` : null,
         typeof s.citations === "number" ? `Citations: ${s.citations}` : null,
         s.doi ? `DOI: ${s.doi}` : null,
         `URL: ${s.url}`,
       ].filter(Boolean);
       return `[${s.id}] ${s.title}\n${metaParts.join(" | ")}\nAbstract/Excerpt: ${s.snippet}`;
-    })
-    .join("\n\n");
+    });
+    blocks.push(`VERIFIED LITERATURE & ARTICLES:\n${workLines.join("\n\n")}`);
+  }
+
+  return blocks.join("\n\n");
 }
