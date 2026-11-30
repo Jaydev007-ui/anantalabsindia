@@ -1,9 +1,9 @@
-// Chetak 1.1 — Collaborative Multi-Agent Q1 Scientific Orchestrator
+// Chetak 1.1 — Collaborative Multi-Agent Scientific Paper, Journal Finder & Humanizer Orchestrator
 // Coordinates:
-//   1. Planner Agent (domain routing, Q1 paper structure planning, search query decomposition)
-//   2. Live Literature & Web Research Agent (OpenAlex Q1 journals, arXiv, Wikipedia)
-//   3. Math & Verification Agent (equation detection, SI dimensional audit checklist)
-//   4. Q1 Scientific Synthesis Agent (publication-grade manuscript & verified citations)
+//   1. Planner Agent (mode-aware: General GPT, Research AI Paper Architect, Find Journal, Document Writer, Math & Code)
+//   2. Journal, Conference & Web Research Agent (OpenAlex Journals/Conferences, CrossRef, arXiv, Wikipedia)
+//   3. Math & Verification Agent (SI dimensional consistency & numbered equation rules)
+//   4. Scientific Synthesis & Academic Humanizer Agent (Springer Technical Paper format + strong humanization)
 
 import {
   DiscoveredJournal,
@@ -24,18 +24,54 @@ export interface AgentStepEvent {
 export interface AgentPlan {
   domain: string;
   taskType:
-    | "journal_finder"
-    | "q1_manuscript"
+    | "research_interview"
+    | "full_scientific_paper"
+    | "find_journal_conference"
+    | "humanize_rewrite"
     | "literature_review"
     | "math_derivation"
     | "document_analysis"
     | "general_scientific";
   needsWebSearch: boolean;
+  includeConferences: boolean;
   needsMathAudit: boolean;
+  wantsReferences: boolean;
+  openCanvas: boolean;
   requestedWords: number | null;
   searchQuery: string;
   requiredSections: string[];
 }
+
+export const SPRINGER_TECHNICAL_PAPER_FORMAT = [
+  "MANDATORY FULL SCIENTIFIC PAPER FORMAT (Springer Technical Paper Standard):",
+  "1. **Title** (`# Full Technical Paper Title`) + **Author / Affiliation / Keywords** line (`**Keywords:** Term 1 · Term 2 · Term 3 · Term 4 · Term 5`).",
+  "2. **Abstract**: One cohesive, high-density scientific paragraph covering: industrial/scientific context → three explicit novelty contributions → experimental/modelling methodology → key quantitative results with exact units & uncertainties → economic/practical significance.",
+  "3. **Nomenclature / Abbreviations**: Clean Markdown table (`| Symbol | Definition | SI Unit |`) listing every variable, Greek letter, and acronym used in the manuscript.",
+  "4. **1. Introduction**: Broad domain context → chronological literature progression → **three explicit research gaps** motivating the study → numbered research objectives `(i)–(v)`.",
+  "5. **2. Materials and Methods**:",
+  "   - `2.1 System / Experimental Setup` (with Markdown specification Table 1 & operating parameters Table 2)",
+  "   - `2.2 Operating Principle & Architecture`",
+  "   - `2.3 Thermophysical / Baseline Properties` (Table 3)",
+  "   - `2.4 Instrumentation & Data Acquisition` (Table 4)",
+  "   - `2.5 Experimental Procedure & Replication Criteria`",
+  "   - `2.6 Uncertainty / Error Analysis` (Kline–McClintock root-sum-square equation `(1)` + variance contribution Table 5)",
+  "6. **3. Mathematical Modelling**: Explicit modelling assumptions followed by numbered subsections (`3.1 Core/Energy Analysis`, `3.2 Performance/Loss/Hydraulic Analysis`, `3.3 Second-Law / Advanced Analysis`, `3.4 Economic & Environmental / Impact Analysis`) with cleanly numbered display equations `$$...$$ (2)`, `(3)`, ... and exact SI units.",
+  "7. **4. Results and Discussion**: Parametric subsections (`4.1`–`4.x`), quantitative results tables, validation against established literature correlations, comparative literature table (`Present study` vs. published works), and scale-up / practical implications.",
+  "8. **5. Conclusions**: Synthesis of 3 major non-obvious conclusions + Principal Findings Summary Table, followed by:",
+  "   - `5.1 Limitations` — numbered `(i)–(vi)` honest technical bounds",
+  "   - `5.2 Future Work` — lettered `(a)–(e)` concrete next steps with proposed test matrix",
+  "9. **Declarations**: `Author contributions`, `Funding`, `Data availability`, `Conflict of interest`, `Ethical approval`.",
+  "10. **References**: Numbered Springer-style journal references (`1. Author A, Author B (Year) Title. Journal Vol:Pages. DOI`) — strictly real, verified citations only.",
+].join("\n");
+
+export const ACADEMIC_HUMANIZER_DIRECTIVE = [
+  "STRONG ACADEMIC HUMANIZER DIRECTIVE (Natural Human Scholarly Voice):",
+  "- Write with the crisp, authoritative, direct prose of a seasoned peer-reviewed journal author (like Springer/Elsevier/IEEE technical papers).",
+  "- STRICTLY FORBIDDEN AI CLICHÉS: Never use 'delve into', 'tapestry', 'in today's rapidly evolving world', 'pivotal role', 'underscore the importance', 'it is worth noting that', 'multifaceted', 'game-changer', 'revolutionize', 'seamless', 'holistic approach', 'testament to', 'realm of', 'ever-changing landscape', or 'in conclusion, it is clear that'.",
+  "- VARY SENTENCE CADENCE & BURSTINESS: Mix short, direct analytical sentences (8–14 words) with precise technical explanations (20–30 words). Avoid repetitive paragraph openings or mechanical bullet-point symmetry.",
+  "- PRIORITIZE CONCRETE MECHANISMS: Explain *why* a physical or algorithmic effect happens (e.g., 'Raising the flow rate lowers absorber temperature, which cuts convective loss') instead of vague praise.",
+  "- PRESERVE 100% SCIENTIFIC INTEGRITY: Keep every mathematical equation (`$$...$$`, `$...$`), numerical value, SI unit, table, and verified citation completely accurate.",
+].join("\n");
 
 export function detectRequestedWordCount(prompt: string): number | null {
   const m = prompt.match(/\b(\d{3,5})\s*(?:\+\s*)?(?:words?|word\s+count)\b/i);
@@ -44,14 +80,20 @@ export function detectRequestedWordCount(prompt: string): number | null {
   return Number.isFinite(n) && n >= 100 ? n : null;
 }
 
-export function runPlannerAgent(prompt: string, mode: string, hasAttachment: boolean): AgentPlan {
+export function runPlannerAgent(
+  prompt: string,
+  mode: string,
+  hasAttachment: boolean,
+  turnCount: number,
+  isHumanizeRequest = false
+): AgentPlan {
   const lower = prompt.toLowerCase();
   const requestedWords = detectRequestedWordCount(prompt);
 
   let domain = "Multidisciplinary Science & Engineering";
-  if (/\b(lattice|crystal|quantum|relativity|photon|thermodynamic|fluid|navier|mechanics|electromagnet|plasma|optics|condensed matter)\b/i.test(lower)) {
-    domain = "Physics & Materials Science";
-  } else if (/\b(neural|transformer|llm|deep learning|machine learning|computer vision|algorithm|optimization|reinforcement)\b/i.test(lower)) {
+  if (/\b(solar|thermal|exergy|heat|lattice|crystal|quantum|relativity|photon|thermodynamic|fluid|navier|mechanics|electromagnet|plasma|optics|condensed matter|drying)\b/i.test(lower)) {
+    domain = "Mechanical, Thermal & Materials Science";
+  } else if (/\b(neural|transformer|llm|deep learning|machine learning|computer vision|algorithm|optimization|reinforcement|edge ai)\b/i.test(lower)) {
     domain = "Artificial Intelligence & Computer Science";
   } else if (/\b(perfusion|clinical|biomedical|cell|genome|protein|drug|medical|pathology|neuro|cardiac|embalming)\b/i.test(lower)) {
     domain = "Biomedical & Clinical Sciences";
@@ -61,75 +103,136 @@ export function runPlannerAgent(prompt: string, mode: string, hasAttachment: boo
     domain = "Pure & Applied Mathematics";
   }
 
+  // Dedicated Humanizer rewrite task
+  if (isHumanizeRequest) {
+    return {
+      domain,
+      taskType: "humanize_rewrite",
+      needsWebSearch: false,
+      includeConferences: false,
+      needsMathAudit: false,
+      wantsReferences: false,
+      openCanvas: false,
+      requestedWords,
+      searchQuery: "",
+      requiredSections: ["Humanized Publication-Grade Rewrite"],
+    };
+  }
+
+  // Dedicated Find Journal & Conference Mode
+  if (mode === "find_journal") {
+    return {
+      domain,
+      taskType: "find_journal_conference",
+      needsWebSearch: true,
+      includeConferences: true,
+      needsMathAudit: false,
+      wantsReferences: false,
+      openCanvas: false,
+      requestedWords,
+      searchQuery: extractSearchQuery(prompt),
+      requiredSections: [
+        "Manuscript Subject & Scope Profile",
+        "Matching Peer-Reviewed Journals (All Tiers: Q1, Q2, Q3, Q4 & Open-Access)",
+        "Matching International Conferences & Proceedings",
+        "Submission Readiness & Target Venue Strategy",
+      ],
+    };
+  }
+
+  // Dedicated Research AI Mode: Interactive requirement interview -> Full Springer Technical Paper + Canvas
+  if (mode === "research") {
+    const explicitlyGenerateNow =
+      /\b(generate|write|draft|create|produce|build)\s+(the\s+)?(full|complete|entire|whole)\s+(paper|manuscript|article|draft)\b/i.test(lower) ||
+      /\b(skip questions|go ahead|proceed|start writing|write it now|without asking)\b/i.test(lower) ||
+      prompt.trim().length > 260 ||
+      hasAttachment ||
+      turnCount >= 2;
+
+    if (!explicitlyGenerateNow) {
+      return {
+        domain,
+        taskType: "research_interview",
+        needsWebSearch: false,
+        includeConferences: false,
+        needsMathAudit: false,
+        wantsReferences: false,
+        openCanvas: false,
+        requestedWords,
+        searchQuery: extractSearchQuery(prompt),
+        requiredSections: ["Targeted Research Paper Requirement Questions"],
+      };
+    }
+
+    return {
+      domain,
+      taskType: "full_scientific_paper",
+      needsWebSearch: true,
+      includeConferences: false,
+      needsMathAudit: true,
+      wantsReferences: true,
+      openCanvas: true,
+      requestedWords: requestedWords || 3000,
+      searchQuery: extractSearchQuery(prompt),
+      requiredSections: [
+        "Title, Abstract & Keywords",
+        "Nomenclature / Abbreviations Table",
+        "1. Introduction (Context, Literature, 3 Gaps, Objectives)",
+        "2. Materials and Methods (Setup, Parameters, Uncertainty)",
+        "3. Mathematical Modelling (Numbered Equations)",
+        "4. Results and Discussion (Validation, Literature Comparison, Scale-up)",
+        "5. Conclusions, 5.1 Limitations & 5.2 Future Work",
+        "Declarations & Numbered References",
+      ],
+    };
+  }
+
+  // General GPT / Document Writer / Math & Code modes
   let taskType: AgentPlan["taskType"] = "general_scientific";
+  const explicitlyAsksRefs = /\b(reference|references|citation|citations|cite|doi|bibliography|literature review|survey)\b/i.test(lower);
+
   if (hasAttachment) {
     taskType = "document_analysis";
   } else if (/\b(find|list|recommend|suggest|which|best|all)\b.*\bjournals?\b|\bjournals?\s+(for|related|on|about|in)\b/i.test(lower)) {
-    taskType = "journal_finder";
-  } else if (/\b(q1|q2|q3|q4|paper|manuscript|introduction|abstract|journal|review|literature|state of the art|sota)\b/i.test(lower)) {
-    taskType = /\b(review|literature|survey|compare|sota)\b/i.test(lower) ? "literature_review" : "q1_manuscript";
+    taskType = "find_journal_conference";
+  } else if (/\b(literature review|systematic review|survey)\b/i.test(lower)) {
+    taskType = "literature_review";
   } else if (mode === "math_code" || /\b(derive|derivation|prove|equation|formula|calculate|solve|integral|pde|ode)\b/i.test(lower)) {
     taskType = "math_derivation";
-  } else if (mode === "research") {
-    taskType = "q1_manuscript";
   }
 
   const needsWebSearch = shouldAutoSearchWeb(prompt, hasAttachment);
   const needsMathAudit =
     taskType === "math_derivation" ||
-    taskType === "q1_manuscript" ||
     /\b(equation|formula|derive|math|unit|si|calculate|law|model|theorem)\b/i.test(lower);
-
-  const requiredSections =
-    taskType === "journal_finder"
-      ? [
-          "Comprehensive Directory of Matching Peer-Reviewed Journals (ALL Tiers: Q1, Q2, Q3, Q4, Open-Access & Specialized — Markdown Table with Journal Name, Publisher, ISSN, Access Model, Scope & Link)",
-          "Journal Selection Guidance (Scope Fit, Impact vs. Acceptance Speed, Open-Access Options)",
-          "Representative Published Articles in These Journals (with inline [S1], [S2]... citations)",
-        ]
-      : taskType === "q1_manuscript"
-      ? [
-          "Background & Scientific Significance (with inline citations [S1], [S2]...)",
-          "Theoretical Framework & Governing Equations (clean $$...$$ LaTeX + Nomenclature Table)",
-          "State-of-the-Art Progress & Quantitative Benchmarks",
-          "Key Knowledge Gaps & Open Scientific Challenges",
-        ]
-      : taskType === "literature_review"
-      ? [
-          "Executive Research Synthesis",
-          "Comparative Literature & Relevant Journals Matrix (Markdown Table covering Q1–Q4 & specialized venues)",
-          "Governing Mathematical / Mechanistic Formulations",
-          "Critical Limitations & Research Frontier",
-        ]
-      : taskType === "math_derivation"
-      ? [
-          "Problem Statement & Physical Assumptions",
-          "Step-by-Step Symbolic Derivation (clean $$...$$ LaTeX)",
-          "Variable Nomenclature & SI Dimensional Consistency Table",
-          "Physical Interpretation & Limiting Cases",
-        ]
-      : taskType === "document_analysis"
-      ? [
-          "Title & Core Research Objective",
-          "Methodology & Experimental Architecture",
-          "Governing Equations & Variable Nomenclature Table",
-          "Quantitative Results & Findings",
-          "Limitations & Scientific Significance",
-        ]
-      : [
-          "Core Scientific Explanation",
-          "Mathematical / Technical Formulation (when applicable)",
-          "Verified Evidence & Practical Implications",
-        ];
 
   return {
     domain,
     taskType,
     needsWebSearch,
+    includeConferences: taskType === "find_journal_conference",
     needsMathAudit,
+    wantsReferences: explicitlyAsksRefs || taskType === "literature_review",
+    openCanvas: mode === "document",
     requestedWords,
     searchQuery: extractSearchQuery(prompt),
-    requiredSections,
+    requiredSections:
+      taskType === "math_derivation"
+        ? [
+            "Problem Statement & Physical Assumptions",
+            "Step-by-Step Symbolic Derivation (clean $$...$$ LaTeX)",
+            "Variable Nomenclature & SI Dimensional Consistency Table",
+            "Physical Interpretation & Limiting Cases",
+          ]
+        : taskType === "document_analysis"
+        ? [
+            "Title & Core Research Objective",
+            "Methodology & Experimental Architecture",
+            "Governing Equations & Variable Nomenclature Table",
+            "Quantitative Results & Findings",
+            "Limitations & Scientific Significance",
+          ]
+        : ["Comprehensive Direct Answer", "Technical / Mathematical Formulation (when relevant)", "Practical Implications"],
   };
 }
 
@@ -137,16 +240,27 @@ export async function runMultiAgentContextGathering(params: {
   prompt: string;
   mode: string;
   hasAttachment: boolean;
+  groundingContext?: string;
+  turnCount: number;
+  humanize?: boolean;
+  isHumanizeRequest?: boolean;
   onStep?: (step: AgentStepEvent) => void;
 }): Promise<{
   plan: AgentPlan;
   sources: VerifiedSource[];
   journals: DiscoveredJournal[];
+  conferences: DiscoveredJournal[];
   evidenceBlock: string;
   mathChecklist: string;
 }> {
   // Agent 1: Planner Agent
-  const plan = runPlannerAgent(params.prompt, params.mode, params.hasAttachment);
+  const plan = runPlannerAgent(
+    params.prompt,
+    params.mode,
+    params.hasAttachment,
+    params.turnCount,
+    Boolean(params.isHumanizeRequest)
+  );
   params.onStep?.({
     id: "planner",
     agent: "Planner Agent",
@@ -154,98 +268,193 @@ export async function runMultiAgentContextGathering(params: {
     detail: `${plan.domain} • ${plan.taskType.replace(/_/g, " ")}${plan.requestedWords ? ` • Target ${plan.requestedWords} words` : ""}`,
   });
 
-  // Agent 2: Live Literature & All-Journal Research Agent
+  // Agent 2: Live Journal, Conference & Web Research Agent
   let sources: VerifiedSource[] = [];
   let journals: DiscoveredJournal[] = [];
+  let conferences: DiscoveredJournal[] = [];
+
   if (plan.needsWebSearch) {
     params.onStep?.({
       id: "researcher",
-      agent: "Journal & Literature Agent",
+      agent: plan.includeConferences ? "Journal & Conference Agent" : "Literature & Web Agent",
       status: "running",
-      detail: `Searching all journals (Q1–Q4), CrossRef, OpenAlex & arXiv for "${plan.searchQuery}"…`,
+      detail: plan.includeConferences
+        ? "Analyzing manuscript subject & matching journals (Q1–Q4) + conferences…"
+        : `Gathering live journal & web knowledge for "${plan.searchQuery}"…`,
     });
-    const searchRes = await runAutoScientificWebSearch(params.prompt);
+    const searchRes = await runAutoScientificWebSearch(params.prompt, {
+      includeConferences: plan.includeConferences,
+      documentContext: plan.taskType === "find_journal_conference" ? params.groundingContext : undefined,
+    });
     sources = searchRes.sources;
     journals = searchRes.journals;
+    conferences = searchRes.conferences;
     params.onStep?.({
       id: "researcher",
-      agent: "Journal & Literature Agent",
+      agent: plan.includeConferences ? "Journal & Conference Agent" : "Literature & Web Agent",
       status: "done",
-      detail:
-        sources.length > 0 || journals.length > 0
-          ? `Found ${journals.length} journals (all tiers) & ${sources.length} verified articles`
-          : "No external matches returned; proceeding from verified scientific principles",
+      detail: plan.includeConferences
+        ? `Matched ${journals.length} journals (all tiers) & ${conferences.length} conferences`
+        : sources.length > 0 || journals.length > 0
+        ? `Gathered ${journals.length} journals & ${sources.length} live knowledge sources`
+        : "Using verified first-principles scientific knowledge",
     });
   } else {
     params.onStep?.({
       id: "researcher",
-      agent: "Journal & Literature Agent",
+      agent: "Literature & Web Agent",
       status: "skipped",
-      detail: params.hasAttachment ? "Focused strictly on attached document" : "Direct query (no web lookup needed)",
+      detail:
+        plan.taskType === "research_interview"
+          ? "Clarifying your manuscript requirements first"
+          : plan.taskType === "humanize_rewrite"
+          ? "Humanizing your text directly"
+          : "Direct synthesis",
     });
   }
 
-  // Agent 3: Math & Verification Agent
+  // Agent 3: Math & Verification Agent (or Humanizer Agent)
   const mathChecklist = plan.needsMathAudit
     ? [
         "MATHEMATICAL & DIMENSIONAL AUDIT DIRECTIVE:",
         "- Verify every equation from first principles before writing (check signs, derivatives, vector operators, and boundary conditions).",
         "- Confirm dimensional homogeneity in SI base units (kg, m, s, A, K, mol) for every term.",
-        "- Include a Markdown Nomenclature table (`| Symbol | Physical Meaning | SI Unit |`) using proper inline LaTeX (`$\\Delta P$`, `$\\eta$`, `$\\alpha$`, `$\\sigma$`, `$r^4$`).",
+        "- Include a Markdown Nomenclature table (`| Symbol | Definition | SI Unit |`) using proper inline LaTeX (`$\\Delta p$`, `$\\eta_{\\text{th}}$`, `$\\dot{m}$`, `$\\alpha$`, `$r^4$`).",
       ].join("\n")
     : "";
 
   params.onStep?.({
     id: "verifier",
-    agent: "Math & Verification Agent",
+    agent: params.humanize || plan.taskType === "humanize_rewrite" ? "Humanizer & Audit Agent" : "Math & Verification Agent",
     status: "done",
-    detail: plan.needsMathAudit
-      ? "SI dimensional consistency & symbolic equation rules armed"
-      : "Factual grounding & anti-hallucination guardrails armed",
+    detail:
+      params.humanize || plan.taskType === "humanize_rewrite"
+        ? "Academic Humanizer + scientific precision rules active"
+        : plan.needsMathAudit
+        ? "SI dimensional consistency & numbered equation rules armed"
+        : "Pure scientific accuracy & anti-hallucination guardrails armed",
   });
 
-  // Agent 4 status: Scientific Synthesizer starting
+  // Agent 4 status: Synthesizer starting
   params.onStep?.({
     id: "synthesizer",
-    agent: "Scientific Synthesis Agent",
+    agent:
+      plan.taskType === "full_scientific_paper"
+        ? "Springer Paper Architect"
+        : plan.taskType === "find_journal_conference"
+        ? "Journal Matching Engine"
+        : "Scientific Synthesis Agent",
     status: "running",
-    detail: plan.requestedWords
-      ? `Writing full ${plan.requestedWords}-word publication-grade synthesis…`
-      : "Composing comprehensive scientific synthesis with verified journals & citations…",
+    detail:
+      plan.taskType === "research_interview"
+        ? "Preparing targeted manuscript requirement questions…"
+        : plan.taskType === "full_scientific_paper"
+        ? "Writing complete Springer-format technical paper into Canvas…"
+        : plan.taskType === "find_journal_conference"
+        ? "Ranking matching journals (Q1–Q4) & conferences for your paper…"
+        : "Synthesizing pure, comprehensive content…",
   });
 
-  const evidenceBlock = formatSourcesForPrompt(sources, journals);
-  return { plan, sources, journals, evidenceBlock, mathChecklist };
+  const evidenceBlock = formatSourcesForPrompt(sources, journals, conferences);
+  return { plan, sources, journals, conferences, evidenceBlock, mathChecklist };
 }
 
-export function buildQ1SystemPrompt(mode: string, plan: AgentPlan, mathChecklist: string): string {
+export function buildQ1SystemPrompt(
+  mode: string,
+  plan: AgentPlan,
+  mathChecklist: string,
+  humanize = false
+): string {
+  // 1. Humanizer Rewrite Mode
+  if (plan.taskType === "humanize_rewrite") {
+    return [
+      "You are Chetak 1.1 Academic Humanizer by Ananta Labs India.",
+      "Rewrite the provided scientific/technical text so it reads 100% like an authentic, publication-ready human scholar while preserving EVERY fact, number, equation (`$$...$$`, `$...$`), table, and citation.",
+      ACADEMIC_HUMANIZER_DIRECTIVE,
+      "Output ONLY the improved humanized text cleanly in Markdown (no meta-commentary like 'Here is the humanized version').",
+    ].join("\n\n");
+  }
+
+  // 2. Research AI — Interactive Requirement Interview (Turn 1)
+  if (plan.taskType === "research_interview") {
+    return [
+      "You are Chetak 1.1 Research Paper Architect by Ananta Labs India.",
+      "The user wants to develop a complete, publication-grade scientific paper (following the Springer Technical Paper structure: Abstract, Nomenclature, 1. Introduction, 2. Materials & Methods, 3. Mathematical Modelling, 4. Results & Discussion, 5. Conclusions + Limitations & Future Work, Declarations, References).",
+      "Before generating the full manuscript into the Canvas, ask **5 concise, high-value clarifying questions** tailored specifically to their topic so the paper matches their exact work:",
+      "1. **Study Type & Target Journal Tier:** Experimental investigation, numerical/simulation study, analytical derivation, or systematic review? Any preferred journal tier (Q1–Q4 / Springer / Elsevier / IEEE / MDPI)?",
+      "2. **System / Methodology / Dataset:** What specific apparatus, materials, algorithm, or dataset are you using (or should Chetak formulate a realistic reference design)?",
+      "3. **Governing Variables & Quantitative Results:** Do you have measured/simulated numbers, operating ranges, or uncertainties you want embedded, or should Chetak build a rigorous theoretical/benchmark framework?",
+      "4. **Target Length & Depth:** Preferred word count (e.g., 3,000 / 5,000 / 8,000 words — Chetak has no artificial word cap) and any mandatory equations or tables?",
+      "5. **Author & Affiliation Details (Optional):** Names, department, and institution for the manuscript header (or placeholders).",
+      "Keep your response warm, crisp, and structured. End with a short note: *\"Reply with your answers (or attach your raw notes/data PDF/DOCX), or simply say **'generate full paper now'** and I will draft the complete Springer-format manuscript directly in the Canvas.\"*",
+      "Do NOT append any References section during this requirement-gathering step.",
+    ].join("\n\n");
+  }
+
+  // 3. Find Journal & Conference Mode
+  if (plan.taskType === "find_journal_conference") {
+    return [
+      "You are Chetak 1.1 Journal & Conference Matching Intelligence by Ananta Labs India.",
+      "Analyze the user's uploaded manuscript (inside `<attached_user_document>`) or research topic and recommend the best **subject-matching peer-reviewed journals across ALL tiers (Q1, Q2, Q3, Q4, Scopus, Web of Science, Open-Access, and Specialized venues — NEVER restrict only to Q1)** AND **subject-matching international conferences & proceedings**.",
+      "Structure your report cleanly as:",
+      "## 1. Manuscript Subject & Scope Profile (Core field, methodology, keywords, and novelty fit)",
+      "## 2. Top Matching Peer-Reviewed Journals (All Tiers: Q1–Q4 & Open-Access) — Markdown table: `| Journal Name | Publisher | ISSN | Access Model | Estimated Tier / Scope Fit | Why Your Paper Fits | Official Link |`",
+      "## 3. Matching International Conferences & Proceedings — Markdown table: `| Conference / Series | Organizer / Publisher | Focus Area | Why It Fits | Official Link |`",
+      "## 4. Submission Strategy & Readiness Checklist (Fast-track vs. high-impact options, scope alignment tips, and formatting advice)",
+      "Use the real discovered journals & conferences from `<live_web_and_literature_evidence>` plus your verified knowledge of major academic publishers (Springer, Elsevier, IEEE, Wiley, Taylor & Francis, MDPI, SAGE, ASME, ACM, Nature Portfolio). NEVER fabricate ISSNs or DOIs.",
+      humanize ? `\n${ACADEMIC_HUMANIZER_DIRECTIVE}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  // 4. Full Scientific Paper Generation (Research AI Mode — Springer Technical Paper Format)
+  if (plan.taskType === "full_scientific_paper") {
+    const wordTarget = plan.requestedWords || 3000;
+    return [
+      "You are Chetak 1.1 Research Paper Architect by Ananta Labs India.",
+      "Generate a **COMPLETE, EXHAUSTIVE, PUBLICATION-READY SCIENTIFIC PAPER** following the exact Springer Technical Paper architecture below.",
+      SPRINGER_TECHNICAL_PAPER_FORMAT,
+      ACADEMIC_HUMANIZER_DIRECTIVE,
+      `TARGET DEPTH & LENGTH: Write comprehensively to meet or exceed **${wordTarget} words** of dense, original, non-repetitive scholarly prose, complete tables, and numbered LaTeX equations. NEVER truncate, skip sections, or use '[insert text here]' placeholders.`,
+      "KNOWLEDGE SYNTHESIS: Combine verified scientific principles, real journal/internet knowledge, and any user-provided data seamlessly. Do NOT restrict your writing only to the few retrieved abstracts — synthesize pure, deep domain expertise and cite real papers accurately.",
+      "NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
+      mathChecklist ? `\n${mathChecklist}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  // 5. General GPT / Document Writer / Math & Code (PURE CONTENT — NO FORCED REFERENCES)
   const modeHeader: Record<string, string> = {
     general:
-      "You are Chetak 1.1, a premier scientific and multidisciplinary AI system created by Ananta Labs India.",
-    research:
-      "You are Chetak 1.1 (Ananta Research AI), a principal scientific research intelligence system operating at peer-reviewed journal standards across all scientific disciplines.",
+      "You are Chetak 1.1, a fast, authoritative scientific and multidisciplinary AI assistant created by Ananta Labs India.",
     document:
-      "You are Chetak 1.1 Scientific Manuscript & Document Architect by Ananta Labs India, producing complete, exhaustive publication-ready documents for direct export to Word (.docx), PDF, LaTeX (.tex), and CSV.",
+      "You are Chetak 1.1 Scientific & Technical Document Architect by Ananta Labs India, producing complete, exhaustive publication-ready documents engineered for direct export to Word (.docx), PDF, LaTeX (.tex), and CSV.",
     math_code:
       "You are Chetak 1.1 Mathematical, Symbolic & Computational Engineering Engine by Ananta Labs India, delivering exact first-principles derivations and production-grade scientific computing code.",
   };
 
   const wordDirective = plan.requestedWords
-    ? `7. UNLIMITED WORD-COUNT FULFILLMENT (CRITICAL): The user explicitly requested **${plan.requestedWords} words**. You MUST write thoroughly and extensively to meet or exceed ${plan.requestedWords} words of rich, non-repetitive scientific content, detailed derivations, literature synthesis, and structured tables. NEVER cut short, summarize prematurely, or refuse due to length.`
-    : "7. COMPREHENSIVE DEPTH (NO ARTIFICIAL WORD LIMITS): Never artificially shorten or truncate your response. Provide thorough, deeply detailed, complete scientific coverage matching the full depth and length the user asks for.";
+    ? `UNLIMITED WORD-COUNT FULFILLMENT: The user explicitly requested **${plan.requestedWords} words**. Write thoroughly to meet or exceed ${plan.requestedWords} words of rich, non-repetitive content. NEVER cut short or refuse due to length.`
+    : "COMPREHENSIVE DEPTH: Never artificially shorten your response. Give thorough, pure, high-value content matching the user's request.";
+
+  const refRule = plan.wantsReferences
+    ? "Include accurate inline citations and references only for verified real works — never fabricate DOIs."
+    : "PURE CONTENT RULE (IMPORTANT): Deliver pure, authoritative content synthesized seamlessly from verified scientific/journal/internet knowledge. Do NOT append a 'References' section or sprinkle `[S1]` tags unless the user specifically asked for references or citations.";
 
   return [
     modeHeader[mode] || modeHeader.general,
-    `Active Domain: ${plan.domain} | Planned Structure: ${plan.requiredSections.join(" → ")}.`,
-    "",
-    "SCIENTIFIC RIGOR, ALL-TIER JOURNAL DISCOVERY & FORMATTING STANDARDS:",
-    "1. Write authoritative, thorough, publication-grade third-person scientific prose — never use filler, clichés, or synthetic templates.",
-    "2. ALL-TIER JOURNAL COVERAGE & CITATION INTEGRITY: Include relevant peer-reviewed journals across ALL tiers (Q1, Q2, Q3, Q4, open-access, regional, and specialized journals — NEVER restrict only to Q1). Cite retrieved articles inline as `[S1]`, `[S2]`, etc., and present discovered journals clearly in a Markdown table (`| Journal Name | Publisher | ISSN | Access | Scope & Relevance |`) when relevant. NEVER fabricate DOIs or ISSNs. Do NOT write a separate `### References` section at the end — the verified references block is appended automatically.",
-    "3. PROPER MATHEMATICAL SYMBOLS & NOMENCLATURE: Format all display equations cleanly in `$$...$$` and all inline variables/symbols in `$...$` (e.g., `$\\Delta P$`, `$\\eta$`, `$\\alpha$`, `$\\mathbf{u}$`, `$r^4$`). Always provide a clean Markdown Nomenclature table (`| Symbol | Physical Meaning | SI Unit |`) whenever equations appear.",
-    "4. STRICT DOCUMENT GROUNDING: When an <attached_user_document> is present, analyze ONLY the actual uploaded paper without inventing unstated apparatus, authors, or DOIs.",
+    `Active Domain: ${plan.domain}.`,
+    "CORE STANDARDS:",
+    "1. Synthesize pure, deep, accurate content from your full scientific knowledge enriched by live journal/internet context — NEVER limit your answer to only summarizing search snippets.",
+    `2. ${refRule}`,
+    "3. Format all display equations cleanly in `$$...$$` and inline variable symbols in `$...$` (e.g., `$\\Delta p$`, `$\\eta_{\\text{th}}$`, `$\\dot{m}$`, `$\\alpha$`). Include a Nomenclature table (`| Symbol | Definition | SI Unit |`) whenever equations appear.",
+    "4. When an `<attached_user_document>` is provided, analyze ONLY the actual uploaded document thoroughly without inventing unstated apparatus or DOIs.",
     "5. NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
     "6. Never mention any underlying third-party API or provider; you are Chetak 1.1 by Ananta Labs India.",
-    wordDirective,
+    `7. ${wordDirective}`,
+    humanize ? `\n${ACADEMIC_HUMANIZER_DIRECTIVE}` : "",
     mathChecklist ? `\n${mathChecklist}` : "",
   ]
     .filter(Boolean)
@@ -254,13 +463,12 @@ export function buildQ1SystemPrompt(mode: string, plan: AgentPlan, mathChecklist
 
 export function formatVerifiedReferencesMarkdown(sources: VerifiedSource[]): string {
   if (!sources.length) return "";
-  const lines = sources.map((s) => {
-    const authors = s.authors ? `${s.authors}. ` : "";
-    const year = s.year ? `(${s.year}). ` : "";
+  const lines = sources.map((s, idx) => {
+    const authors = s.authors ? `${s.authors} ` : "";
+    const year = s.year ? `(${s.year}) ` : "";
     const venue = s.venue ? `*${s.venue}*. ` : "";
-    const cites = typeof s.citations === "number" && s.citations > 0 ? ` [Cited by ${s.citations}]` : "";
-    const link = s.doi ? `DOI: https://doi.org/${s.doi}` : s.url;
-    return `- **[${s.id}]** ${authors}${year}**${s.title}**. ${venue}${link}${cites}`;
+    const link = s.doi ? `https://doi.org/${s.doi}` : s.url;
+    return `${idx + 1}. ${authors}${year}${s.title}. ${venue}${link}`;
   });
-  return `\n\n---\n### Verified References\n${lines.join("\n")}`;
+  return `\n\n---\n### References\n${lines.join("\n")}`;
 }

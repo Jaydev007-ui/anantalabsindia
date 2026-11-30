@@ -1,0 +1,136 @@
+// Chetak 1.1 — Secure Session Auth, Password Hashing & AES-256-GCM Personal Key Vault
+
+import crypto from "crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { ChetakUser, findUserById } from "./chetakDb";
+
+export const SESSION_COOKIE_NAME = "chetak_session";
+const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
+
+function getAuthSecret(): Buffer {
+  const raw =
+    process.env.CHETAK_AUTH_SECRET ||
+    process.env.NEXTAUTH_SECRET ||
+    process.env.GEMINI_API_KEY ||
+    "ananta-labs-chetak-1-1-local-session-secret";
+  return crypto.createHash("sha256").update(raw).digest();
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const [salt, keyHex] = storedHash.split(":");
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, "hex");
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+// AES-256-GCM encryption for storing each user's optional personal API key securely at rest
+export function encryptPersonalApiKey(plainKey: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getAuthSecret(), iv);
+  const encrypted = Buffer.concat([cipher.update(plainKey.trim(), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
+}
+
+export function decryptPersonalApiKey(encValue: string | null | undefined): string | null {
+  if (!encValue) return null;
+  const parts = encValue.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], "base64url");
+    const tag = Buffer.from(parts[1], "base64url");
+    const data = Buffer.from(parts[2], "base64url");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", getAuthSecret(), iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+interface SessionPayload {
+  uid: string;
+  email: string;
+  exp: number;
+}
+
+export function createSessionToken(user: Pick<ChetakUser, "id" | "email">): string {
+  const payload: SessionPayload = {
+    uid: user.id,
+    email: user.email,
+    exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SEC,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifySessionToken(token: string | undefined | null): SessionPayload | null {
+  if (!token || !token.includes(".")) return null;
+  const [encoded, sig] = token.split(".");
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as SessionPayload;
+    if (!parsed?.uid || typeof parsed.exp !== "number") return null;
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function setSessionCookie(res: NextResponse, user: Pick<ChetakUser, "id" | "email">): void {
+  const token = createSessionToken(user);
+  res.cookies.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: SESSION_MAX_AGE_SEC,
+  });
+}
+
+export function clearSessionCookie(res: NextResponse): void {
+  res.cookies.set(SESSION_COOKIE_NAME, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 0,
+  });
+}
+
+export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser | null> {
+  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const payload = verifySessionToken(token);
+  if (!payload) return null;
+  return findUserById(payload.uid);
+}
+
+export function toPublicUser(user: ChetakUser) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    avatar: user.avatar || null,
+    provider: user.provider,
+    dailyLimit: user.dailyLimit,
+    hasPersonalKey: Boolean(user.personalApiKeyEnc),
+    personalApiProvider: user.personalApiProvider || null,
+  };
+}

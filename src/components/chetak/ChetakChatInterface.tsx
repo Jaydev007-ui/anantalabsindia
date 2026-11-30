@@ -31,14 +31,22 @@ import {
   Globe,
   ExternalLink,
   CheckCircle2,
+  User as UserIcon,
+  LogIn,
+  Search,
+  Wand2,
+  PanelRightOpen,
+  Upload,
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
+import ChetakAuthModal, { ChetakPublicUser, ChetakUsageInfo } from "./ChetakAuthModal";
+import ChetakCanvasPanel from "./ChetakCanvasPanel";
 import {
   ensureSilentSynthesisRuntime,
   streamChetakScientificRefinement,
 } from "@/lib/chetakSynthesis";
 
-type ChatMode = "general" | "research" | "document" | "math_code";
+type ChatMode = "general" | "research" | "find_journal" | "document" | "math_code";
 type ExportFormat = "docx" | "pdf" | "tex" | "csv" | "md" | "txt" | "json";
 
 interface MathVerificationBadge {
@@ -107,9 +115,10 @@ const MODE_OPTIONS: Array<{
   shortDesc: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: "general", label: "General GPT", shortDesc: "Conversational AI & coding", icon: Sparkles },
-  { id: "research", label: "Research AI", shortDesc: "Epistemic & literature rigor", icon: BookOpen },
-  { id: "document", label: "Document Writer", shortDesc: "Reports, papers & tables", icon: FileCheck2 },
+  { id: "general", label: "General GPT", shortDesc: "Pure conversational & technical AI", icon: Sparkles },
+  { id: "research", label: "Research AI", shortDesc: "Full Springer paper + Canvas", icon: BookOpen },
+  { id: "find_journal", label: "Find Journal", shortDesc: "Upload paper → Journals & Conferences", icon: Search },
+  { id: "document", label: "Document Writer", shortDesc: "Exportable .docx / .pdf / .tex", icon: FileCheck2 },
   { id: "math_code", label: "Math & Code", shortDesc: "SymPy verified derivations", icon: Calculator },
 ];
 
@@ -175,6 +184,38 @@ export default function ChetakChatInterface() {
   const [openExportMenuId, setOpenExportMenuId] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
   const [usageLimitModal, setUsageLimitModal] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<ChetakPublicUser | null>(null);
+  const [authUsage, setAuthUsage] = useState<ChetakUsageInfo | null>(null);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<"login" | "register" | "account" | null>(null);
+  const [humanizeEnabled, setHumanizeEnabled] = useState(true);
+  const [humanizingId, setHumanizingId] = useState<string | null>(null);
+  const [canvasOpen, setCanvasOpen] = useState(false);
+  const [canvasTitle, setCanvasTitle] = useState("Chetak Scientific Paper");
+  const [canvasContent, setCanvasContent] = useState("");
+  const [canvasMsgId, setCanvasMsgId] = useState<string | null>(null);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/chetak/auth/me", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setGoogleEnabled(Boolean(data?.googleEnabled));
+      if (data?.authenticated && data?.user) {
+        setAuthUser(data.user);
+        setAuthUsage(data.usage || null);
+      } else {
+        setAuthUser(null);
+        setAuthUsage(null);
+      }
+    } catch {
+      // ignore transient auth check errors
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -442,27 +483,30 @@ export default function ChetakChatInterface() {
     };
 
     try {
-      // Primary: Silent scientific language refinement & document synthesis (latest Claude backend, zero UI branding)
-      const refined = await streamChetakScientificRefinement({
-        messages: [...priorMessages, { role: "user", content: promptText }],
-        mode: effectiveMode,
-        groundingContext: attachedText,
-        signal: controller.signal,
-        onChunk: (accumulated) => {
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id === currentSessionId
-                ? {
-                    ...s,
-                    messages: s.messages.map((m) =>
-                      m.id === assistantId ? { ...m, content: accumulated } : m
-                    ),
-                  }
-                : s
-            )
-          );
-        },
-      });
+      // Skip browser-only synthesis for Research AI & Find Journal so the server 4-Agent pipeline, Springer format & Canvas run
+      const refined =
+        effectiveMode !== "research" && effectiveMode !== "find_journal"
+          ? await streamChetakScientificRefinement({
+              messages: [...priorMessages, { role: "user", content: promptText }],
+              mode: effectiveMode as "general" | "research" | "document" | "math_code",
+              groundingContext: attachedText,
+              signal: controller.signal,
+              onChunk: (accumulated) => {
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.id === currentSessionId
+                      ? {
+                          ...s,
+                          messages: s.messages.map((m) =>
+                            m.id === assistantId ? { ...m, content: accumulated } : m
+                          ),
+                        }
+                      : s
+                  )
+                );
+              },
+            })
+          : { ok: false, text: "" };
 
       if (refined.ok && refined.text.trim().length > 0) {
         await verifyWithLocalSymPy(refined.text);
@@ -486,6 +530,7 @@ export default function ChetakChatInterface() {
           stream: true,
           grounding_context: attachedText,
           verify_math: true,
+          humanize: humanizeEnabled,
         }),
       });
 
@@ -594,6 +639,14 @@ export default function ChetakChatInterface() {
               continue;
             }
 
+            if (parsed?.chetak_event === "open_canvas") {
+              setCanvasOpen(true);
+              setCanvasTitle(String(parsed?.title || promptText.slice(0, 72) || "Chetak Scientific Paper"));
+              setCanvasMsgId(assistantId);
+              setCanvasContent("");
+              continue;
+            }
+
             if (parsed?.chetak_event === "sources" && Array.isArray(parsed?.sources)) {
               const liveSources: SourceItem[] = parsed.sources;
               setSessions((prev) =>
@@ -614,6 +667,12 @@ export default function ChetakChatInterface() {
             const delta = parsed?.choices?.[0]?.delta?.content;
             if (typeof delta === "string" && delta.length > 0) {
               accumulated += delta;
+              setCanvasMsgId((currentCanvasMsg) => {
+                if (currentCanvasMsg === assistantId) {
+                  setCanvasContent(accumulated);
+                }
+                return currentCanvasMsg;
+              });
               setSessions((prev) =>
                 prev.map((s) =>
                   s.id === currentSessionId
@@ -659,6 +718,7 @@ export default function ChetakChatInterface() {
     } finally {
       setIsStreaming(false);
       abortRef.current = null;
+      refreshAuthStatus();
     }
   };
 
@@ -674,6 +734,57 @@ export default function ChetakChatInterface() {
       setTimeout(() => setCopiedId(null), 1800);
     } catch {
       // ignore
+    }
+  };
+
+  const handleHumanizeContent = async (targetId: string, sourceText: string, updateCanvasOnly = false) => {
+    if (!sourceText.trim() || humanizingId || isStreaming) return;
+    setHumanizingId(targetId);
+    try {
+      const res = await fetch("/api/chetak/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ role: "user", content: sourceText }],
+          mode: "research",
+          stream: false,
+          max_tokens: 16384,
+          humanize: true,
+          is_humanize_request: true,
+        }),
+      });
+      if (res.status === 429) {
+        const err = await res.json().catch(() => ({}));
+        setUsageLimitModal(err?.error || "Chetak usage limit reached. Please wait a moment and try again.");
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      const rewritten = String(data?.choices?.[0]?.message?.content || "").trim();
+      if (!rewritten) return;
+
+      if (updateCanvasOnly || canvasMsgId === targetId) {
+        setCanvasContent(rewritten);
+      }
+      if (!updateCanvasOnly && activeSession) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSession.id
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === targetId ? { ...m, content: rewritten } : m
+                  ),
+                }
+              : s
+          )
+        );
+      }
+      refreshAuthStatus();
+    } catch {
+      // ignore
+    } finally {
+      setHumanizingId(null);
     }
   };
 
@@ -782,8 +893,47 @@ export default function ChetakChatInterface() {
         })}
       </div>
 
-      {/* Live CHETAK v1.2 Engine Status & Website Navigation */}
+      {/* Live Account & Personal Quota + Website Navigation */}
       <div className="p-3 border-t border-slate-800/80 space-y-2.5 bg-[#060911]">
+        {authUser ? (
+          <button
+            type="button"
+            onClick={() => {
+              setAuthModalMode("account");
+              setMobileSidebarOpen(false);
+            }}
+            className="w-full p-2.5 rounded-xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-sky-500/40 transition text-left space-y-1.5"
+          >
+            <div className="flex items-center gap-2.5">
+              {authUser.avatar ? (
+                <img src={authUser.avatar} alt={authUser.name} className="w-7 h-7 rounded-full object-cover shrink-0 border border-sky-500/40" />
+              ) : (
+                <div className="w-7 h-7 rounded-full bg-sky-500/20 border border-sky-500/40 flex items-center justify-center text-xs font-bold text-sky-300 shrink-0">
+                  {authUser.name.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-white truncate">{authUser.name}</div>
+                <div className="text-[10px] font-mono text-sky-300 truncate">
+                  {authUsage?.used ?? 0}/{authUsage?.limit ?? authUser.dailyLimit} today
+                </div>
+              </div>
+            </div>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setAuthModalMode("login");
+              setMobileSidebarOpen(false);
+            }}
+            className="w-full py-2.5 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-200 text-xs font-semibold flex items-center justify-center gap-2 transition"
+          >
+            <LogIn className="w-3.5 h-3.5 text-sky-400" />
+            Sign In / Google Login
+          </button>
+        )}
+
         <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -901,8 +1051,42 @@ export default function ChetakChatInterface() {
             })}
           </div>
 
-          {/* Right Actions: Quick New Chat (mobile) + Export Full Conversation */}
+          {/* Right Actions: Canvas Toggle + Account / Sign In + Quick New Chat (mobile) + Export */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCanvasOpen((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+                canvasOpen
+                  ? "bg-sky-500/20 border-sky-500/50 text-sky-200"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700/80 text-slate-300"
+              }`}
+              title="Toggle Scientific Paper Canvas"
+            >
+              <PanelRightOpen className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Canvas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthModalMode(authUser ? "account" : "login")}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/40 text-xs text-slate-200 transition"
+              title={authUser ? "Account & Personal Quota" : "Sign In / Google Login"}
+            >
+              {authUser ? (
+                <>
+                  <UserIcon className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="hidden sm:inline max-w-[96px] truncate">{authUser.name}</span>
+                  <span className="text-[10px] font-mono text-sky-300">
+                    {authUsage?.used ?? 0}/{authUsage?.limit ?? authUser.dailyLimit}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="hidden sm:inline">Sign In</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={handleNewChat}
@@ -978,26 +1162,78 @@ export default function ChetakChatInterface() {
                 How can Chetak help you today?
               </p>
               <p className="mt-1.5 text-xs sm:text-sm text-slate-400 max-w-lg px-2">
-                Powered by <span className="text-sky-300 font-medium">Chetak 1.1</span> (Ananta Labs India) — ask anything, derive SymPy-verified math, analyze attached files, or generate publication-ready{" "}
-                <span className="text-slate-200">.docx, .pdf, .tex, .csv, .md</span> documents.
+                {mode === "find_journal" ? (
+                  <>
+                    Upload your manuscript (<span className="text-sky-300">.pdf, .docx, .txt</span>) or paste your abstract to discover subject-matching <span className="text-slate-200">peer-reviewed journals (Q1–Q4 &amp; Open-Access)</span> and <span className="text-slate-200">international conferences</span>.
+                  </>
+                ) : mode === "research" ? (
+                  <>
+                    <span className="text-sky-300 font-medium">Research AI Paper Architect</span> — Tell me your topic and I will ask tailored requirement questions, then draft your complete <span className="text-slate-200">Springer-format scientific paper</span> live in the <span className="text-sky-300">Manuscript Canvas</span>.
+                  </>
+                ) : (
+                  <>
+                    Powered by <span className="text-sky-300 font-medium">Chetak 1.1</span> (Ananta Labs India) — pure scientific &amp; technical answers, built-in <span className="text-violet-300">Academic Humanizer</span>, document upload, and publication-ready <span className="text-slate-200">.docx, .pdf, .tex, .csv, .md</span> exports.
+                  </>
+                )}
               </p>
 
+              {/* Dedicated Find Journal Paper Upload Drop Card */}
+              {mode === "find_journal" && (
+                <div className="mt-6 w-full max-w-xl p-5 rounded-2xl bg-slate-900/85 border border-dashed border-sky-500/45 text-center space-y-3 shadow-lg">
+                  <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center mx-auto text-sky-300">
+                    <Upload className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-white">Upload Your Research Paper</div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Supports PDF, Word (.docx), LaTeX (.tex), or plain text. Chetak analyzes your manuscript and matches relevant journals (Q1–Q4) &amp; conferences.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={extractingFile}
+                      className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition shadow-sm disabled:opacity-50"
+                    >
+                      {extractingFile ? "Reading Manuscript…" : "Choose Paper (.pdf / .docx)"}
+                    </button>
+                    {attachment && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendMessage(
+                            "Analyze this uploaded manuscript and find all subject-matching peer-reviewed journals (Q1, Q2, Q3, Q4 & Open-Access) and international conferences with submission guidance.",
+                            "find_journal"
+                          )
+                        }
+                        className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition shadow-sm"
+                      >
+                        Find Matching Journals &amp; Conferences →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Starter Prompt Cards */}
-              <div className="mt-6 sm:mt-8 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 w-full text-left">
-                {STARTER_CARDS.map((card, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => sendMessage(card.prompt, card.mode)}
-                    className="p-3.5 sm:p-4 rounded-2xl bg-slate-900/75 hover:bg-slate-800/85 active:scale-[0.99] border border-slate-800 hover:border-sky-500/40 transition text-left group shadow-sm"
-                  >
-                    <div className="text-sm font-semibold text-slate-100 group-hover:text-sky-300 transition">
-                      {card.title}
-                    </div>
-                    <div className="mt-1 text-xs text-slate-400 leading-relaxed">{card.subtitle}</div>
-                  </button>
-                ))}
-              </div>
+              {mode !== "find_journal" && (
+                <div className="mt-6 sm:mt-8 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 w-full text-left">
+                  {STARTER_CARDS.map((card, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => sendMessage(card.prompt, card.mode)}
+                      className="p-3.5 sm:p-4 rounded-2xl bg-slate-900/75 hover:bg-slate-800/85 active:scale-[0.99] border border-slate-800 hover:border-sky-500/40 transition text-left group shadow-sm"
+                    >
+                      <div className="text-sm font-semibold text-slate-100 group-hover:text-sky-300 transition">
+                        {card.title}
+                      </div>
+                      <div className="mt-1 text-xs text-slate-400 leading-relaxed">{card.subtitle}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="max-w-3xl mx-auto py-4 sm:py-6 space-y-5 sm:space-y-6">
@@ -1149,6 +1385,32 @@ export default function ChetakChatInterface() {
                                 <span>Regenerate</span>
                               </button>
 
+                              <button
+                                type="button"
+                                onClick={() => handleHumanizeContent(msg.id, msg.content, false)}
+                                disabled={humanizingId === msg.id}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-violet-300 hover:text-white bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/25 transition disabled:opacity-50"
+                                title="Humanize this response with Chetak Academic Humanizer"
+                              >
+                                <Wand2 className={`w-3.5 h-3.5 ${humanizingId === msg.id ? "animate-spin" : ""}`} />
+                                <span>{humanizingId === msg.id ? "Humanizing…" : "Humanize"}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCanvasOpen(true);
+                                  setCanvasTitle(activeSession.title || "Chetak Scientific Paper");
+                                  setCanvasMsgId(msg.id);
+                                  setCanvasContent(msg.content);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-emerald-300 hover:text-white bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 transition"
+                                title="Open in interactive Manuscript Canvas"
+                              >
+                                <PanelRightOpen className="w-3.5 h-3.5" />
+                                <span>Open in Canvas</span>
+                              </button>
+
                               {/* Document Generator Dropdown */}
                               <div className="relative">
                                 <button
@@ -1245,10 +1507,25 @@ export default function ChetakChatInterface() {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={extractingFile}
-                className="p-2.5 rounded-xl text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition shrink-0 disabled:opacity-50"
-                title="Attach PDF, Word (.docx), research paper, or code file"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2.5 rounded-xl text-slate-300 hover:text-sky-300 bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 transition shrink-0 disabled:opacity-50 text-xs font-medium"
+                title="Upload PDF, Word (.docx), LaTeX, or research paper"
               >
-                <Paperclip className={`w-4 h-4 ${extractingFile ? "animate-pulse text-sky-400" : ""}`} />
+                <Paperclip className={`w-4 h-4 text-sky-400 ${extractingFile ? "animate-pulse" : ""}`} />
+                <span className="hidden sm:inline">{extractingFile ? "Reading…" : "Upload"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHumanizeEnabled((prev) => !prev)}
+                className={`inline-flex items-center gap-1 px-2.5 py-2.5 rounded-xl border text-xs font-medium transition shrink-0 ${
+                  humanizeEnabled
+                    ? "bg-violet-500/20 border-violet-500/45 text-violet-200"
+                    : "bg-slate-800/50 border-slate-700/70 text-slate-400 hover:text-slate-200"
+                }`}
+                title="Toggle Chetak Academic Humanizer"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Humanizer</span>
               </button>
 
               <textarea
@@ -1262,7 +1539,13 @@ export default function ChetakChatInterface() {
                     sendMessage();
                   }
                 }}
-                placeholder="Message Chetak 1.1… (ask, attach PDF/DOCX, or export docs)"
+                placeholder={
+                  mode === "find_journal"
+                    ? "Upload your paper above or paste your title & abstract to find matching journals & conferences…"
+                    : mode === "research"
+                    ? "Describe your paper topic (I'll ask requirement questions, then write your full Springer paper in Canvas)…"
+                    : "Message Chetak 1.1… (ask anything, upload PDF/DOCX, or request any word count)"
+                }
                 className="flex-1 min-w-0 bg-transparent text-slate-100 placeholder-slate-400 text-[16px] sm:text-[15px] leading-6 resize-none focus:outline-none py-2 max-h-40 sm:max-h-44"
               />
 
@@ -1297,6 +1580,36 @@ export default function ChetakChatInterface() {
           </div>
         </footer>
       </div>
+
+      {/* Interactive Scientific Paper Manuscript Canvas */}
+      <ChetakCanvasPanel
+        open={canvasOpen}
+        title={canvasTitle}
+        content={canvasContent}
+        isStreaming={isStreaming}
+        isHumanizing={humanizingId === "canvas"}
+        onChangeContent={(next) => {
+          setCanvasContent(next);
+          if (canvasMsgId && activeSession) {
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === activeSession.id
+                  ? {
+                      ...s,
+                      messages: s.messages.map((m) =>
+                        m.id === canvasMsgId ? { ...m, content: next } : m
+                      ),
+                    }
+                  : s
+              )
+            );
+          }
+        }}
+        onClose={() => setCanvasOpen(false)}
+        onExport={(t, c, fmt) => triggerDocumentExport(t, c, fmt)}
+        onHumanizeCanvas={() => handleHumanizeContent("canvas", canvasContent, true)}
+      />
+
       {/* Chetak Usage Limit Reached Popup Modal */}
       {usageLimitModal && (
         <div
@@ -1325,10 +1638,22 @@ export default function ChetakChatInterface() {
               {usageLimitModal}
             </p>
             <div className="pt-1 flex items-center justify-center gap-2.5">
+              {!authUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUsageLimitModal(null);
+                    setAuthModalMode("login");
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-semibold text-xs sm:text-sm transition"
+                >
+                  Sign In / Google
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setUsageLimitModal(null)}
-                className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition shadow-sm"
+                className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm transition shadow-sm"
               >
                 Got it
               </button>
@@ -1336,6 +1661,24 @@ export default function ChetakChatInterface() {
           </div>
         </div>
       )}
+
+      {/* Login / Google Auth / Account & Personal Key Modal */}
+      <ChetakAuthModal
+        open={authModalMode !== null}
+        mode={authModalMode || "login"}
+        user={authUser}
+        usage={authUsage}
+        googleEnabled={googleEnabled}
+        onClose={() => setAuthModalMode(null)}
+        onAuthSuccess={(u, usg) => {
+          setAuthUser(u);
+          setAuthUsage(usg);
+        }}
+        onLogout={() => {
+          setAuthUser(null);
+          setAuthUsage(null);
+        }}
+      />
     </div>
   );
 }

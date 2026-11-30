@@ -6,6 +6,8 @@ import {
   runMultiAgentContextGathering,
 } from "@/lib/chetakAgents";
 import { VerifiedSource } from "@/lib/chetakWebSearch";
+import { getAuthenticatedUser } from "@/lib/chetakAuth";
+import { getDailyUsageCount, incrementDailyUsageCount } from "@/lib/chetakDb";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +33,10 @@ function sseSourcesEvent(sources: VerifiedSource[]): string {
 
 function sseUsageLimitEvent(message: string): string {
   return `data: ${JSON.stringify({ chetak_event: "usage_limit", message })}\n\n`;
+}
+
+function sseCanvasEvent(title: string): string {
+  return `data: ${JSON.stringify({ chetak_event: "open_canvas", title })}\n\n`;
 }
 
 type PipeResult = { ok: boolean; rateLimited?: boolean };
@@ -372,38 +378,83 @@ export async function POST(req: NextRequest) {
       max_tokens = 16384,
       stream = true,
       grounding_context = "",
+      humanize = false,
+      is_humanize_request = false,
     } = body || {};
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json({ error: "At least one message is required." }, { status: 400 });
     }
 
+    // Per-account personal usage limit isolation
+    const authUser = await getAuthenticatedUser(req);
+    const clientIp =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      "local-guest";
+    const accountKey = authUser ? `user:${authUser.id}` : `guest:${clientIp}`;
+    const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "5"));
+    const accountDailyLimit = authUser ? authUser.dailyLimit : guestLimit;
+
+    const currentUsed = await getDailyUsageCount(accountKey);
+    if (currentUsed >= accountDailyLimit) {
+      const limitMsg = authUser
+        ? `Chetak usage limit reached for your account (${currentUsed}/${accountDailyLimit} today). Your personal quota resets automatically at midnight UTC.`
+        : `Chetak guest usage limit reached (${currentUsed}/${accountDailyLimit}). Sign in with Email or Google to unlock your personal account quota.`;
+      return NextResponse.json(
+        {
+          code: "USAGE_LIMIT_REACHED",
+          error: limitMsg,
+          requiresAuth: !authUser,
+          used: currentUsed,
+          limit: accountDailyLimit,
+        },
+        { status: 429 }
+      );
+    }
+
     const boundedTokens = Math.min(Math.max(Number(max_tokens) || 16384, 256), 65536);
-    const lastUserPrompt = [...messages].reverse().find((m: Msg) => m.role === "user")?.content || "";
+    const userMessages = messages.filter((m: Msg) => m.role === "user");
+    const turnCount = userMessages.length;
+    const lastUserPrompt = userMessages[userMessages.length - 1]?.content || "";
     const hasAttachment = Boolean(String(grounding_context || "").trim());
 
     const executeSynthesis = async (
       onStep: (step: AgentStepEvent) => void,
       onSources: (sources: VerifiedSource[]) => void,
       onDelta: (text: string) => void,
-      onUsageLimit: (message: string) => void
+      onUsageLimit: (message: string) => void,
+      onOpenCanvas: (title: string) => void
     ): Promise<{ text: string; usageLimitReached: boolean }> => {
-      const { plan, sources, journals, evidenceBlock, mathChecklist } = await runMultiAgentContextGathering({
-        prompt: String(lastUserPrompt),
-        mode,
-        hasAttachment,
-        onStep,
-      });
+      const { plan, sources, journals, conferences, evidenceBlock, mathChecklist } =
+        await runMultiAgentContextGathering({
+          prompt: String(lastUserPrompt),
+          mode,
+          hasAttachment,
+          groundingContext: String(grounding_context || ""),
+          turnCount,
+          humanize: Boolean(humanize),
+          isHumanizeRequest: Boolean(is_humanize_request),
+          onStep,
+        });
 
+      // Dynamically expand token budget when user requests a high word count (no artificial word limit)
       const effectiveMaxTokens = plan.requestedWords
         ? Math.min(Math.max(boundedTokens, Math.ceil(plan.requestedWords * 2.2) + 2048), 65536)
         : boundedTokens;
 
-      if (sources.length > 0) {
+      // Only emit source pills when the task actually needs references or journal/conference discovery
+      if (sources.length > 0 && (plan.wantsReferences || plan.taskType === "find_journal_conference")) {
         onSources(sources);
       }
 
-      const sysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist);
+      // Signal the frontend to open the live Manuscript Canvas for full scientific papers
+      if (plan.openCanvas) {
+        const canvasTitle = String(lastUserPrompt).slice(0, 72) || "Chetak Scientific Manuscript";
+        onOpenCanvas(canvasTitle);
+      }
+
+      const sysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist, Boolean(humanize));
       const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", evidenceBlock);
 
       let fullOutput = "";
@@ -498,10 +549,20 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Automatically append verified clickable References block if sources were retrieved
-      if (succeeded && sources.length > 0 && !/###\s*Verified References/i.test(fullOutput)) {
+      // Only append References block when writing a full scientific paper, literature review, or explicitly asked
+      if (
+        succeeded &&
+        plan.wantsReferences &&
+        sources.length > 0 &&
+        !/#{2,3}\s*(?:Verified\s+)?References/i.test(fullOutput)
+      ) {
         const refBlock = formatVerifiedReferencesMarkdown(sources);
         collectDelta(refBlock);
+      }
+
+      // Record personal account usage in unlimited DB on successful generation
+      if (succeeded) {
+        await incrementDailyUsageCount(accountKey);
       }
 
       if (!succeeded && anyRateLimited) {
@@ -518,10 +579,21 @@ export async function POST(req: NextRequest) {
 
       onStep({
         id: "synthesizer",
-        agent: "Scientific Synthesis Agent",
+        agent:
+          plan.taskType === "full_scientific_paper"
+            ? "Springer Paper Architect"
+            : plan.taskType === "find_journal_conference"
+            ? "Journal Matching Engine"
+            : "Scientific Synthesis Agent",
         status: "done",
         detail: succeeded
-          ? `Completed synthesis${journals.length ? ` • ${journals.length} journals` : ""}${sources.length ? ` & ${sources.length} articles` : ""}`
+          ? plan.taskType === "find_journal_conference"
+            ? `Matched ${journals.length} journals & ${conferences.length} conferences`
+            : plan.taskType === "full_scientific_paper"
+            ? "Completed full Springer-format manuscript in Canvas"
+            : plan.taskType === "research_interview"
+            ? "Ready for your paper requirements"
+            : "Completed synthesis"
           : "Inference engine unavailable",
       });
 
@@ -536,6 +608,7 @@ export async function POST(req: NextRequest) {
       let capturedSources: VerifiedSource[] = [];
       const capturedSteps: AgentStepEvent[] = [];
       let limitMessage = "";
+      let openedCanvasTitle = "";
       const result = await executeSynthesis(
         (step) => capturedSteps.push(step),
         (srcs) => {
@@ -544,6 +617,9 @@ export async function POST(req: NextRequest) {
         () => {},
         (msg) => {
           limitMessage = msg;
+        },
+        (title) => {
+          openedCanvasTitle = title;
         }
       );
       if (result.usageLimitReached) {
@@ -557,6 +633,7 @@ export async function POST(req: NextRequest) {
         choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }],
         agent_steps: capturedSteps,
         sources: capturedSources,
+        open_canvas: Boolean(openedCanvasTitle),
       });
     }
 
@@ -568,7 +645,8 @@ export async function POST(req: NextRequest) {
             (step) => controller.enqueue(encoder.encode(sseAgentEvent(step))),
             (sources) => controller.enqueue(encoder.encode(sseSourcesEvent(sources))),
             (delta) => controller.enqueue(encoder.encode(sseDelta(delta))),
-            (msg) => controller.enqueue(encoder.encode(sseUsageLimitEvent(msg)))
+            (msg) => controller.enqueue(encoder.encode(sseUsageLimitEvent(msg))),
+            (title) => controller.enqueue(encoder.encode(sseCanvasEvent(title)))
           );
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Stream interrupted";

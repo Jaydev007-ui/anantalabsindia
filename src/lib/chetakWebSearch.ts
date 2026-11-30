@@ -21,6 +21,7 @@ export interface VerifiedSource {
 
 export interface DiscoveredJournal {
   name: string;
+  venueType?: "journal" | "conference";
   publisher?: string;
   issn?: string;
   isOpenAccess?: boolean;
@@ -122,6 +123,7 @@ async function searchOpenAlexJournals(query: string, limit = 10): Promise<Discov
       if (!name) continue;
       out.push({
         name,
+        venueType: "journal",
         publisher: item?.host_organization_name ? String(item.host_organization_name) : undefined,
         issn: item?.issn_l ? String(item.issn_l) : undefined,
         isOpenAccess: Boolean(item?.is_oa),
@@ -135,6 +137,67 @@ async function searchOpenAlexJournals(query: string, limit = 10): Promise<Discov
   } catch {
     return [];
   }
+}
+
+/**
+ * Discovers matching academic conferences & proceedings via OpenAlex Sources API & CrossRef.
+ */
+async function searchOpenAlexConferences(query: string, limit = 8): Promise<DiscoveredJournal[]> {
+  const url = `https://api.openalex.org/sources?search=${encodeURIComponent(
+    query
+  )}&filter=type:conference&per-page=${limit}&sort=relevance_score:desc&select=display_name,host_organization_name,issn_l,is_oa,summary_stats,works_count,cited_by_count,homepage_url,id`;
+  const res = await fetchWithTimeout(url, 4500);
+  const out: DiscoveredJournal[] = [];
+  if (res) {
+    try {
+      const data = await res.json();
+      const results = Array.isArray(data?.results) ? data.results : [];
+      for (const item of results) {
+        const name = String(item?.display_name || "").trim();
+        if (!name) continue;
+        out.push({
+          name,
+          venueType: "conference",
+          publisher: item?.host_organization_name ? String(item.host_organization_name) : undefined,
+          issn: item?.issn_l ? String(item.issn_l) : undefined,
+          isOpenAccess: Boolean(item?.is_oa),
+          hIndex: typeof item?.summary_stats?.h_index === "number" ? item.summary_stats.h_index : undefined,
+          worksCount: typeof item?.works_count === "number" ? item.works_count : undefined,
+          homepageUrl: String(item?.homepage_url || item?.id || "https://openalex.org"),
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Supplement with CrossRef proceedings-article venues
+  const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(
+    query
+  )}&filter=type:proceedings-article&rows=5&select=container-title,publisher,URL,DOI`;
+  const crRes = await fetchWithTimeout(crUrl, 4000);
+  if (crRes) {
+    try {
+      const crData = await crRes.json();
+      const items = Array.isArray(crData?.message?.items) ? crData.message.items : [];
+      const seen = new Set(out.map((c) => c.name.toLowerCase()));
+      for (const item of items) {
+        const name = Array.isArray(item?.["container-title"]) ? String(item["container-title"][0] || "").trim() : "";
+        if (!name || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        out.push({
+          name,
+          venueType: "conference",
+          publisher: item?.publisher ? String(item.publisher) : undefined,
+          homepageUrl: item?.DOI ? `https://doi.org/${item.DOI}` : String(item?.URL || "https://www.crossref.org"),
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return out.slice(0, 10);
 }
 
 async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<VerifiedSource, "id">[]> {
@@ -307,16 +370,26 @@ async function searchWikipedia(query: string): Promise<Omit<VerifiedSource, "id"
  * Automatically searches OpenAlex Journals (ALL tiers Q1-Q4), OpenAlex Works, CrossRef,
  * arXiv, and Wikipedia in parallel, deduplicates, and returns ranked VerifiedSource + DiscoveredJournal items.
  */
-export async function runAutoScientificWebSearch(rawPrompt: string): Promise<{
+export async function runAutoScientificWebSearch(
+  rawPrompt: string,
+  options?: { includeConferences?: boolean; documentContext?: string }
+): Promise<{
   query: string;
   sources: VerifiedSource[];
   journals: DiscoveredJournal[];
+  conferences: DiscoveredJournal[];
 }> {
-  const query = extractSearchQuery(rawPrompt);
-  if (!query) return { query: "", sources: [], journals: [] };
+  // If a manuscript/paper was uploaded (e.g. Find Journal mode), extract search keywords from its title + abstract!
+  const seedText =
+    options?.documentContext && options.documentContext.trim().length > 40
+      ? `${options.documentContext.trim().slice(0, 900)} ${rawPrompt}`
+      : rawPrompt;
+  const query = extractSearchQuery(seedText);
+  if (!query) return { query: "", sources: [], journals: [], conferences: [] };
 
-  const [journalsRes, openAlexRes, crossRefRes, arxivRes, wikiRes] = await Promise.all([
-    searchOpenAlexJournals(query, 10),
+  const [journalsRes, conferencesRes, openAlexRes, crossRefRes, arxivRes, wikiRes] = await Promise.all([
+    searchOpenAlexJournals(query, 12),
+    options?.includeConferences ? searchOpenAlexConferences(query, 8) : Promise.resolve([]),
     searchOpenAlexWorks(query, 6),
     searchCrossRef(query, 4),
     searchArxiv(query, 3),
@@ -348,15 +421,25 @@ export async function runAutoScientificWebSearch(rawPrompt: string): Promise<{
       journalSeen.add(src.venue.toLowerCase());
       allJournals.push({
         name: src.venue,
+        venueType: "journal",
         homepageUrl: src.url,
       });
     }
   }
 
-  return { query, sources: deduped, journals: allJournals.slice(0, 15) };
+  return {
+    query,
+    sources: deduped,
+    journals: allJournals.slice(0, 15),
+    conferences: conferencesRes,
+  };
 }
 
-export function formatSourcesForPrompt(sources: VerifiedSource[], journals: DiscoveredJournal[] = []): string {
+export function formatSourcesForPrompt(
+  sources: VerifiedSource[],
+  journals: DiscoveredJournal[] = [],
+  conferences: DiscoveredJournal[] = []
+): string {
   const blocks: string[] = [];
 
   if (journals.length > 0) {
@@ -376,6 +459,19 @@ export function formatSourcesForPrompt(sources: VerifiedSource[], journals: Disc
     );
   }
 
+  if (conferences.length > 0) {
+    const confLines = conferences.map((c, i) => {
+      const parts = [
+        c.publisher ? `Publisher/Organizer: ${c.publisher}` : null,
+        typeof c.hIndex === "number" ? `h-index: ${c.hIndex}` : null,
+        typeof c.worksCount === "number" ? `Proceedings Papers: ${c.worksCount}` : null,
+        `URL: ${c.homepageUrl}`,
+      ].filter(Boolean);
+      return `${i + 1}. ${c.name} — ${parts.join(" | ")}`;
+    });
+    blocks.push(`DISCOVERED SUBJECT-MATCHING CONFERENCES & PROCEEDINGS:\n${confLines.join("\n")}`);
+  }
+
   if (sources.length > 0) {
     const workLines = sources.map((s) => {
       const metaParts = [
@@ -388,7 +484,7 @@ export function formatSourcesForPrompt(sources: VerifiedSource[], journals: Disc
       ].filter(Boolean);
       return `[${s.id}] ${s.title}\n${metaParts.join(" | ")}\nAbstract/Excerpt: ${s.snippet}`;
     });
-    blocks.push(`VERIFIED LITERATURE & ARTICLES:\n${workLines.join("\n\n")}`);
+    blocks.push(`BACKGROUND LIVE LITERATURE & WEB KNOWLEDGE (Synthesize in original prose; do NOT restrict answers only to these excerpts):\n${workLines.join("\n\n")}`);
   }
 
   return blocks.join("\n\n");

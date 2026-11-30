@@ -51,6 +51,7 @@ ananta_research_ai/reports/
 __pycache__/
 *.pyc
 .admin_data/
+.chetak_data/
 
 # typescript
 *.tsbuildinfo
