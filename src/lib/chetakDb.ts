@@ -37,6 +37,7 @@ const DEFAULT_DAILY_LIMIT = Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIM
 const BUILTIN_UNLIMITED_EMAILS = [
   "jaydevzala07@gmail.com",
   "abrarmahedi.cinemawala@paruluniversity.ac.in",
+  "akash.shukla24301@paruluniversity.ac.in",
 ];
 
 export function isUnlimitedEmail(email?: string | null): boolean {
