@@ -374,6 +374,7 @@ export async function POST(req: NextRequest) {
   const PUTER_AUTH_TOKEN = (process.env.PUTER_AUTH_TOKEN || "").trim();
   const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
   const GROQ_API_KEY = (process.env.GROQ_API_KEY || "").trim();
+  const NVIDIA_API_KEY = (process.env.NVIDIA_API_KEY || "").trim();
   const CEREBRAS_API_KEY = (process.env.CEREBRAS_API_KEY || "").trim();
   const SAMBANOVA_API_KEY = (process.env.SAMBANOVA_API_KEY || "").trim();
   const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || "").trim();
@@ -386,6 +387,7 @@ export async function POST(req: NextRequest) {
     const {
       messages,
       mode = "general",
+      model_tier = "chetak-1.1",
       temperature = 0.25,
       max_tokens = 16384,
       stream = true,
@@ -484,6 +486,40 @@ export async function POST(req: NextRequest) {
       let succeeded = false;
       let anyRateLimited = false;
 
+      // Chetak 1.2 (Low / Medium / High) -> NVIDIA NIM Backend (zero third-party branding on UI)
+      const isChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
+      if (!succeeded && isChetak12 && NVIDIA_API_KEY) {
+        const nvidiaTierOrder: Record<string, string[]> = {
+          "chetak-1.2-low": [
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+          ],
+          "chetak-1.2-medium": [
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+          ],
+          "chetak-1.2-high": [
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+          ],
+        };
+        const chosenModels = nvidiaTierOrder[model_tier] || nvidiaTierOrder["chetak-1.2-medium"];
+        for (const nvModel of chosenModels) {
+          const res = await pipeOpenAICompatible(
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            NVIDIA_API_KEY,
+            nvModel,
+            formatted,
+            Math.min(effectiveMaxTokens, 16384),
+            temperature,
+            collectDelta
+          );
+          if (res.rateLimited) anyRateLimited = true;
+          if (res.ok) { succeeded = true; break; }
+        }
+      }
+
+      // Chetak 1.1 (Default, and automatic failover if Chetak 1.2 hits limit):
       // Priority 1: Google Gemini 3 Flash (Primary — auto-recovers back to Gemini whenever quota renews!)
       if (!succeeded && GEMINI_API_KEY) {
         const res = await pipeGemini(GEMINI_API_KEY, formatted, effectiveMaxTokens, temperature, collectDelta);

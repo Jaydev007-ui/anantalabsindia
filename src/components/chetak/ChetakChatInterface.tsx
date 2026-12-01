@@ -37,6 +37,7 @@ import {
   Wand2,
   PanelRightOpen,
   Upload,
+  ChevronDown,
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import ChetakAuthModal, { ChetakPublicUser, ChetakUsageInfo } from "./ChetakAuthModal";
@@ -47,7 +48,50 @@ import {
 } from "@/lib/chetakSynthesis";
 
 type ChatMode = "general" | "research" | "find_journal";
+type ChetakModelTier = "chetak-1.1" | "chetak-1.2-low" | "chetak-1.2-medium" | "chetak-1.2-high";
 type ExportFormat = "docx" | "pdf" | "tex" | "csv" | "md" | "txt" | "json";
+
+const CHETAK_MODEL_OPTIONS: Array<{
+  id: ChetakModelTier;
+  label: string;
+  shortLabel: string;
+  tierBadge?: string;
+  description: string;
+  group: "1.1" | "1.2";
+}> = [
+  {
+    id: "chetak-1.1",
+    label: "Chetak 1.1",
+    shortLabel: "Chetak 1.1",
+    tierBadge: "Auto",
+    description: "Fast, versatile scientific & research intelligence",
+    group: "1.1",
+  },
+  {
+    id: "chetak-1.2-low",
+    label: "Chetak 1.2 • Low",
+    shortLabel: "Chetak 1.2 Low",
+    tierBadge: "Low",
+    description: "Lightning-fast lightweight reasoning",
+    group: "1.2",
+  },
+  {
+    id: "chetak-1.2-medium",
+    label: "Chetak 1.2 • Medium",
+    shortLabel: "Chetak 1.2 Med",
+    tierBadge: "Medium",
+    description: "Balanced deep scientific & technical synthesis",
+    group: "1.2",
+  },
+  {
+    id: "chetak-1.2-high",
+    label: "Chetak 1.2 • High",
+    shortLabel: "Chetak 1.2 High",
+    tierBadge: "High",
+    description: "Maximum-depth reasoning & complex research",
+    group: "1.2",
+  },
+];
 
 interface MathVerificationBadge {
   total_equations_detected: number;
@@ -170,6 +214,8 @@ export default function ChetakChatInterface() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [mode, setMode] = useState<ChatMode>("general");
+  const [modelTier, setModelTier] = useState<ChetakModelTier>("chetak-1.1");
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [input, setInput] = useState("");
   const [attachment, setAttachment] = useState<{ name: string; content: string; meta?: string } | null>(null);
   const [extractingFile, setExtractingFile] = useState(false);
@@ -523,6 +569,7 @@ export default function ChetakChatInterface() {
         body: JSON.stringify({
           messages: [...priorMessages, { role: "user", content: promptText }],
           mode: effectiveMode,
+          model_tier: modelTier,
           temperature: effectiveMode === "research" ? 0.25 : 0.35,
           max_tokens: 16384,
           stream: true,
@@ -1000,7 +1047,7 @@ export default function ChetakChatInterface() {
       {/* Main Chat Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden">
         {/* Top Bar */}
-        <header className="h-14 shrink-0 px-2.5 sm:px-4 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 z-20 overflow-hidden">
+        <header className="h-14 shrink-0 px-2.5 sm:px-4 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 z-30">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1027,8 +1074,96 @@ export default function ChetakChatInterface() {
               className={`h-5 sm:h-6 w-auto shrink-0 object-contain ${sidebarOpen ? "md:hidden" : "block"}`}
             />
 
-            <div className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 text-xs">
-              <span className="font-semibold text-white">Chetak 1.1</span>
+            {/* Chetak Model Selector Dropdown (100% Chetak Branding) */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setModelMenuOpen((prev) => !prev)}
+                className="whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900/95 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-xs transition"
+                title="Switch Chetak Model"
+              >
+                <span className="font-semibold text-white">
+                  {CHETAK_MODEL_OPTIONS.find((m) => m.id === modelTier)?.shortLabel || "Chetak 1.1"}
+                </span>
+                <ChevronDown className={`w-3.5 h-3.5 text-sky-400 transition-transform ${modelMenuOpen ? "rotate-180" : ""}`} />
+              </button>
+
+              {modelMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setModelMenuOpen(false)} />
+                  <div className="absolute left-0 top-10 z-40 w-64 p-1.5 rounded-xl bg-[#0D1528] border border-slate-700/90 shadow-2xl space-y-1">
+                    <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                      Chetak 1.1
+                    </div>
+                    {CHETAK_MODEL_OPTIONS.filter((m) => m.group === "1.1").map((opt) => {
+                      const active = modelTier === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setModelTier(opt.id);
+                            setModelMenuOpen(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-2 rounded-lg transition flex items-start justify-between gap-2 ${
+                            active
+                              ? "bg-sky-500/20 border border-sky-500/40 text-white"
+                              : "hover:bg-slate-800/80 text-slate-200 border border-transparent"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold flex items-center gap-1.5">
+                              <span>{opt.label}</span>
+                              {opt.tierBadge && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-[9px] font-mono text-sky-300">
+                                  {opt.tierBadge}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{opt.description}</div>
+                          </div>
+                          {active && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />}
+                        </button>
+                      );
+                    })}
+
+                    <div className="pt-1 border-t border-slate-800 px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-sky-400">
+                      Chetak 1.2
+                    </div>
+                    {CHETAK_MODEL_OPTIONS.filter((m) => m.group === "1.2").map((opt) => {
+                      const active = modelTier === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setModelTier(opt.id);
+                            setModelMenuOpen(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-2 rounded-lg transition flex items-start justify-between gap-2 ${
+                            active
+                              ? "bg-sky-500/20 border border-sky-500/40 text-white"
+                              : "hover:bg-slate-800/80 text-slate-200 border border-transparent"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold flex items-center gap-1.5">
+                              <span>{opt.label}</span>
+                              {opt.tierBadge && (
+                                <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-[9px] font-mono text-violet-300">
+                                  {opt.tierBadge}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{opt.description}</div>
+                          </div>
+                          {active && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
