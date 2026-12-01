@@ -46,7 +46,7 @@ import {
   streamChetakScientificRefinement,
 } from "@/lib/chetakSynthesis";
 
-type ChatMode = "general" | "research" | "find_journal" | "document" | "math_code";
+type ChatMode = "general" | "research" | "find_journal";
 type ExportFormat = "docx" | "pdf" | "tex" | "csv" | "md" | "txt" | "json";
 
 interface MathVerificationBadge {
@@ -118,8 +118,6 @@ const MODE_OPTIONS: Array<{
   { id: "general", label: "General GPT", shortDesc: "Pure conversational & technical AI", icon: Sparkles },
   { id: "research", label: "Research AI", shortDesc: "Full Springer paper + Canvas", icon: BookOpen },
   { id: "find_journal", label: "Find Journal", shortDesc: "Upload paper → Journals & Conferences", icon: Search },
-  { id: "document", label: "Document Writer", shortDesc: "Exportable .docx / .pdf / .tex", icon: FileCheck2 },
-  { id: "math_code", label: "Math & Code", shortDesc: "SymPy verified derivations", icon: Calculator },
 ];
 
 const STARTER_CARDS: Array<{
@@ -129,32 +127,32 @@ const STARTER_CARDS: Array<{
   prompt: string;
 }> = [
   {
-    title: "Generate a Technical Report",
-    subtitle: "Structured executive report ready for Word (.docx) & PDF export",
-    mode: "document",
-    prompt:
-      "Generate a complete, publication-ready technical report on Edge AI & Computer Vision deployment for smart industrial inspection, including an Executive Summary, System Architecture, Comparison Table of Edge Hardware (Jetson vs ESP32 vs Coral), Risk Matrix, and Conclusion.",
-  },
-  {
-    title: "Derive & Verify Physics Math",
-    subtitle: "Step-by-step LaTeX equations checked by SymPy",
-    mode: "math_code",
-    prompt:
-      "Calculate the Reynolds number (Re) and Hagen-Poiseuille viscous pressure drop for a fluid with density ρ = 1000 kg/m³, viscosity μ = 0.001 Pa·s, velocity v = 0.4 m/s, pipe diameter D = 0.004 m, and length L = 1.2 m. Classify the flow regime.",
-  },
-  {
-    title: "Draft a Research Proposal",
-    subtitle: "Problem statement, methodology, hypotheses & experimental design",
+    title: "Write a Full Scientific Paper",
+    subtitle: "Interactive requirement interview → Springer Technical Paper in Canvas",
     mode: "research",
     prompt:
-      "Draft a formal scientific research proposal investigating thermally stabilized microfluidic pumps for clinical preservation. Clearly separate [VERIFIED FACT], [THEORETICAL INTERPRETATION], and [EXPLORATORY HYPOTHESIS].",
+      "Help me write a complete scientific paper on an evacuated tube solar air heater for industrial drying applications.",
   },
   {
-    title: "Write Production Python Code",
-    subtitle: "Clean, well-commented code with complexity analysis",
-    mode: "math_code",
+    title: "Find Matching Journals & Conferences",
+    subtitle: "Upload your paper or paste abstract → Q1–Q4 journals & conferences",
+    mode: "find_journal",
     prompt:
-      "Write a clean, production-ready Python FastAPI endpoint with async streaming, Pydantic validation, and sliding-window rate limiting, and explain its time and space complexity.",
+      "Find all subject-matching peer-reviewed journals (Q1–Q4 and Open-Access) and international conferences for Edge AI computer vision in industrial inspection.",
+  },
+  {
+    title: "Derive & Explain Physics Math",
+    subtitle: "Clean LaTeX equations with SI units & Variable Nomenclature table",
+    mode: "general",
+    prompt:
+      "Derive the Hagen–Poiseuille viscous pressure drop and Reynolds number for laminar pipe flow with SI dimensional verification and a Variable Nomenclature table.",
+  },
+  {
+    title: "Draft a Technical Analysis",
+    subtitle: "Pure, humanized engineering report ready for Word (.docx) & PDF export",
+    mode: "general",
+    prompt:
+      "Write a detailed, humanized technical comparison of Edge AI hardware accelerators (NVIDIA Jetson vs ESP32-S3 vs Google Coral) including a comparison table and deployment trade-offs.",
   },
 ];
 
@@ -525,7 +523,7 @@ export default function ChetakChatInterface() {
         body: JSON.stringify({
           messages: [...priorMessages, { role: "user", content: promptText }],
           mode: effectiveMode,
-          temperature: effectiveMode === "math_code" ? 0.15 : effectiveMode === "research" ? 0.25 : 0.4,
+          temperature: effectiveMode === "research" ? 0.25 : 0.35,
           max_tokens: 16384,
           stream: true,
           grounding_context: attachedText,

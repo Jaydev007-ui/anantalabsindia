@@ -422,6 +422,7 @@ export async function POST(req: NextRequest) {
     const userMessages = messages.filter((m: Msg) => m.role === "user");
     const turnCount = userMessages.length;
     const lastUserPrompt = userMessages[userMessages.length - 1]?.content || "";
+    const fullConversationText = userMessages.map((m: Msg) => String(m.content || "")).join("\n");
     const hasAttachment = Boolean(String(grounding_context || "").trim());
 
     const executeSynthesis = async (
@@ -434,6 +435,7 @@ export async function POST(req: NextRequest) {
       const { plan, sources, journals, conferences, evidenceBlock, mathChecklist } =
         await runMultiAgentContextGathering({
           prompt: String(lastUserPrompt),
+          fullConversationText,
           mode,
           hasAttachment,
           groundingContext: String(grounding_context || ""),
@@ -626,7 +628,8 @@ export async function POST(req: NextRequest) {
         sources.length > 0 &&
         !/#{2,3}\s*(?:Verified\s+)?References/i.test(fullOutput)
       ) {
-        const refBlock = formatVerifiedReferencesMarkdown(sources);
+        const refSlice = plan.requestedRefCount ? sources.slice(0, plan.requestedRefCount) : sources;
+        const refBlock = formatVerifiedReferencesMarkdown(refSlice);
         collectDelta(refBlock);
       }
 

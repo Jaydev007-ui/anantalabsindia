@@ -38,8 +38,40 @@ export interface AgentPlan {
   wantsReferences: boolean;
   openCanvas: boolean;
   requestedWords: number | null;
+  requestedIntroWords: number | null;
+  requestedRefCount: number | null;
   searchQuery: string;
   requiredSections: string[];
+}
+
+export function detectRequestedIntroWords(text: string): number | null {
+  const patterns = [
+    /\b(?:intro(?:duction)?)\s*(?:length|size|words?|of|:)?\s*(?:around|about|approx\.?|~)?\s*(\d{3,5})\s*(?:words?)?\b/i,
+    /\b(\d{3,5})\s*words?\s*(?:for|in|of)\s*(?:the\s+)?intro(?:duction)?\b/i,
+  ];
+  for (const pat of patterns) {
+    const m = text.match(pat);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n >= 150) return n;
+    }
+  }
+  return null;
+}
+
+export function detectRequestedRefCount(text: string): number | null {
+  const patterns = [
+    /\b(\d{1,3})\s*(?:references?|citations?|refs?|sources?|papers?)\b/i,
+    /\b(?:references?|citations?|refs?)\s*(?:needed|count|number|:|=)?\s*(\d{1,3})\b/i,
+  ];
+  for (const pat of patterns) {
+    const m = text.match(pat);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n >= 1 && n <= 100) return n;
+    }
+  }
+  return null;
 }
 
 export const SPRINGER_TECHNICAL_PAPER_FORMAT = [
@@ -47,7 +79,7 @@ export const SPRINGER_TECHNICAL_PAPER_FORMAT = [
   "1. **Title** (`# Full Technical Paper Title`) + **Author / Affiliation / Keywords** line (`**Keywords:** Term 1 · Term 2 · Term 3 · Term 4 · Term 5`).",
   "2. **Abstract**: One cohesive, high-density scientific paragraph covering: industrial/scientific context → three explicit novelty contributions → experimental/modelling methodology → key quantitative results with exact units & uncertainties → economic/practical significance.",
   "3. **Nomenclature / Abbreviations**: Clean Markdown table (`| Symbol | Definition | SI Unit |`) listing every variable, Greek letter, and acronym used in the manuscript.",
-  "4. **1. Introduction**: Broad domain context → chronological literature progression → **three explicit research gaps** motivating the study → numbered research objectives `(i)–(v)`.",
+  "4. **1. Introduction** (HIGH-DEPTH SPRINGER STANDARD — typically 900–1,500+ words or the exact word count requested by the user): Write a rich, multi-paragraph scholarly Introduction covering: (a) global/industrial scale and technical motivation with quantitative context, (b) conventional baseline limitations, (c) critical chronological progression of prior literature (geometry, materials, enhancement methods, storage/integration, second-law/economic assessments) citing real works sequentially as `[1]`, `[2]`, `[3]`..., (d) **three explicit, tightly argued research gaps** explaining why existing studies cannot be transferred directly, and (e) clearly enumerated research objectives `(i)–(v)`.",
   "5. **2. Materials and Methods**:",
   "   - `2.1 System / Experimental Setup` (with Markdown specification Table 1 & operating parameters Table 2)",
   "   - `2.2 Operating Principle & Architecture`",
@@ -85,10 +117,14 @@ export function runPlannerAgent(
   mode: string,
   hasAttachment: boolean,
   turnCount: number,
-  isHumanizeRequest = false
+  isHumanizeRequest = false,
+  fullConversationText = ""
 ): AgentPlan {
+  const combinedText = fullConversationText || prompt;
   const lower = prompt.toLowerCase();
-  const requestedWords = detectRequestedWordCount(prompt);
+  const requestedWords = detectRequestedWordCount(combinedText);
+  const requestedIntroWords = detectRequestedIntroWords(combinedText);
+  const requestedRefCount = detectRequestedRefCount(combinedText);
 
   let domain = "Multidisciplinary Science & Engineering";
   if (/\b(solar|thermal|exergy|heat|lattice|crystal|quantum|relativity|photon|thermodynamic|fluid|navier|mechanics|electromagnet|plasma|optics|condensed matter|drying)\b/i.test(lower)) {
@@ -114,6 +150,8 @@ export function runPlannerAgent(
       wantsReferences: false,
       openCanvas: false,
       requestedWords,
+      requestedIntroWords,
+      requestedRefCount,
       searchQuery: "",
       requiredSections: ["Humanized Publication-Grade Rewrite"],
     };
@@ -130,6 +168,8 @@ export function runPlannerAgent(
       wantsReferences: false,
       openCanvas: false,
       requestedWords,
+      requestedIntroWords,
+      requestedRefCount,
       searchQuery: extractSearchQuery(prompt),
       requiredSections: [
         "Manuscript Subject & Scope Profile",
@@ -159,6 +199,8 @@ export function runPlannerAgent(
         wantsReferences: false,
         openCanvas: false,
         requestedWords,
+        requestedIntroWords,
+        requestedRefCount,
         searchQuery: extractSearchQuery(prompt),
         requiredSections: ["Targeted Research Paper Requirement Questions"],
       };
@@ -172,24 +214,28 @@ export function runPlannerAgent(
       needsMathAudit: true,
       wantsReferences: true,
       openCanvas: true,
-      requestedWords: requestedWords || 3000,
-      searchQuery: extractSearchQuery(prompt),
+      requestedWords: requestedWords || 3500,
+      requestedIntroWords: requestedIntroWords || 1000,
+      requestedRefCount: requestedRefCount || 20,
+      searchQuery: extractSearchQuery(combinedText),
       requiredSections: [
         "Title, Abstract & Keywords",
         "Nomenclature / Abbreviations Table",
-        "1. Introduction (Context, Literature, 3 Gaps, Objectives)",
+        "1. Introduction (Deep Literature Progression, 3 Gaps, Objectives)",
         "2. Materials and Methods (Setup, Parameters, Uncertainty)",
         "3. Mathematical Modelling (Numbered Equations)",
         "4. Results and Discussion (Validation, Literature Comparison, Scale-up)",
         "5. Conclusions, 5.1 Limitations & 5.2 Future Work",
-        "Declarations & Numbered References",
+        "Declarations & Serially Numbered References",
       ],
     };
   }
 
-  // General GPT / Document Writer / Math & Code modes
+  // General GPT mode
   let taskType: AgentPlan["taskType"] = "general_scientific";
-  const explicitlyAsksRefs = /\b(reference|references|citation|citations|cite|doi|bibliography|literature review|survey)\b/i.test(lower);
+  const explicitlyAsksRefs =
+    Boolean(requestedRefCount) ||
+    /\b(reference|references|citation|citations|cite|doi|bibliography|literature review|survey)\b/i.test(lower);
 
   if (hasAttachment) {
     taskType = "document_analysis";
@@ -197,7 +243,7 @@ export function runPlannerAgent(
     taskType = "find_journal_conference";
   } else if (/\b(literature review|systematic review|survey)\b/i.test(lower)) {
     taskType = "literature_review";
-  } else if (mode === "math_code" || /\b(derive|derivation|prove|equation|formula|calculate|solve|integral|pde|ode)\b/i.test(lower)) {
+  } else if (/\b(derive|derivation|prove|equation|formula|calculate|solve|integral|pde|ode)\b/i.test(lower)) {
     taskType = "math_derivation";
   }
 
@@ -213,8 +259,10 @@ export function runPlannerAgent(
     includeConferences: taskType === "find_journal_conference",
     needsMathAudit,
     wantsReferences: explicitlyAsksRefs || taskType === "literature_review",
-    openCanvas: mode === "document",
+    openCanvas: false,
     requestedWords,
+    requestedIntroWords,
+    requestedRefCount,
     searchQuery: extractSearchQuery(prompt),
     requiredSections:
       taskType === "math_derivation"
@@ -238,6 +286,7 @@ export function runPlannerAgent(
 
 export async function runMultiAgentContextGathering(params: {
   prompt: string;
+  fullConversationText?: string;
   mode: string;
   hasAttachment: boolean;
   groundingContext?: string;
@@ -259,13 +308,14 @@ export async function runMultiAgentContextGathering(params: {
     params.mode,
     params.hasAttachment,
     params.turnCount,
-    Boolean(params.isHumanizeRequest)
+    Boolean(params.isHumanizeRequest),
+    params.fullConversationText || params.prompt
   );
   params.onStep?.({
     id: "planner",
     agent: "Planner Agent",
     status: "done",
-    detail: `${plan.domain} • ${plan.taskType.replace(/_/g, " ")}${plan.requestedWords ? ` • Target ${plan.requestedWords} words` : ""}`,
+    detail: `${plan.domain} • ${plan.taskType.replace(/_/g, " ")}${plan.requestedIntroWords ? ` • Intro ${plan.requestedIntroWords}w` : ""}${plan.requestedRefCount ? ` • ${plan.requestedRefCount} refs` : ""}`,
   });
 
   // Agent 2: Live Journal, Conference & Web Research Agent
@@ -280,11 +330,12 @@ export async function runMultiAgentContextGathering(params: {
       status: "running",
       detail: plan.includeConferences
         ? "Analyzing manuscript subject & matching journals (Q1–Q4) + conferences…"
-        : `Gathering live journal & web knowledge for "${plan.searchQuery}"…`,
+        : `Gathering live journal & web knowledge${plan.requestedRefCount ? ` (targeting ${plan.requestedRefCount} references)` : ""}…`,
     });
-    const searchRes = await runAutoScientificWebSearch(params.prompt, {
+    const searchRes = await runAutoScientificWebSearch(params.fullConversationText || params.prompt, {
       includeConferences: plan.includeConferences,
       documentContext: plan.taskType === "find_journal_conference" ? params.groundingContext : undefined,
+      desiredRefCount: plan.requestedRefCount || undefined,
     });
     sources = searchRes.sources;
     journals = searchRes.journals;
@@ -380,12 +431,13 @@ export function buildQ1SystemPrompt(
     return [
       "You are Chetak 1.1 Research Paper Architect by Ananta Labs India.",
       "The user wants to develop a complete, publication-grade scientific paper (following the Springer Technical Paper structure: Abstract, Nomenclature, 1. Introduction, 2. Materials & Methods, 3. Mathematical Modelling, 4. Results & Discussion, 5. Conclusions + Limitations & Future Work, Declarations, References).",
-      "Before generating the full manuscript into the Canvas, ask **5 concise, high-value clarifying questions** tailored specifically to their topic so the paper matches their exact work:",
+      "Before generating the full manuscript into the Canvas, ask **6 concise, high-value clarifying questions** tailored specifically to their topic so the paper matches their exact work:",
       "1. **Study Type & Target Journal Tier:** Experimental investigation, numerical/simulation study, analytical derivation, or systematic review? Any preferred journal tier (Q1–Q4 / Springer / Elsevier / IEEE / MDPI)?",
-      "2. **System / Methodology / Dataset:** What specific apparatus, materials, algorithm, or dataset are you using (or should Chetak formulate a realistic reference design)?",
-      "3. **Governing Variables & Quantitative Results:** Do you have measured/simulated numbers, operating ranges, or uncertainties you want embedded, or should Chetak build a rigorous theoretical/benchmark framework?",
-      "4. **Target Length & Depth:** Preferred word count (e.g., 3,000 / 5,000 / 8,000 words — Chetak has no artificial word cap) and any mandatory equations or tables?",
-      "5. **Author & Affiliation Details (Optional):** Names, department, and institution for the manuscript header (or placeholders).",
+      "2. **Introduction Length (in Words):** How many words should **Section 1. Introduction** be (e.g., `800`, `1,200`, `1,500`, or `2,000+` words) and what is your overall target word count for the full paper?",
+      "3. **Exact Number of References Needed:** How many references should be cited and listed in serial order (e.g., `15`, `25`, `36`, or `50` references)?",
+      "4. **System / Methodology / Dataset:** What specific apparatus, materials, algorithm, or dataset are you using (or should Chetak formulate a realistic reference design)?",
+      "5. **Governing Variables & Quantitative Results:** Do you have measured/simulated numbers, operating ranges, or uncertainties you want embedded, or should Chetak build a rigorous theoretical/benchmark framework?",
+      "6. **Author & Affiliation Details (Optional):** Names, department, and institution for the manuscript header (or placeholders).",
       "Keep your response warm, crisp, and structured. End with a short note: *\"Reply with your answers (or attach your raw notes/data PDF/DOCX), or simply say **'generate full paper now'** and I will draft the complete Springer-format manuscript directly in the Canvas.\"*",
       "Do NOT append any References section during this requirement-gathering step.",
     ].join("\n\n");
@@ -410,14 +462,17 @@ export function buildQ1SystemPrompt(
 
   // 4. Full Scientific Paper Generation (Research AI Mode — Springer Technical Paper Format)
   if (plan.taskType === "full_scientific_paper") {
-    const wordTarget = plan.requestedWords || 3000;
+    const wordTarget = plan.requestedWords || 3500;
+    const introTarget = plan.requestedIntroWords || 1000;
+    const refTarget = plan.requestedRefCount || 20;
     return [
       "You are Chetak 1.1 Research Paper Architect by Ananta Labs India.",
       "Generate a **COMPLETE, EXHAUSTIVE, PUBLICATION-READY SCIENTIFIC PAPER** following the exact Springer Technical Paper architecture below.",
       SPRINGER_TECHNICAL_PAPER_FORMAT,
       ACADEMIC_HUMANIZER_DIRECTIVE,
-      `TARGET DEPTH & LENGTH: Write comprehensively to meet or exceed **${wordTarget} words** of dense, original, non-repetitive scholarly prose, complete tables, and numbered LaTeX equations. NEVER truncate, skip sections, or use '[insert text here]' placeholders.`,
-      "KNOWLEDGE SYNTHESIS: Combine verified scientific principles, real journal/internet knowledge, and any user-provided data seamlessly. Do NOT restrict your writing only to the few retrieved abstracts — synthesize pure, deep domain expertise and cite real papers accurately.",
+      `INTRODUCTION DEPTH & WORD COUNT (CRITICAL): Section **1. Introduction** MUST be rich, deeply analytical, and at least **${introTarget} words** long — structured across multiple cohesive academic paragraphs (global motivation, conventional baseline limits, detailed literature synthesis citing [1], [2], [3]..., three explicit research gaps, and numbered objectives (i)–(v)).`,
+      `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): You MUST include **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` (zero skipped numbers, zero duplicate numbers, zero \`[S1]\` tags). Every inline citation \`[1]\` through \`[${refTarget}]\` must match its exact serial number in \`### References\` using Springer style (\`1. Author A, Author B (Year) Title. Journal Vol:Pages. https://doi.org/...\`). Prioritize the real retrieved papers from \`<live_web_and_literature_evidence>\` first.`,
+      `OVERALL DEPTH & LENGTH: Write comprehensively to meet or exceed **${wordTarget} words** of dense, original, non-repetitive scholarly prose, complete tables, and numbered LaTeX equations. NEVER truncate, skip sections, or use '[insert text here]' placeholders.`,
       "NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
       mathChecklist ? `\n${mathChecklist}` : "",
     ]

@@ -372,7 +372,7 @@ async function searchWikipedia(query: string): Promise<Omit<VerifiedSource, "id"
  */
 export async function runAutoScientificWebSearch(
   rawPrompt: string,
-  options?: { includeConferences?: boolean; documentContext?: string }
+  options?: { includeConferences?: boolean; documentContext?: string; desiredRefCount?: number }
 ): Promise<{
   query: string;
   sources: VerifiedSource[];
@@ -387,12 +387,17 @@ export async function runAutoScientificWebSearch(
   const query = extractSearchQuery(seedText);
   if (!query) return { query: "", sources: [], journals: [], conferences: [] };
 
+  const targetCount = Math.min(Math.max(options?.desiredRefCount || 10, 10), 50);
+  const openAlexLimit = Math.min(Math.ceil(targetCount * 0.75), 35);
+  const crossRefLimit = Math.min(Math.ceil(targetCount * 0.5), 20);
+  const arxivLimit = Math.min(Math.ceil(targetCount * 0.25), 8);
+
   const [journalsRes, conferencesRes, openAlexRes, crossRefRes, arxivRes, wikiRes] = await Promise.all([
     searchOpenAlexJournals(query, 12),
     options?.includeConferences ? searchOpenAlexConferences(query, 8) : Promise.resolve([]),
-    searchOpenAlexWorks(query, 6),
-    searchCrossRef(query, 4),
-    searchArxiv(query, 3),
+    searchOpenAlexWorks(query, openAlexLimit),
+    searchCrossRef(query, crossRefLimit),
+    searchArxiv(query, arxivLimit),
     searchWikipedia(query),
   ]);
 
@@ -408,9 +413,9 @@ export async function runAutoScientificWebSearch(
     seen.add(key);
     deduped.push({
       ...item,
-      id: `S${deduped.length + 1}`,
+      id: `${deduped.length + 1}`,
     });
-    if (deduped.length >= 10) break;
+    if (deduped.length >= targetCount) break;
   }
 
   // Also collect unique journal venues discovered from the works themselves so ALL matching journals appear
