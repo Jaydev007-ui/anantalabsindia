@@ -7,7 +7,7 @@ import {
 } from "@/lib/chetakAgents";
 import { VerifiedSource } from "@/lib/chetakWebSearch";
 import { getAuthenticatedUser, readSignedUsageCookie, setSignedUsageCookie } from "@/lib/chetakAuth";
-import { getDailyUsageCount, getTodayUtcDate, incrementDailyUsageCount } from "@/lib/chetakDb";
+import { getDailyUsageCount, getTodayUtcDate, incrementDailyUsageCount, isUnlimitedEmail } from "@/lib/chetakDb";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -40,10 +40,10 @@ function sseCanvasEvent(title: string): string {
   return `data: ${JSON.stringify({ chetak_event: "open_canvas", title })}\n\n`;
 }
 
-function sseUsageUpdateEvent(date: string, used: number, limit: number): string {
+function sseUsageUpdateEvent(date: string, used: number, limit: number, unlimited = false): string {
   return `data: ${JSON.stringify({
     chetak_event: "usage_update",
-    usage: { date, used, limit, remaining: Math.max(0, limit - used) },
+    usage: { date, used, limit, remaining: unlimited ? 999999 : Math.max(0, limit - used), unlimited },
   })}\n\n`;
 }
 
@@ -415,14 +415,15 @@ export async function POST(req: NextRequest) {
       req.headers.get("x-real-ip") ||
       "local-guest";
     const accountKey = authUser ? `user:${authUser.id}` : `guest:${clientIp}`;
+    const isUnlimitedAccount = Boolean(authUser && isUnlimitedEmail(authUser.email));
     const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "15"));
-    const accountDailyLimit = authUser ? authUser.dailyLimit : guestLimit;
+    const accountDailyLimit = isUnlimitedAccount ? 999999 : authUser ? authUser.dailyLimit : guestLimit;
 
     const todayUtc = getTodayUtcDate();
     const dbUsed = await getDailyUsageCount(accountKey, todayUtc);
     const cookieUsed = readSignedUsageCookie(req, accountKey, todayUtc);
     const currentUsed = Math.max(dbUsed, cookieUsed);
-    if (currentUsed >= accountDailyLimit) {
+    if (!isUnlimitedAccount && currentUsed >= accountDailyLimit) {
       const limitMsg = authUser
         ? `Chetak usage limit reached for your account (${currentUsed}/${accountDailyLimit} today). Your personal quota resets automatically at midnight UTC.`
         : `Chetak guest usage limit reached (${currentUsed}/${accountDailyLimit}). Sign in with Email or Google to unlock your personal account quota.`;
@@ -796,7 +797,8 @@ export async function POST(req: NextRequest) {
           date: todayUtc,
           used: nextUsed,
           limit: accountDailyLimit,
-          remaining: Math.max(0, accountDailyLimit - nextUsed),
+          remaining: isUnlimitedAccount ? 999999 : Math.max(0, accountDailyLimit - nextUsed),
+          unlimited: isUnlimitedAccount,
         },
       });
       setSignedUsageCookie(resJson, accountKey, todayUtc, nextUsed);
@@ -816,7 +818,9 @@ export async function POST(req: NextRequest) {
             (msg) => controller.enqueue(encoder.encode(sseDiagramGateEvent(msg)))
           );
           if (!res.usageLimitReached && !res.diagramGateTriggered) {
-            controller.enqueue(encoder.encode(sseUsageUpdateEvent(todayUtc, nextUsed, accountDailyLimit)));
+            controller.enqueue(
+              encoder.encode(sseUsageUpdateEvent(todayUtc, nextUsed, accountDailyLimit, isUnlimitedAccount))
+            );
           }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Stream interrupted";

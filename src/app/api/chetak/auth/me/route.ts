@@ -35,7 +35,8 @@ export async function GET(req: NextRequest) {
       usage: {
         ...dbUsage,
         used,
-        remaining: Math.max(0, limit - used),
+        remaining: dbUsage.unlimited ? 999999 : Math.max(0, limit - used),
+        unlimited: Boolean(dbUsage.unlimited),
       },
       googleEnabled,
     },

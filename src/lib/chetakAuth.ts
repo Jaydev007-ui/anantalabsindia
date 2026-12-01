@@ -2,7 +2,7 @@
 
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { ChetakUser, findUserById, upsertUser } from "./chetakDb";
+import { ChetakUser, findUserById, isUnlimitedEmail, upsertUser } from "./chetakDb";
 
 export const SESSION_COOKIE_NAME = "chetak_session";
 export const USAGE_COOKIE_NAME = "chetak_usage";
@@ -163,13 +163,15 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
 }
 
 export function toPublicUser(user: ChetakUser) {
+  const unlimited = isUnlimitedEmail(user.email);
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     avatar: user.avatar || null,
     provider: user.provider,
-    dailyLimit: user.dailyLimit,
+    dailyLimit: unlimited ? 999999 : user.dailyLimit,
+    unlimited,
     hasPersonalKey: Boolean(user.personalApiKeyEnc),
     personalApiProvider: user.personalApiProvider || null,
   };

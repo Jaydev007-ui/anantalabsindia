@@ -10,6 +10,7 @@ export interface ChetakPublicUser {
   avatar?: string | null;
   provider: "local" | "google";
   dailyLimit: number;
+  unlimited?: boolean;
 }
 
 export interface ChetakUsageInfo {
@@ -17,6 +18,7 @@ export interface ChetakUsageInfo {
   used: number;
   limit: number;
   remaining: number;
+  unlimited?: boolean;
 }
 
 interface ChetakAuthModalProps {
@@ -145,20 +147,35 @@ export default function ChetakAuthModal({
               <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-300">Personal Daily Usage</span>
-                  <span className="font-mono text-sky-300">
-                    {usage?.used ?? 0} / {usage?.limit ?? user.dailyLimit} today
-                  </span>
+                  {usage?.unlimited || user.unlimited ? (
+                    <span className="font-mono text-emerald-300 font-semibold">
+                      ∞ Unlimited Free Access
+                    </span>
+                  ) : (
+                    <span className="font-mono text-sky-300">
+                      {usage?.used ?? 0} / {usage?.limit ?? user.dailyLimit} today
+                    </span>
+                  )}
                 </div>
                 <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all"
+                    className={`h-full transition-all ${
+                      usage?.unlimited || user.unlimited
+                        ? "bg-gradient-to-r from-emerald-400 to-sky-400"
+                        : "bg-gradient-to-r from-sky-500 to-cyan-400"
+                    }`}
                     style={{
-                      width: `${Math.min(100, Math.round(((usage?.used ?? 0) / Math.max(1, usage?.limit ?? user.dailyLimit)) * 100))}%`,
+                      width:
+                        usage?.unlimited || user.unlimited
+                          ? "100%"
+                          : `${Math.min(100, Math.round(((usage?.used ?? 0) / Math.max(1, usage?.limit ?? user.dailyLimit)) * 100))}%`,
                     }}
                   />
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Your personal daily quota resets automatically at midnight UTC and is tracked solely to your account.
+                  {usage?.unlimited || user.unlimited
+                    ? "Your account has permanent free unlimited access with no daily usage cap."
+                    : "Your personal daily quota resets automatically at midnight UTC and is tracked solely to your account."}
                 </p>
               </div>
 

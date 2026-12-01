@@ -164,42 +164,6 @@ const MODE_OPTIONS: Array<{
   { id: "find_journal", label: "Find Journal", shortDesc: "Upload paper → Journals & Conferences", icon: Search },
 ];
 
-const STARTER_CARDS: Array<{
-  title: string;
-  subtitle: string;
-  mode: ChatMode;
-  prompt: string;
-}> = [
-  {
-    title: "Write a Full Scientific Paper",
-    subtitle: "Interactive requirement interview → Springer Technical Paper in Canvas",
-    mode: "research",
-    prompt:
-      "Help me write a complete scientific paper on an evacuated tube solar air heater for industrial drying applications.",
-  },
-  {
-    title: "Find Matching Journals & Conferences",
-    subtitle: "Upload your paper or paste abstract → Q1–Q4 journals & conferences",
-    mode: "find_journal",
-    prompt:
-      "Find all subject-matching peer-reviewed journals (Q1–Q4 and Open-Access) and international conferences for Edge AI computer vision in industrial inspection.",
-  },
-  {
-    title: "Derive & Explain Physics Math",
-    subtitle: "Clean LaTeX equations with SI units & Variable Nomenclature table",
-    mode: "general",
-    prompt:
-      "Derive the Hagen–Poiseuille viscous pressure drop and Reynolds number for laminar pipe flow with SI dimensional verification and a Variable Nomenclature table.",
-  },
-  {
-    title: "Draft a Technical Analysis",
-    subtitle: "Pure, humanized engineering report ready for Word (.docx) & PDF export",
-    mode: "general",
-    prompt:
-      "Write a detailed, humanized technical comparison of Edge AI hardware accelerators (NVIDIA Jetson vs ESP32-S3 vs Google Coral) including a comparison table and deployment trade-offs.",
-  },
-];
-
 function createEmptySession(mode: ChatMode = "general"): ChatSession {
   return {
     id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1025,7 +989,9 @@ export default function ChetakChatInterface() {
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-white truncate">{authUser.name}</div>
                 <div className="text-[10px] font-mono text-sky-300 truncate">
-                  {authUsage?.used ?? 0}/{authUsage?.limit ?? authUser.dailyLimit} today
+                  {authUsage?.unlimited || authUser.unlimited
+                    ? "∞ Unlimited"
+                    : `${authUsage?.used ?? 0}/${authUsage?.limit ?? authUser.dailyLimit} today`}
                 </div>
               </div>
             </div>
@@ -1285,7 +1251,9 @@ export default function ChetakChatInterface() {
                   <UserIcon className="w-3.5 h-3.5 text-sky-400" />
                   <span className="hidden sm:inline max-w-[96px] truncate">{authUser.name}</span>
                   <span className="text-[10px] font-mono text-sky-300">
-                    {authUsage?.used ?? 0}/{authUsage?.limit ?? authUser.dailyLimit}
+                    {authUsage?.unlimited || authUser.unlimited
+                      ? "∞ Unlimited"
+                      : `${authUsage?.used ?? 0}/${authUsage?.limit ?? authUser.dailyLimit}`}
                   </span>
                 </>
               ) : (
@@ -1425,25 +1393,6 @@ export default function ChetakChatInterface() {
                       </button>
                     )}
                   </div>
-                </div>
-              )}
-
-              {/* Starter Prompt Cards */}
-              {mode !== "find_journal" && (
-                <div className="mt-6 sm:mt-8 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 w-full text-left">
-                  {STARTER_CARDS.map((card, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => sendMessage(card.prompt, card.mode)}
-                      className="p-3.5 sm:p-4 rounded-2xl bg-slate-900/75 hover:bg-slate-800/85 active:scale-[0.99] border border-slate-800 hover:border-sky-500/40 transition text-left group shadow-sm"
-                    >
-                      <div className="text-sm font-semibold text-slate-100 group-hover:text-sky-300 transition">
-                        {card.title}
-                      </div>
-                      <div className="mt-1 text-xs text-slate-400 leading-relaxed">{card.subtitle}</div>
-                    </button>
-                  ))}
                 </div>
               )}
             </div>

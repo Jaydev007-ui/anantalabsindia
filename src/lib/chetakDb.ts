@@ -27,11 +27,25 @@ export interface UserUsageSummary {
   used: number;
   limit: number;
   remaining: number;
+  unlimited?: boolean;
   hasPersonalKey: boolean;
   personalProvider: string | null;
 }
 
 const DEFAULT_DAILY_LIMIT = Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "50"));
+
+const BUILTIN_UNLIMITED_EMAILS = ["jaydevzala07@gmail.com"];
+
+export function isUnlimitedEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  if (BUILTIN_UNLIMITED_EMAILS.includes(normalized)) return true;
+  const extra = (process.env.CHETAK_UNLIMITED_EMAILS || "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return extra.includes(normalized);
+}
 
 export function getTodayUtcDate(): string {
   return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
@@ -307,12 +321,14 @@ export async function incrementDailyUsageCount(accountKey: string, date = getTod
 export async function getUserUsageSummary(user: ChetakUser): Promise<UserUsageSummary> {
   const date = getTodayUtcDate();
   const used = await getDailyUsageCount(`user:${user.id}`, date);
-  const limit = user.dailyLimit || DEFAULT_DAILY_LIMIT;
+  const unlimited = isUnlimitedEmail(user.email);
+  const limit = unlimited ? 999999 : user.dailyLimit || DEFAULT_DAILY_LIMIT;
   return {
     date,
     used,
     limit,
-    remaining: Math.max(0, limit - used),
+    remaining: unlimited ? 999999 : Math.max(0, limit - used),
+    unlimited,
     hasPersonalKey: Boolean(user.personalApiKeyEnc),
     personalProvider: user.personalApiProvider || null,
   };
