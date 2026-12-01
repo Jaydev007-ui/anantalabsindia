@@ -478,19 +478,22 @@ export async function POST(req: NextRequest) {
         if (res.ok) succeeded = true;
       }
 
-      // Priority 2: Groq Llama 3.3 70B (Instant automatic failover if Gemini limit is reached — 300+ tok/s)
+      // Priority 2: Groq Failover Chain (auto-shifts here if Gemini finishes; auto-returns to Gemini once renewed!)
       if (!succeeded && GROQ_API_KEY) {
-        const res = await pipeOpenAICompatible(
-          "https://api.groq.com/openai/v1/chat/completions",
-          GROQ_API_KEY,
-          "llama-3.3-70b-versatile",
-          formatted,
-          Math.min(effectiveMaxTokens, 32768),
-          temperature,
-          collectDelta
-        );
-        if (res.rateLimited) anyRateLimited = true;
-        if (res.ok) succeeded = true;
+        const groqModels = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+        for (const groqModel of groqModels) {
+          const res = await pipeOpenAICompatible(
+            "https://api.groq.com/openai/v1/chat/completions",
+            GROQ_API_KEY,
+            groqModel,
+            formatted,
+            Math.min(effectiveMaxTokens, 32768),
+            temperature,
+            collectDelta
+          );
+          if (res.rateLimited) anyRateLimited = true;
+          if (res.ok) { succeeded = true; break; }
+        }
       }
 
       // Priority 3: Silent Puter Claude Latest
