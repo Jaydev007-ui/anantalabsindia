@@ -6,8 +6,8 @@ import {
   runMultiAgentContextGathering,
 } from "@/lib/chetakAgents";
 import { VerifiedSource } from "@/lib/chetakWebSearch";
-import { getAuthenticatedUser } from "@/lib/chetakAuth";
-import { getDailyUsageCount, incrementDailyUsageCount } from "@/lib/chetakDb";
+import { getAuthenticatedUser, readSignedUsageCookie, setSignedUsageCookie } from "@/lib/chetakAuth";
+import { getDailyUsageCount, getTodayUtcDate, incrementDailyUsageCount } from "@/lib/chetakDb";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -38,6 +38,13 @@ function sseUsageLimitEvent(message: string): string {
 
 function sseCanvasEvent(title: string): string {
   return `data: ${JSON.stringify({ chetak_event: "open_canvas", title })}\n\n`;
+}
+
+function sseUsageUpdateEvent(date: string, used: number, limit: number): string {
+  return `data: ${JSON.stringify({
+    chetak_event: "usage_update",
+    usage: { date, used, limit, remaining: Math.max(0, limit - used) },
+  })}\n\n`;
 }
 
 type PipeResult = { ok: boolean; rateLimited?: boolean };
@@ -401,7 +408,10 @@ export async function POST(req: NextRequest) {
     const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "15"));
     const accountDailyLimit = authUser ? authUser.dailyLimit : guestLimit;
 
-    const currentUsed = await getDailyUsageCount(accountKey);
+    const todayUtc = getTodayUtcDate();
+    const dbUsed = await getDailyUsageCount(accountKey, todayUtc);
+    const cookieUsed = readSignedUsageCookie(req, accountKey, todayUtc);
+    const currentUsed = Math.max(dbUsed, cookieUsed);
     if (currentUsed >= accountDailyLimit) {
       const limitMsg = authUser
         ? `Chetak usage limit reached for your account (${currentUsed}/${accountDailyLimit} today). Your personal quota resets automatically at midnight UTC.`
@@ -417,6 +427,7 @@ export async function POST(req: NextRequest) {
         { status: 429 }
       );
     }
+    const nextUsed = currentUsed + 1;
 
     const boundedTokens = Math.min(Math.max(Number(max_tokens) || 16384, 256), 65536);
     const userMessages = messages.filter((m: Msg) => m.role === "user");
@@ -701,26 +712,37 @@ export async function POST(req: NextRequest) {
           { status: 429 }
         );
       }
-      return NextResponse.json({
+      const resJson = NextResponse.json({
         model: "chetak-1.1",
         choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }],
         agent_steps: capturedSteps,
         sources: capturedSources,
         open_canvas: Boolean(openedCanvasTitle),
+        usage: {
+          date: todayUtc,
+          used: nextUsed,
+          limit: accountDailyLimit,
+          remaining: Math.max(0, accountDailyLimit - nextUsed),
+        },
       });
+      setSignedUsageCookie(resJson, accountKey, todayUtc, nextUsed);
+      return resJson;
     }
 
     const encoder = new TextEncoder();
     const sseStream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
-          await executeSynthesis(
+          const res = await executeSynthesis(
             (step) => controller.enqueue(encoder.encode(sseAgentEvent(step))),
             (sources) => controller.enqueue(encoder.encode(sseSourcesEvent(sources))),
             (delta) => controller.enqueue(encoder.encode(sseDelta(delta))),
             (msg) => controller.enqueue(encoder.encode(sseUsageLimitEvent(msg))),
             (title) => controller.enqueue(encoder.encode(sseCanvasEvent(title)))
           );
+          if (!res.usageLimitReached) {
+            controller.enqueue(encoder.encode(sseUsageUpdateEvent(todayUtc, nextUsed, accountDailyLimit)));
+          }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Stream interrupted";
           controller.enqueue(encoder.encode(sseDelta(`\n\n**Notice:** ${msg}`)));
@@ -731,7 +753,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return new NextResponse(sseStream, {
+    const sseRes = new NextResponse(sseStream, {
       status: 200,
       headers: {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -739,6 +761,8 @@ export async function POST(req: NextRequest) {
         Connection: "keep-alive",
       },
     });
+    setSignedUsageCookie(sseRes, accountKey, todayUtc, nextUsed);
+    return sseRes;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Connection failed";
     return NextResponse.json(

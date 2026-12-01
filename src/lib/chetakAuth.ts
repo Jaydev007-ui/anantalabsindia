@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ChetakUser, findUserById, upsertUser } from "./chetakDb";
 
 export const SESSION_COOKIE_NAME = "chetak_session";
+export const USAGE_COOKIE_NAME = "chetak_usage";
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 
 function getAuthSecret(): Buffer {
@@ -172,4 +173,41 @@ export function toPublicUser(user: ChetakUser) {
     hasPersonalKey: Boolean(user.personalApiKeyEnc),
     personalApiProvider: user.personalApiProvider || null,
   };
+}
+
+interface UsageCookiePayload {
+  ak: string; // accountKey (e.g. "user:usr_..." or "guest:...")
+  d: string;  // YYYY-MM-DD (UTC)
+  c: number;  // count used today
+}
+
+export function readSignedUsageCookie(req: NextRequest, accountKey: string, todayUtc: string): number {
+  const token = req.cookies.get(USAGE_COOKIE_NAME)?.value;
+  if (!token || !token.includes(".")) return 0;
+  const [encoded, sig] = token.split(".");
+  if (!encoded || !sig) return 0;
+  const expected = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return 0;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as UsageCookiePayload;
+    if (parsed.ak !== accountKey || parsed.d !== todayUtc) return 0;
+    return Math.max(0, Number(parsed.c || 0));
+  } catch {
+    return 0;
+  }
+}
+
+export function setSignedUsageCookie(res: NextResponse, accountKey: string, todayUtc: string, count: number): void {
+  const payload: UsageCookiePayload = { ak: accountKey, d: todayUtc, c: count };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
+  res.cookies.set(USAGE_COOKIE_NAME, `${encoded}.${sig}`, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 26, // 26 hours (auto-resets on UTC date change)
+  });
 }

@@ -637,6 +637,11 @@ export default function ChetakChatInterface() {
               continue;
             }
 
+            if (parsed?.chetak_event === "usage_update" && parsed?.usage) {
+              setAuthUsage(parsed.usage);
+              continue;
+            }
+
             if (parsed?.chetak_event === "open_canvas") {
               setCanvasOpen(true);
               setSidebarOpen(false);

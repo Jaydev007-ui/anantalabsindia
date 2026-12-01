@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getUserUsageSummary } from "@/lib/chetakDb";
-import { getAuthenticatedUser, toPublicUser } from "@/lib/chetakAuth";
+import { getTodayUtcDate, getUserUsageSummary } from "@/lib/chetakDb";
+import { getAuthenticatedUser, readSignedUsageCookie, toPublicUser } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -16,18 +16,27 @@ export async function GET(req: NextRequest) {
         user: null,
         usage: null,
         googleEnabled,
-        guestLimit: Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "5")),
+        guestLimit: Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "15")),
       },
       { status: 200 }
     );
   }
 
-  const usage = await getUserUsageSummary(user);
+  const dbUsage = await getUserUsageSummary(user);
+  const today = getTodayUtcDate();
+  const cookieCount = readSignedUsageCookie(req, `user:${user.id}`, today);
+  const used = Math.max(dbUsage.used, cookieCount);
+  const limit = dbUsage.limit;
+
   return NextResponse.json(
     {
       authenticated: true,
       user: toPublicUser(user),
-      usage,
+      usage: {
+        ...dbUsage,
+        used,
+        remaining: Math.max(0, limit - used),
+      },
       googleEnabled,
     },
     { status: 200 }
