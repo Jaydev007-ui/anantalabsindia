@@ -1230,36 +1230,40 @@ export default function ChetakChatInterface() {
                   return next;
                 });
               }}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+              className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
                 canvasOpen
                   ? "bg-sky-500/20 border-sky-500/50 text-sky-200"
                   : "bg-slate-900 hover:bg-slate-800 border-slate-700/80 text-slate-300"
               }`}
               title="Toggle Scientific Paper Canvas"
             >
-              <PanelRightOpen className="w-3.5 h-3.5 text-sky-400" />
-              <span className="hidden sm:inline">Canvas</span>
+              <PanelRightOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>Canvas</span>
             </button>
             <button
               type="button"
               onClick={() => setAuthModalMode(authUser ? "account" : "login")}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/40 text-xs text-slate-200 transition"
-              title={authUser ? "Account & Personal Quota" : "Sign In / Google Login"}
+              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/40 text-xs text-slate-200 transition"
+              title={authUser ? `${authUser.name} — Account & Quota` : "Sign In / Google Login"}
             >
               {authUser ? (
                 <>
-                  <UserIcon className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="hidden sm:inline max-w-[96px] truncate">{authUser.name}</span>
-                  <span className="text-[10px] font-mono text-sky-300">
+                  <UserIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className={`${canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"} max-w-[96px] truncate`}>
+                    {authUser.name}
+                  </span>
+                  <span className="text-[10px] font-mono text-sky-300 whitespace-nowrap">
                     {authUsage?.unlimited || authUser.unlimited
-                      ? "∞ Unlimited"
+                      ? canvasOpen
+                        ? "∞"
+                        : "∞ Unlimited"
                       : `${authUsage?.used ?? 0}/${authUsage?.limit ?? authUser.dailyLimit}`}
                   </span>
                 </>
               ) : (
                 <>
-                  <LogIn className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="hidden sm:inline">Sign In</span>
+                  <LogIn className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>Sign In</span>
                 </>
               )}
             </button>
@@ -1280,8 +1284,8 @@ export default function ChetakChatInterface() {
                   className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
                   title="Export entire conversation as Word (.docx)"
                 >
-                  <FileText className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="hidden sm:inline">Export .docx</span>
+                  <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>Export .docx</span>
                 </button>
                 <button
                   type="button"
@@ -1289,8 +1293,8 @@ export default function ChetakChatInterface() {
                   className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
                   title="Save entire conversation as PDF"
                 >
-                  <Printer className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">PDF</span>
+                  <Printer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>PDF</span>
                 </button>
               </>
             )}
