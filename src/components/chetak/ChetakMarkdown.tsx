@@ -69,6 +69,53 @@ function ScientificSvgFigure({ svgCode, index }: { svgCode: string; index: numbe
     }
   };
 
+  const handleDownloadPng = () => {
+    try {
+      let svg = sanitized;
+      if (!/\bxmlns=/.test(svg)) {
+        svg = svg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+      }
+      let width = 760;
+      let height = 400;
+      const vbMatch = svg.match(/viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+      if (vbMatch) {
+        width = Math.max(240, Math.round(Number(vbMatch[1]) || 760));
+        height = Math.max(140, Math.round(Number(vbMatch[2]) || 400));
+      }
+      if (!/\bwidth=/.test(svg.slice(0, 220))) {
+        svg = svg.replace("<svg", `<svg width="${width}" height="${height}"`);
+      }
+      const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        const scale = 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = width * scale;
+        canvas.height = height * scale;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.scale(scale, scale);
+          ctx.drawImage(img, 0, 0, width, height);
+          const pngUrl = canvas.toDataURL("image/png");
+          const a = document.createElement("a");
+          a.href = pngUrl;
+          a.download = `Figure_${index}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        URL.revokeObjectURL(url);
+      };
+      img.onerror = () => URL.revokeObjectURL(url);
+      img.src = url;
+    } catch {
+      // ignore png errors
+    }
+  };
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(sanitized);
@@ -106,11 +153,19 @@ function ScientificSvgFigure({ svgCode, index }: { svgCode: string; index: numbe
           </button>
           <button
             type="button"
+            onClick={handleDownloadPng}
+            className="inline-flex items-center gap-1 text-emerald-300 hover:text-white transition px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>PNG</span>
+          </button>
+          <button
+            type="button"
             onClick={handleDownload}
             className="inline-flex items-center gap-1 text-sky-300 hover:text-white transition px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download .svg</span>
+            <span>SVG</span>
           </button>
         </div>
       </div>

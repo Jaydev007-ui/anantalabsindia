@@ -366,16 +366,123 @@ export default function ChetakChatInterface() {
     }
   };
 
+  const rasterizeMarkdownSvgsToPngs = async (
+    markdown: string
+  ): Promise<Array<{ index: number; pngBase64: string; width: number; height: number }>> => {
+    const results: Array<{ index: number; pngBase64: string; width: number; height: number }> = [];
+    const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+    const svgBlocks: string[] = [];
+
+    let i = 0;
+    while (i < lines.length) {
+      const trimmed = lines[i].trim();
+      if (trimmed.startsWith("```")) {
+        const lang = trimmed.slice(3).trim().toLowerCase();
+        const buf: string[] = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+          buf.push(lines[i]);
+          i++;
+        }
+        i++;
+        const joined = buf.join("\n").trim();
+        if (lang === "svg" || (lang === "xml" && joined.startsWith("<svg"))) {
+          svgBlocks.push(joined);
+        }
+        continue;
+      }
+      i++;
+    }
+
+    for (let idx = 0; idx < svgBlocks.length; idx++) {
+      const raw = svgBlocks[idx];
+      const start = raw.indexOf("<svg");
+      const end = raw.lastIndexOf("</svg>");
+      if (start === -1 || end === -1) continue;
+      let svg = raw
+        .slice(start, end + 6)
+        .replace(/<script[\s\S]*?<\/script>/gi, "")
+        .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+        .replace(/javascript\s*:/gi, "");
+
+      if (!/\bxmlns=/.test(svg)) {
+        svg = svg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+      }
+
+      let width = 760;
+      let height = 400;
+      const vbMatch = svg.match(/viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+      if (vbMatch) {
+        width = Math.max(240, Math.round(Number(vbMatch[1]) || 760));
+        height = Math.max(140, Math.round(Number(vbMatch[2]) || 400));
+      }
+      if (!/\bwidth=/.test(svg.slice(0, 220))) {
+        svg = svg.replace("<svg", `<svg width="${width}" height="${height}"`);
+      }
+
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const scale = 2; // 2x Retina crisp PNG
+              const canvas = document.createElement("canvas");
+              canvas.width = width * scale;
+              canvas.height = height * scale;
+              const ctx = canvas.getContext("2d");
+              if (!ctx) {
+                URL.revokeObjectURL(url);
+                reject(new Error("No 2D context"));
+                return;
+              }
+              ctx.fillStyle = "#FFFFFF";
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.scale(scale, scale);
+              ctx.drawImage(img, 0, 0, width, height);
+              URL.revokeObjectURL(url);
+              resolve(canvas.toDataURL("image/png"));
+            } catch (err) {
+              URL.revokeObjectURL(url);
+              reject(err);
+            }
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error("SVG image load failed"));
+          };
+          img.src = url;
+        });
+
+        const base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
+        if (base64) {
+          results.push({ index: idx, pngBase64: base64, width, height });
+        }
+      } catch {
+        // fallback to server SVG embedding
+      }
+    }
+
+    return results;
+  };
+
   const triggerDocumentExport = async (title: string, content: string, format: ExportFormat) => {
     setExportingFormat(format);
     setOpenExportMenuId(null);
     try {
+      const renderedImages =
+        format === "docx" || format === "pdf" || format === "html"
+          ? await rasterizeMarkdownSvgsToPngs(content)
+          : [];
+
       if (format === "pdf") {
-        // Generate print-ready HTML and open clean print-to-PDF window
+        // Generate print-ready HTML with rendered figures and open clean print-to-PDF window
         const res = await fetch("/api/chetak/export", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title, content, format: "html" }),
+          body: JSON.stringify({ title, content, format: "html", renderedImages }),
         });
         const html = await res.text();
         const win = window.open("", "_blank", "width=900,height=750");
@@ -394,7 +501,7 @@ export default function ChetakChatInterface() {
       const res = await fetch("/api/chetak/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, content, format }),
+        body: JSON.stringify({ title, content, format, renderedImages }),
       });
 
       if (!res.ok) throw new Error("Export failed");
