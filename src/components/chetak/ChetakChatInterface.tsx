@@ -400,7 +400,7 @@ export default function ChetakChatInterface() {
       if (!res.ok) throw new Error("Export failed");
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
-      const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 60) || "Chetak_Document";
+      const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 60) || "Document";
       const a = document.createElement("a");
       a.href = url;
       a.download = `${safeName}.${format}`;
@@ -883,9 +883,9 @@ export default function ChetakChatInterface() {
   const exportFullConversation = (format: ExportFormat) => {
     if (!activeSession || activeSession.messages.length === 0) return;
     const compiled = activeSession.messages
-      .map((m) => `## ${m.role === "user" ? "Prompt" : "Chetak 1.1 Response"}\n\n${m.content}`)
+      .map((m) => `## ${m.role === "user" ? "Prompt" : "Response"}\n\n${m.content}`)
       .join("\n\n---\n\n");
-    triggerDocumentExport(activeSession.title || "Chetak_Conversation", compiled, format);
+    triggerDocumentExport(activeSession.title || "Conversation", compiled, format);
   };
 
   const renderSidebarContent = () => (
@@ -1415,14 +1415,37 @@ export default function ChetakChatInterface() {
 
                     <div className={`min-w-0 ${isUser ? "max-w-[90%] sm:max-w-[78%]" : "flex-1 w-full"}`}>
                       {isUser ? (
-                        <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-2xl rounded-tr-sm bg-slate-800/95 border border-slate-700/80 text-slate-100 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-sm">
-                          {msg.attachmentName && (
-                            <div className="mb-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 text-xs text-sky-300 font-mono">
-                              <Paperclip className="w-3 h-3" />
-                              {msg.attachmentName}
-                            </div>
-                          )}
-                          <div>{msg.content}</div>
+                        <div className="flex flex-col items-end gap-1">
+                          <div
+                            data-allow-copy="true"
+                            className="px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-2xl rounded-tr-sm bg-slate-800/95 border border-slate-700/80 text-slate-100 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-sm select-text"
+                          >
+                            {msg.attachmentName && (
+                              <div className="mb-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 text-xs text-sky-300 font-mono">
+                                <Paperclip className="w-3 h-3" />
+                                {msg.attachmentName}
+                              </div>
+                            )}
+                            <div>{msg.content}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(msg.id, msg.content)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] text-slate-400 hover:text-white hover:bg-slate-800/80 transition"
+                            title="Copy your prompt"
+                          >
+                            {copiedId === msg.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
                         </div>
                       ) : (
                         <div className="space-y-2">
@@ -1508,7 +1531,9 @@ export default function ChetakChatInterface() {
                               </div>
                             </div>
                           ) : msg.content ? (
-                            <ChetakMarkdown content={msg.content} />
+                            <div data-allow-copy="true" className="select-text">
+                              <ChetakMarkdown content={msg.content} />
+                            </div>
                           ) : (
                             <div className="flex items-center gap-2 py-2 text-sm text-sky-300">
                               <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />

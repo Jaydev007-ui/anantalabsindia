@@ -144,7 +144,7 @@ export default function ChetakCanvasPanel({
 
           <button
             type="button"
-            onClick={() => onExport(title || "Chetak_Paper", content, "docx")}
+            onClick={() => onExport(title || "Manuscript", content, "docx")}
             disabled={!content.trim()}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-sky-300 transition disabled:opacity-50"
             title="Download Word (.docx)"
@@ -155,7 +155,7 @@ export default function ChetakCanvasPanel({
 
           <button
             type="button"
-            onClick={() => onExport(title || "Chetak_Paper", content, "pdf")}
+            onClick={() => onExport(title || "Manuscript", content, "pdf")}
             disabled={!content.trim()}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-emerald-300 transition disabled:opacity-50"
             title="Print / Save PDF"
@@ -166,7 +166,7 @@ export default function ChetakCanvasPanel({
 
           <button
             type="button"
-            onClick={() => onExport(title || "Chetak_Paper", content, "tex")}
+            onClick={() => onExport(title || "Manuscript", content, "tex")}
             disabled={!content.trim()}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-amber-300 transition disabled:opacity-50"
             title="Download LaTeX (.tex)"
@@ -187,7 +187,10 @@ export default function ChetakCanvasPanel({
             placeholder="Your full Springer-format scientific manuscript appears here..."
           />
         ) : content.trim() ? (
-          <article className="max-w-3xl mx-auto rounded-2xl bg-[#0C1324] border border-slate-800/90 p-5 sm:p-8 shadow-xl">
+          <article
+            data-allow-copy="true"
+            className="max-w-3xl mx-auto rounded-2xl bg-[#0C1324] border border-slate-800/90 p-5 sm:p-8 shadow-xl select-text"
+          >
             <ChetakMarkdown content={content} />
           </article>
         ) : (

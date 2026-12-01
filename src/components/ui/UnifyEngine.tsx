@@ -49,11 +49,12 @@ export default function UnifyEngine() {
         user-select: none !important;
         -webkit-touch-callout: none !important;
       }
-      input, textarea, select, [contenteditable="true"] {
+      input, textarea, select, [contenteditable="true"], [data-allow-copy="true"], [data-allow-copy="true"] * {
         -webkit-user-select: text !important;
         -moz-user-select: text !important;
         -ms-user-select: text !important;
         user-select: text !important;
+        -webkit-touch-callout: default !important;
       }
       img {
         -webkit-user-drag: none !important;
@@ -63,8 +64,19 @@ export default function UnifyEngine() {
     `;
     document.head.appendChild(style);
 
-    // 2. Intercept Context Menu (Right Click & Mobile Long Press)
+    const isCopyAllowedTarget = (target: EventTarget | null): boolean => {
+      if (!target || !(target instanceof HTMLElement)) return false;
+      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) {
+        return true;
+      }
+      return Boolean(target.closest('[data-allow-copy="true"]'));
+    };
+
+    // 2. Intercept Context Menu (Right Click & Mobile Long Press) — allow copy/paste on inputs & Chetak chat/canvas
     const handleContextMenu = (e: MouseEvent) => {
+      if (isCopyAllowedTarget(e.target)) {
+        return;
+      }
       e.preventDefault();
       triggerWarning(
         "UNIFY ENGINE: COPYRIGHT WARNING\n\nAll content, mechatronic diagrams, and source code are the proprietary intellectual property of Ananta Labs India. Copying, printing, or extracting text and images is strictly prohibited under trade secret regulations.",
@@ -116,10 +128,9 @@ export default function UnifyEngine() {
       }
     };
 
-    // 5. Intercept selectstart on non-form elements
+    // 5. Intercept selectstart on non-form / non-allowed elements
     const handleSelectStart = (e: Event) => {
-      const target = e.target as HTMLElement;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+      if (isCopyAllowedTarget(e.target)) {
         return;
       }
       e.preventDefault();

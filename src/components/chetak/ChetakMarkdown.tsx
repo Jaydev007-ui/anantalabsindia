@@ -59,7 +59,7 @@ function ScientificSvgFigure({ svgCode, index }: { svgCode: string; index: numbe
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Chetak_Figure_${index}.svg`;
+      a.download = `Figure_${index}.svg`;
       document.body.appendChild(a);
       a.click();
       a.remove();
