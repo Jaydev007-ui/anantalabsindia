@@ -471,7 +471,29 @@ export async function POST(req: NextRequest) {
       let succeeded = false;
       let anyRateLimited = false;
 
-      // Priority 1: Silent Puter Claude Latest
+      // Priority 1: Google Gemini 3 Flash (Primary — auto-recovers back to Gemini whenever quota renews!)
+      if (!succeeded && GEMINI_API_KEY) {
+        const res = await pipeGemini(GEMINI_API_KEY, formatted, effectiveMaxTokens, temperature, collectDelta);
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
+      }
+
+      // Priority 2: Groq Llama 3.3 70B (Instant automatic failover if Gemini limit is reached — 300+ tok/s)
+      if (!succeeded && GROQ_API_KEY) {
+        const res = await pipeOpenAICompatible(
+          "https://api.groq.com/openai/v1/chat/completions",
+          GROQ_API_KEY,
+          "llama-3.3-70b-versatile",
+          formatted,
+          Math.min(effectiveMaxTokens, 32768),
+          temperature,
+          collectDelta
+        );
+        if (res.rateLimited) anyRateLimited = true;
+        if (res.ok) succeeded = true;
+      }
+
+      // Priority 3: Silent Puter Claude Latest
       if (!succeeded && PUTER_AUTH_TOKEN) {
         for (const model of ["claude-sonnet-4-5", "claude-sonnet-4", "claude-3-7-sonnet"]) {
           const res = await pipeOpenAICompatible(
@@ -488,7 +510,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Priority 2: Direct Anthropic Claude Latest
+      // Priority 4: Direct Anthropic Claude Latest
       if (!succeeded && ANTHROPIC_API_KEY) {
         const res = await pipeAnthropicClaude(
           ANTHROPIC_API_KEY,
@@ -497,28 +519,6 @@ export async function POST(req: NextRequest) {
           temperature,
           collectDelta
         );
-        if (res.rateLimited) anyRateLimited = true;
-        if (res.ok) succeeded = true;
-      }
-
-      // Priority 3: Groq Llama 3.3 70B
-      if (!succeeded && GROQ_API_KEY) {
-        const res = await pipeOpenAICompatible(
-          "https://api.groq.com/openai/v1/chat/completions",
-          GROQ_API_KEY,
-          "llama-3.3-70b-versatile",
-          formatted,
-          Math.min(effectiveMaxTokens, 32768),
-          temperature,
-          collectDelta
-        );
-        if (res.rateLimited) anyRateLimited = true;
-        if (res.ok) succeeded = true;
-      }
-
-      // Priority 4: Google Gemini 3 Flash (supports up to 65,536 output tokens)
-      if (!succeeded && GEMINI_API_KEY) {
-        const res = await pipeGemini(GEMINI_API_KEY, formatted, effectiveMaxTokens, temperature, collectDelta);
         if (res.rateLimited) anyRateLimited = true;
         if (res.ok) succeeded = true;
       }
