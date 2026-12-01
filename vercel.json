@@ -8,6 +8,16 @@
   },
   "rewrites": [
     {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "chetak.anantalabsindia.org"
+        }
+      ],
+      "destination": "/chetak"
+    },
+    {
       "source": "/(.*)",
       "destination": {
         "service": "app"

@@ -5,6 +5,22 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
+  async rewrites() {
+    return {
+      beforeFiles: [
+        {
+          source: "/",
+          has: [
+            {
+              type: "host",
+              value: "chetak.anantalabsindia.org",
+            },
+          ],
+          destination: "/chetak",
+        },
+      ],
+    };
+  },
 };
 
 export default nextConfig;
