@@ -47,6 +47,13 @@ function sseUsageUpdateEvent(date: string, used: number, limit: number): string 
   })}\n\n`;
 }
 
+function sseDiagramGateEvent(message: string): string {
+  return `data: ${JSON.stringify({
+    chetak_event: "diagram_gate",
+    message,
+  })}\n\n`;
+}
+
 type PipeResult = { ok: boolean; rateLimited?: boolean };
 
 function buildFinalMessages(
@@ -394,6 +401,7 @@ export async function POST(req: NextRequest) {
       grounding_context = "",
       humanize = false,
       is_humanize_request = false,
+      skip_diagrams = false,
     } = body || {};
 
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -443,13 +451,16 @@ export async function POST(req: NextRequest) {
       onSources: (sources: VerifiedSource[]) => void,
       onDelta: (text: string) => void,
       onUsageLimit: (message: string) => void,
-      onOpenCanvas: (title: string) => void
-    ): Promise<{ text: string; usageLimitReached: boolean }> => {
+      onOpenCanvas: (title: string) => void,
+      onDiagramGate: (message: string) => void
+    ): Promise<{ text: string; usageLimitReached: boolean; diagramGateTriggered?: boolean }> => {
       const { plan, sources, journals, conferences, evidenceBlock, mathChecklist } =
         await runMultiAgentContextGathering({
           prompt: String(lastUserPrompt),
           fullConversationText,
           mode,
+          modelTier: String(model_tier || "chetak-1.1"),
+          skipDiagrams: Boolean(skip_diagrams),
           hasAttachment,
           groundingContext: String(grounding_context || ""),
           turnCount,
@@ -457,6 +468,20 @@ export async function POST(req: NextRequest) {
           isHumanizeRequest: Boolean(is_humanize_request),
           onStep,
         });
+
+      // Gate scientific diagrams & graphs behind Chetak 1.2
+      if (plan.diagramRequiresUpgrade) {
+        const gateMsg =
+          "Scientific images, vector diagrams, and publication-grade graphs are exclusive to Chetak 1.2. Please switch to Chetak 1.2, upgrade to Chetak 1.2 Membership, or continue generating your manuscript without diagrams.";
+        onStep({
+          id: "diagram_gate",
+          agent: "Chetak 1.2 Visual Engine",
+          status: "skipped",
+          detail: "Chetak 1.2 required for diagrams & graphs",
+        });
+        onDiagramGate(gateMsg);
+        return { text: "", usageLimitReached: false, diagramGateTriggered: true };
+      }
 
       // Dynamically expand token budget when user requests a high word count (no artificial word limit)
       const effectiveMaxTokens = plan.requestedWords
@@ -729,6 +754,7 @@ export async function POST(req: NextRequest) {
       const capturedSteps: AgentStepEvent[] = [];
       let limitMessage = "";
       let openedCanvasTitle = "";
+      let diagramGateMessage = "";
       const result = await executeSynthesis(
         (step) => capturedSteps.push(step),
         (srcs) => {
@@ -740,8 +766,20 @@ export async function POST(req: NextRequest) {
         },
         (title) => {
           openedCanvasTitle = title;
+        },
+        (msg) => {
+          diagramGateMessage = msg;
         }
       );
+      if (result.diagramGateTriggered) {
+        return NextResponse.json(
+          {
+            code: "DIAGRAM_REQUIRES_CHETAK_1_2",
+            message: diagramGateMessage,
+          },
+          { status: 200 }
+        );
+      }
       if (result.usageLimitReached) {
         return NextResponse.json(
           { code: "USAGE_LIMIT_REACHED", error: limitMessage || "Chetak usage limit reached." },
@@ -774,9 +812,10 @@ export async function POST(req: NextRequest) {
             (sources) => controller.enqueue(encoder.encode(sseSourcesEvent(sources))),
             (delta) => controller.enqueue(encoder.encode(sseDelta(delta))),
             (msg) => controller.enqueue(encoder.encode(sseUsageLimitEvent(msg))),
-            (title) => controller.enqueue(encoder.encode(sseCanvasEvent(title)))
+            (title) => controller.enqueue(encoder.encode(sseCanvasEvent(title))),
+            (msg) => controller.enqueue(encoder.encode(sseDiagramGateEvent(msg)))
           );
-          if (!res.usageLimitReached) {
+          if (!res.usageLimitReached && !res.diagramGateTriggered) {
             controller.enqueue(encoder.encode(sseUsageUpdateEvent(todayUtc, nextUsed, accountDailyLimit)));
           }
         } catch (err: unknown) {

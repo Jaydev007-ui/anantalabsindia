@@ -36,12 +36,22 @@ export interface AgentPlan {
   includeConferences: boolean;
   needsMathAudit: boolean;
   wantsReferences: boolean;
+  wantsDiagrams: boolean;
+  diagramRequiresUpgrade: boolean;
   openCanvas: boolean;
   requestedWords: number | null;
   requestedIntroWords: number | null;
   requestedRefCount: number | null;
   searchQuery: string;
   requiredSections: string[];
+}
+
+export function detectWantsDiagrams(text: string): boolean {
+  if (/\b(no\s+(?:images?|graphs?|diagrams?|figures?|charts?)|without\s+(?:images?|graphs?|diagrams?|figures?|charts?)|skip\s+(?:images?|graphs?|diagrams?))\b/i.test(text)) {
+    return false;
+  }
+  return /\b(add|include|generate|create|draw|with|yes.*)\s*(?:scientific\s+)?(?:images?|graphs?|diagrams?|figures?|plots?|charts?|schematics?)\b/i.test(text) ||
+    /\b(?:images?|graphs?|diagrams?|figures?)\s*[:=]\s*yes\b/i.test(text);
 }
 
 export function detectRequestedIntroWords(text: string): number | null {
@@ -118,13 +128,18 @@ export function runPlannerAgent(
   hasAttachment: boolean,
   turnCount: number,
   isHumanizeRequest = false,
-  fullConversationText = ""
+  fullConversationText = "",
+  modelTier = "chetak-1.1",
+  skipDiagrams = false
 ): AgentPlan {
   const combinedText = fullConversationText || prompt;
   const lower = prompt.toLowerCase();
   const requestedWords = detectRequestedWordCount(combinedText);
   const requestedIntroWords = detectRequestedIntroWords(combinedText);
   const requestedRefCount = detectRequestedRefCount(combinedText);
+  const isChetak12 = typeof modelTier === "string" && modelTier.startsWith("chetak-1.2");
+  const wantsDiagrams = !skipDiagrams && detectWantsDiagrams(combinedText);
+  const diagramRequiresUpgrade = wantsDiagrams && !isChetak12;
 
   let domain = "Multidisciplinary Science & Engineering";
   if (/\b(solar|thermal|exergy|heat|lattice|crystal|quantum|relativity|photon|thermodynamic|fluid|navier|mechanics|electromagnet|plasma|optics|condensed matter|drying)\b/i.test(lower)) {
@@ -148,6 +163,8 @@ export function runPlannerAgent(
       includeConferences: false,
       needsMathAudit: false,
       wantsReferences: false,
+      wantsDiagrams: false,
+      diagramRequiresUpgrade: false,
       openCanvas: false,
       requestedWords,
       requestedIntroWords,
@@ -166,6 +183,8 @@ export function runPlannerAgent(
       includeConferences: true,
       needsMathAudit: false,
       wantsReferences: false,
+      wantsDiagrams: false,
+      diagramRequiresUpgrade: false,
       openCanvas: false,
       requestedWords,
       requestedIntroWords,
@@ -173,7 +192,7 @@ export function runPlannerAgent(
       searchQuery: extractSearchQuery(prompt),
       requiredSections: [
         "Manuscript Subject & Scope Profile",
-        "Matching Peer-Reviewed Journals (All Tiers: Q1, Q2, Q3, Q4 & Open-Access)",
+        "Matching Peer-Reviewed Journals (All Tiers: Q1–Q4 with Impact Factor, CiteScore, Fees, Acceptance & Publication Timeline)",
         "Matching International Conferences & Proceedings",
         "Submission Readiness & Target Venue Strategy",
       ],
@@ -197,6 +216,8 @@ export function runPlannerAgent(
         includeConferences: false,
         needsMathAudit: false,
         wantsReferences: false,
+        wantsDiagrams: false,
+        diagramRequiresUpgrade: false,
         openCanvas: false,
         requestedWords,
         requestedIntroWords,
@@ -213,15 +234,17 @@ export function runPlannerAgent(
       includeConferences: false,
       needsMathAudit: true,
       wantsReferences: true,
+      wantsDiagrams: wantsDiagrams && isChetak12,
+      diagramRequiresUpgrade,
       openCanvas: true,
-      requestedWords: requestedWords || 3500,
-      requestedIntroWords: requestedIntroWords || 1000,
+      requestedWords: requestedWords || 3800,
+      requestedIntroWords: requestedIntroWords || 1200,
       requestedRefCount: requestedRefCount || 20,
       searchQuery: extractSearchQuery(combinedText),
       requiredSections: [
         "Title, Abstract & Keywords",
         "Nomenclature / Abbreviations Table",
-        "1. Introduction (Deep Literature Progression, 3 Gaps, Objectives)",
+        "1. Introduction (Primary Deep Focus: Literature Progression, 3 Explicit Gaps, Objectives)",
         "2. Materials and Methods (Setup, Parameters, Uncertainty)",
         "3. Mathematical Modelling (Numbered Equations)",
         "4. Results and Discussion (Validation, Literature Comparison, Scale-up)",
@@ -259,6 +282,8 @@ export function runPlannerAgent(
     includeConferences: taskType === "find_journal_conference",
     needsMathAudit,
     wantsReferences: explicitlyAsksRefs || taskType === "literature_review",
+    wantsDiagrams: wantsDiagrams && isChetak12,
+    diagramRequiresUpgrade,
     openCanvas: false,
     requestedWords,
     requestedIntroWords,
@@ -288,6 +313,8 @@ export async function runMultiAgentContextGathering(params: {
   prompt: string;
   fullConversationText?: string;
   mode: string;
+  modelTier?: string;
+  skipDiagrams?: boolean;
   hasAttachment: boolean;
   groundingContext?: string;
   turnCount: number;
@@ -309,7 +336,9 @@ export async function runMultiAgentContextGathering(params: {
     params.hasAttachment,
     params.turnCount,
     Boolean(params.isHumanizeRequest),
-    params.fullConversationText || params.prompt
+    params.fullConversationText || params.prompt,
+    params.modelTier || "chetak-1.1",
+    Boolean(params.skipDiagrams)
   );
   params.onStep?.({
     id: "planner",
@@ -430,14 +459,15 @@ export function buildQ1SystemPrompt(
   if (plan.taskType === "research_interview") {
     return [
       "You are Chetak 1.1 Research Paper Architect by Ananta Labs India.",
-      "The user wants to develop a complete, publication-grade scientific paper (following the Springer Technical Paper structure: Abstract, Nomenclature, 1. Introduction, 2. Materials & Methods, 3. Mathematical Modelling, 4. Results & Discussion, 5. Conclusions + Limitations & Future Work, Declarations, References).",
-      "Before generating the full manuscript into the Canvas, ask **6 concise, high-value clarifying questions** tailored specifically to their topic so the paper matches their exact work:",
+      "The user wants to develop a complete, publication-grade scientific paper (following the Springer Technical Paper structure with an **extra-strong, deeply argued Section 1. Introduction**).",
+      "Before generating the full manuscript into the Canvas, ask **7 concise, high-value clarifying questions** tailored specifically to their topic so the paper matches their exact work:",
       "1. **Study Type & Target Journal Tier:** Experimental investigation, numerical/simulation study, analytical derivation, or systematic review? Any preferred journal tier (Q1–Q4 / Springer / Elsevier / IEEE / MDPI)?",
-      "2. **Introduction Length (in Words):** How many words should **Section 1. Introduction** be (e.g., `800`, `1,200`, `1,500`, or `2,000+` words) and what is your overall target word count for the full paper?",
-      "3. **Exact Number of References Needed:** How many references should be cited and listed in serial order (e.g., `15`, `25`, `36`, or `50` references)?",
-      "4. **System / Methodology / Dataset:** What specific apparatus, materials, algorithm, or dataset are you using (or should Chetak formulate a realistic reference design)?",
-      "5. **Governing Variables & Quantitative Results:** Do you have measured/simulated numbers, operating ranges, or uncertainties you want embedded, or should Chetak build a rigorous theoretical/benchmark framework?",
-      "6. **Author & Affiliation Details (Optional):** Names, department, and institution for the manuscript header (or placeholders).",
+      "2. **Introduction Length (in Words):** How many words should **Section 1. Introduction** be (e.g., `1,000`, `1,500`, `2,000+` words) and what is your overall target word count for the full paper?",
+      "3. **Exact Number of References Needed:** How many references should be cited and listed in continuous serial order (`1.` to `N.`, e.g., `15`, `25`, `36`, or `50`)?",
+      "4. **Scientific Images / Diagrams / Graphs (Chetak 1.2 Feature):** Would you like Chetak to generate and embed publication-grade scientific diagrams or parametric graphs inside your paper? *(Reply **Yes** or **No** — diagram & graph generation is unlocked on **Chetak 1.2**.)*",
+      "5. **System / Methodology / Dataset:** What specific apparatus, materials, algorithm, or dataset are you using (or should Chetak formulate a realistic reference design)?",
+      "6. **Governing Variables & Quantitative Results:** Do you have measured/simulated numbers, operating ranges, or uncertainties you want embedded, or should Chetak build a rigorous theoretical/benchmark framework?",
+      "7. **Author & Affiliation Details (Optional):** Names, department, and institution for the manuscript header (or placeholders).",
       "Keep your response warm, crisp, and structured. End with a short note: *\"Reply with your answers (or attach your raw notes/data PDF/DOCX), or simply say **'generate full paper now'** and I will draft the complete Springer-format manuscript directly in the Canvas.\"*",
       "Do NOT append any References section during this requirement-gathering step.",
     ].join("\n\n");
@@ -450,9 +480,13 @@ export function buildQ1SystemPrompt(
       "Analyze the user's uploaded manuscript (inside `<attached_user_document>`) or research topic and recommend the best **subject-matching peer-reviewed journals across ALL tiers (Q1, Q2, Q3, Q4, Scopus, Web of Science, Open-Access, and Specialized venues — NEVER restrict only to Q1)** AND **subject-matching international conferences & proceedings**.",
       "Structure your report cleanly as:",
       "## 1. Manuscript Subject & Scope Profile (Core field, methodology, keywords, and novelty fit)",
-      "## 2. Top Matching Peer-Reviewed Journals (All Tiers: Q1–Q4 & Open-Access) — Markdown table: `| Journal Name | Publisher | ISSN | Access Model | Estimated Tier / Scope Fit | Why Your Paper Fits | Official Link |`",
-      "## 3. Matching International Conferences & Proceedings — Markdown table: `| Conference / Series | Organizer / Publisher | Focus Area | Why It Fits | Official Link |`",
-      "## 4. Submission Strategy & Readiness Checklist (Fast-track vs. high-impact options, scope alignment tips, and formatting advice)",
+      "## 2. Top Matching Peer-Reviewed Journals (All Tiers: Q1–Q4 & Open-Access)",
+      "Provide a comprehensive Markdown table with ALL of these exact columns:",
+      "`| Journal Name | Publisher | ISSN | Quartile / Tier | Impact Factor | CiteScore | Journal Fees (APC) | Acceptance Timeline | Publication Timeline | Access Model | Official Link |`",
+      "- Populate Impact Factor, CiteScore, Journal Fees (APC in USD or Free/Subscription), Acceptance Timeline (e.g., `6–12 weeks`), and Publication Timeline (e.g., `2–4 weeks post-acceptance`) using live OpenAlex metrics (`apc_usd`, `2yr_mean_citedness`) and verified publisher data (label estimated ranges clearly as `~` where live JCR/Scopus updates vary).",
+      "## 3. Matching International Conferences & Proceedings",
+      "Provide a Markdown table: `| Conference / Series | Organizer / Publisher | Focus Area | Typical Review Timeline | Fees / Registration | Official Link |`",
+      "## 4. Submission Strategy & Readiness Checklist (Fast-track vs. high-impact options, fee-free subscription vs. Open-Access trade-offs, and formatting advice)",
       "Use the real discovered journals & conferences from `<live_web_and_literature_evidence>` plus your verified knowledge of major academic publishers (Springer, Elsevier, IEEE, Wiley, Taylor & Francis, MDPI, SAGE, ASME, ACM, Nature Portfolio). NEVER fabricate ISSNs or DOIs.",
       humanize ? `\n${ACADEMIC_HUMANIZER_DIRECTIVE}` : "",
     ]
@@ -462,17 +496,26 @@ export function buildQ1SystemPrompt(
 
   // 4. Full Scientific Paper Generation (Research AI Mode — Springer Technical Paper Format)
   if (plan.taskType === "full_scientific_paper") {
-    const wordTarget = plan.requestedWords || 3500;
-    const introTarget = plan.requestedIntroWords || 1000;
+    const wordTarget = plan.requestedWords || 3800;
+    const introTarget = plan.requestedIntroWords || 1200;
     const refTarget = plan.requestedRefCount || 20;
+    const diagramDirective = plan.wantsDiagrams
+      ? [
+          "SCIENTIFIC DIAGRAMS & GRAPHS (CHETAK 1.2 ACTIVE):",
+          "- Generate **2–3 clean, publication-grade vector scientific figures/graphs** embedded directly in the appropriate sections (e.g., Fig. 1 System Schematic in Section 2, Fig. 2 Parametric Performance Plot / Comparison Bar Chart in Section 4) using fenced ```` ```svg ```` blocks (`<svg viewBox=\"0 0 760 400\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>`).",
+          "- Style every SVG like a crisp Springer journal figure: clean light/slate card background, clear labeled axes with SI units, gridlines, legend, data curves/bars, callout labels, and a bold Markdown caption immediately below (`**Fig. 1** ...`). Never use external image URLs.",
+        ].join("\n")
+      : "";
+
     return [
-      "You are Chetak 1.1 Research Paper Architect by Ananta Labs India.",
+      "You are Chetak Research Paper Architect by Ananta Labs India.",
       "Generate a **COMPLETE, EXHAUSTIVE, PUBLICATION-READY SCIENTIFIC PAPER** following the exact Springer Technical Paper architecture below.",
       SPRINGER_TECHNICAL_PAPER_FORMAT,
       ACADEMIC_HUMANIZER_DIRECTIVE,
-      `INTRODUCTION DEPTH & WORD COUNT (CRITICAL): Section **1. Introduction** MUST be rich, deeply analytical, and at least **${introTarget} words** long — structured across multiple cohesive academic paragraphs (global motivation, conventional baseline limits, detailed literature synthesis citing [1], [2], [3]..., three explicit research gaps, and numbered objectives (i)–(v)).`,
+      `PRIMARY FOCUS — ULTRA-STRONG SECTION 1. INTRODUCTION (CRITICAL): Dedicate primary scholarly depth to **Section 1. Introduction** (at least **${introTarget} words**). Build an authoritative multi-paragraph narrative: (1) global industrial/scientific urgency with concrete quantitative context, (2) technical shortcomings of conventional baselines, (3) deep critical synthesis of prior peer-reviewed studies grouped by mechanism/geometry/materials/modelling citing [1], [2], [3]... with specific numbers and trade-offs, (4) three sharply defined research gaps explaining why prior studies do not solve this exact problem, and (5) clearly enumerated objectives (i)–(v).`,
       `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): You MUST include **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` (zero skipped numbers, zero duplicate numbers, zero \`[S1]\` tags). Every inline citation \`[1]\` through \`[${refTarget}]\` must match its exact serial number in \`### References\` using Springer style (\`1. Author A, Author B (Year) Title. Journal Vol:Pages. https://doi.org/...\`). Prioritize the real retrieved papers from \`<live_web_and_literature_evidence>\` first.`,
       `OVERALL DEPTH & LENGTH: Write comprehensively to meet or exceed **${wordTarget} words** of dense, original, non-repetitive scholarly prose, complete tables, and numbered LaTeX equations. NEVER truncate, skip sections, or use '[insert text here]' placeholders.`,
+      diagramDirective,
       "NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
       mathChecklist ? `\n${mathChecklist}` : "",
     ]

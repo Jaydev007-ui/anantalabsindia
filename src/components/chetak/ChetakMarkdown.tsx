@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Download, Image as ImageIcon } from "lucide-react";
 
 interface ChetakMarkdownProps {
   content: string;
@@ -29,6 +29,99 @@ function renderKatex(tex: string, displayMode: boolean): string {
   } catch {
     return tex;
   }
+}
+
+function sanitizeSvgMarkup(raw: string): string | null {
+  const trimmed = raw.trim();
+  const svgStart = trimmed.indexOf("<svg");
+  const svgEnd = trimmed.lastIndexOf("</svg>");
+  if (svgStart === -1 || svgEnd === -1) return null;
+  const extracted = trimmed.slice(svgStart, svgEnd + 6);
+  const cleaned = extracted
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript\s*:/gi, "");
+  return cleaned;
+}
+
+function ScientificSvgFigure({ svgCode, index }: { svgCode: string; index: number }) {
+  const [copied, setCopied] = useState(false);
+  const sanitized = sanitizeSvgMarkup(svgCode);
+
+  if (!sanitized) {
+    return <CodeBlock language="svg" code={svgCode} />;
+  }
+
+  const handleDownload = () => {
+    try {
+      const blob = new Blob([sanitized], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Chetak_Figure_${index}.svg`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore download errors
+    }
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(sanitized);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <figure className="my-4 rounded-xl overflow-hidden border border-sky-500/30 bg-[#070B14] shadow-lg">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-slate-900/90 border-b border-slate-800 text-xs text-slate-300">
+        <span className="inline-flex items-center gap-1.5 font-mono uppercase tracking-wider text-[11px] text-sky-400">
+          <ImageIcon className="w-3.5 h-3.5" />
+          Chetak 1.2 Scientific Figure
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 text-slate-300 hover:text-white transition px-2 py-0.5 rounded hover:bg-slate-800"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-400">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy SVG</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1 text-sky-300 hover:text-white transition px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download .svg</span>
+          </button>
+        </div>
+      </div>
+      <div className="p-4 bg-white flex items-center justify-center overflow-x-auto">
+        <div
+          className="w-full max-w-[760px] [&>svg]:w-full [&>svg]:h-auto [&>svg]:max-h-[460px] [&>svg]:mx-auto"
+          dangerouslySetInnerHTML={{ __html: sanitized }}
+        />
+      </div>
+    </figure>
+  );
 }
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
@@ -195,7 +288,7 @@ export default function ChetakMarkdown({ content }: ChetakMarkdownProps) {
     const line = lines[i];
     const trimmed = line.trim();
 
-    // Fenced code blocks
+    // Fenced code blocks (with native scientific SVG figure rendering)
     if (trimmed.startsWith("```")) {
       const lang = trimmed.slice(3).trim();
       const codeBuf: string[] = [];
@@ -205,7 +298,12 @@ export default function ChetakMarkdown({ content }: ChetakMarkdownProps) {
         i++;
       }
       i++; // skip closing ```
-      elements.push(<CodeBlock key={`code-${i}`} language={lang} code={codeBuf.join("\n")} />);
+      const rawCode = codeBuf.join("\n");
+      if (lang.toLowerCase() === "svg" || (lang.toLowerCase() === "xml" && rawCode.trim().startsWith("<svg"))) {
+        elements.push(<ScientificSvgFigure key={`svg-${i}`} svgCode={rawCode} index={elements.length + 1} />);
+      } else {
+        elements.push(<CodeBlock key={`code-${i}`} language={lang} code={rawCode} />);
+      }
       continue;
     }
 

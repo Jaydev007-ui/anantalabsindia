@@ -25,6 +25,8 @@ export interface DiscoveredJournal {
   publisher?: string;
   issn?: string;
   isOpenAccess?: boolean;
+  apcUsd?: number | null;
+  twoYrCitedness?: number | null;
   hIndex?: number;
   worksCount?: number;
   citedByCount?: number;
@@ -111,7 +113,7 @@ async function fetchWithTimeout(
 async function searchOpenAlexJournals(query: string, limit = 10): Promise<DiscoveredJournal[]> {
   const url = `https://api.openalex.org/sources?search=${encodeURIComponent(
     query
-  )}&filter=type:journal&per-page=${limit}&sort=relevance_score:desc&select=display_name,host_organization_name,issn_l,is_oa,summary_stats,works_count,cited_by_count,homepage_url,id`;
+  )}&filter=type:journal&per-page=${limit}&sort=relevance_score:desc&select=display_name,host_organization_name,issn_l,is_oa,apc_usd,summary_stats,works_count,cited_by_count,homepage_url,id`;
   const res = await fetchWithTimeout(url, 4500);
   if (!res) return [];
   try {
@@ -121,12 +123,15 @@ async function searchOpenAlexJournals(query: string, limit = 10): Promise<Discov
     for (const item of results) {
       const name = String(item?.display_name || "").trim();
       if (!name) continue;
+      const citedness = item?.summary_stats?.["2yr_mean_citedness"];
       out.push({
         name,
         venueType: "journal",
         publisher: item?.host_organization_name ? String(item.host_organization_name) : undefined,
         issn: item?.issn_l ? String(item.issn_l) : undefined,
         isOpenAccess: Boolean(item?.is_oa),
+        apcUsd: typeof item?.apc_usd === "number" ? item.apc_usd : null,
+        twoYrCitedness: typeof citedness === "number" ? Math.round(citedness * 100) / 100 : null,
         hIndex: typeof item?.summary_stats?.h_index === "number" ? item.summary_stats.h_index : undefined,
         worksCount: typeof item?.works_count === "number" ? item.works_count : undefined,
         citedByCount: typeof item?.cited_by_count === "number" ? item.cited_by_count : undefined,
@@ -452,9 +457,14 @@ export function formatSourcesForPrompt(
       const parts = [
         j.publisher ? `Publisher: ${j.publisher}` : null,
         j.issn ? `ISSN: ${j.issn}` : null,
+        typeof j.twoYrCitedness === "number" ? `2yr Mean Citedness (IF proxy): ${j.twoYrCitedness}` : null,
         typeof j.hIndex === "number" ? `h-index: ${j.hIndex}` : null,
+        typeof j.apcUsd === "number"
+          ? j.apcUsd === 0
+            ? "APC Fee: $0 (Diamond/Free OA)"
+            : `APC Fee: ~$${j.apcUsd} USD`
+          : "APC Fee: Subscription / Hybrid (check journal)",
         typeof j.isOpenAccess === "boolean" ? (j.isOpenAccess ? "Open Access" : "Subscription/Hybrid") : null,
-        typeof j.worksCount === "number" ? `Published Works: ${j.worksCount}` : null,
         `URL: ${j.homepageUrl}`,
       ].filter(Boolean);
       return `${i + 1}. ${j.name} — ${parts.join(" | ")}`;

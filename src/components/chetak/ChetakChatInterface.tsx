@@ -228,6 +228,15 @@ export default function ChetakChatInterface() {
   const [openExportMenuId, setOpenExportMenuId] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
   const [usageLimitModal, setUsageLimitModal] = useState<string | null>(null);
+  const [diagramGateModal, setDiagramGateModal] = useState<string | null>(null);
+  const pendingDiagramRequestRef = useRef<{
+    prompt: string;
+    mode: ChatMode;
+    attachmentText: string;
+    attachmentName?: string;
+    userMsgId: string;
+    assistantMsgId: string;
+  } | null>(null);
   const [authUser, setAuthUser] = useState<ChetakPublicUser | null>(null);
   const [authUsage, setAuthUsage] = useState<ChetakUsageInfo | null>(null);
   const [googleEnabled, setGoogleEnabled] = useState(false);
@@ -442,19 +451,36 @@ export default function ChetakChatInterface() {
     }
   };
 
-  const sendMessage = async (overridePrompt?: string, overrideMode?: ChatMode) => {
+  const sendMessage = async (
+    overridePrompt?: string,
+    overrideMode?: ChatMode,
+    options?: {
+      modelTierOverride?: ChetakModelTier;
+      skipDiagrams?: boolean;
+      retryAttachmentText?: string;
+      retryAttachmentName?: string;
+      dropMsgIds?: string[];
+    }
+  ) => {
     const promptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
     if (!promptText || isStreaming || !activeSession) return;
 
     const effectiveMode = overrideMode || mode;
     if (overrideMode) setMode(overrideMode);
+    const effectiveModelTier = options?.modelTierOverride || modelTier;
+    const dropSet = new Set(options?.dropMsgIds || []);
+
+    const effectiveAttachmentName =
+      options?.retryAttachmentName !== undefined ? options.retryAttachmentName : attachment?.name;
+    const attachedText =
+      options?.retryAttachmentText !== undefined ? options.retryAttachmentText : attachment?.content || "";
 
     const userMessage: MessageItem = {
       id: `msg-u-${Date.now()}`,
       role: "user",
       content: promptText,
       timestamp: new Date().toISOString(),
-      attachmentName: attachment?.name,
+      attachmentName: effectiveAttachmentName,
       mode: effectiveMode,
     };
 
@@ -469,23 +495,21 @@ export default function ChetakChatInterface() {
 
     const currentSessionId = activeSession.id;
     const priorMessages = activeSession.messages
-      .filter((m) => !m.error && m.content.trim().length > 0)
+      .filter((m) => !dropSet.has(m.id) && !m.error && m.content.trim().length > 0)
       .map((m) => ({ role: m.role, content: m.content }));
 
-    const attachedText = attachment?.content || "";
-
     setSessions((prev) =>
-      prev.map((s) =>
-        s.id === currentSessionId
-          ? {
-              ...s,
-              mode: effectiveMode,
-              title: s.messages.length === 0 ? promptText.slice(0, 44) + (promptText.length > 44 ? "…" : "") : s.title,
-              updatedAt: new Date().toISOString(),
-              messages: [...s.messages, userMessage, placeholderAssistant],
-            }
-          : s
-      )
+      prev.map((s) => {
+        if (s.id !== currentSessionId) return s;
+        const baseMessages = dropSet.size > 0 ? s.messages.filter((m) => !dropSet.has(m.id)) : s.messages;
+        return {
+          ...s,
+          mode: effectiveMode,
+          title: baseMessages.length === 0 ? promptText.slice(0, 44) + (promptText.length > 44 ? "…" : "") : s.title,
+          updatedAt: new Date().toISOString(),
+          messages: [...baseMessages, userMessage, placeholderAssistant],
+        };
+      })
     );
 
     setInput("");
@@ -569,13 +593,14 @@ export default function ChetakChatInterface() {
         body: JSON.stringify({
           messages: [...priorMessages, { role: "user", content: promptText }],
           mode: effectiveMode,
-          model_tier: modelTier,
+          model_tier: effectiveModelTier,
           temperature: effectiveMode === "research" ? 0.25 : 0.35,
           max_tokens: 16384,
           stream: true,
           grounding_context: attachedText,
           verify_math: true,
           humanize: humanizeEnabled,
+          skip_diagrams: Boolean(options?.skipDiagrams),
         }),
       });
 
@@ -686,6 +711,40 @@ export default function ChetakChatInterface() {
 
             if (parsed?.chetak_event === "usage_update" && parsed?.usage) {
               setAuthUsage(parsed.usage);
+              continue;
+            }
+
+            if (parsed?.chetak_event === "diagram_gate") {
+              const gateMsg =
+                parsed?.message ||
+                "Scientific images, diagrams, and graphs require Chetak 1.2. Switch to Chetak 1.2, upgrade to Chetak 1.2 Membership, or continue without diagrams.";
+              pendingDiagramRequestRef.current = {
+                prompt: promptText,
+                mode: effectiveMode,
+                attachmentText: attachedText,
+                attachmentName: effectiveAttachmentName,
+                userMsgId: userMessage.id,
+                assistantMsgId: assistantId,
+              };
+              setDiagramGateModal(gateMsg);
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === currentSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) =>
+                          m.id === assistantId
+                            ? {
+                                ...m,
+                                content:
+                                  "**Chetak 1.2 Required for Scientific Diagrams & Graphs** — Choose an option in the popup to switch to **Chetak 1.2**, get **Chetak 1.2 Membership**, or continue without diagrams.",
+                              }
+                            : m
+                        ),
+                      }
+                    : s
+                )
+              );
               continue;
             }
 
@@ -1781,6 +1840,90 @@ export default function ChetakChatInterface() {
         onExport={(t, c, fmt) => triggerDocumentExport(t, c, fmt)}
         onHumanizeCanvas={() => handleHumanizeContent("canvas", canvasContent, true)}
       />
+
+      {/* Chetak 1.2 Diagrams & Graphs Upgrade / Model Selection Modal */}
+      {diagramGateModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => setDiagramGateModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#0D1528] border border-sky-500/40 shadow-2xl shadow-sky-950/70 p-6 text-center space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-center">
+              <div className="relative">
+                <div className="absolute -inset-3 rounded-full bg-sky-500/20 blur-xl pointer-events-none" />
+                <img
+                  src="/chetak-logo.png"
+                  alt="Chetak 1.2"
+                  className="relative h-9 w-auto object-contain"
+                />
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 text-xs font-mono font-semibold">
+              <Sparkles className="w-3.5 h-3.5" />
+              Chetak 1.2 Visual Diagrams &amp; Graphs
+            </div>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              {diagramGateModal}
+            </p>
+            <div className="pt-1 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const pending = pendingDiagramRequestRef.current;
+                  setDiagramGateModal(null);
+                  setModelTier("chetak-1.2-medium");
+                  if (pending) {
+                    pendingDiagramRequestRef.current = null;
+                    setTimeout(() => {
+                      sendMessage(pending.prompt, pending.mode, {
+                        modelTierOverride: "chetak-1.2-medium",
+                        retryAttachmentText: pending.attachmentText,
+                        retryAttachmentName: pending.attachmentName,
+                        dropMsgIds: [pending.userMsgId, pending.assistantMsgId],
+                      });
+                    }, 50);
+                  }
+                }}
+                className="w-full px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition shadow-sm"
+              >
+                Switch to Chetak 1.2 &amp; Generate with Diagrams
+              </button>
+              <a
+                href="/#contact"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 font-semibold text-sm transition"
+              >
+                Get Chetak 1.2 Membership
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  const pending = pendingDiagramRequestRef.current;
+                  setDiagramGateModal(null);
+                  if (pending) {
+                    pendingDiagramRequestRef.current = null;
+                    setTimeout(() => {
+                      sendMessage(pending.prompt, pending.mode, {
+                        skipDiagrams: true,
+                        retryAttachmentText: pending.attachmentText,
+                        retryAttachmentName: pending.attachmentName,
+                        dropMsgIds: [pending.userMsgId, pending.assistantMsgId],
+                      });
+                    }, 50);
+                  }
+                }}
+                className="w-full px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium text-xs sm:text-sm transition"
+              >
+                Continue Without Diagrams (Chetak 1.1)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Chetak Usage Limit Reached Popup Modal */}
       {usageLimitModal && (
