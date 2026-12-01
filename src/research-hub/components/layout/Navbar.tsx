@@ -314,22 +314,6 @@ export const Navbar: React.FC = () => {
               <span>Assessments</span>
             </Link>
 
-            {/* Chetak 1.1 */}
-            <a
-              href="/chetak"
-              className="shrink-0 whitespace-nowrap inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 hover:from-slate-900 hover:to-slate-800 border border-sky-400/50 hover:border-sky-400 transition-all shadow-sm shadow-sky-500/15"
-              title="Launch Chetak 1.1 Scientific AI"
-            >
-              <img
-                src="/chetak-logo.png"
-                alt="Chetak"
-                className="h-4 w-auto shrink-0 object-contain"
-              />
-              <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/30 text-[10px] font-mono font-bold text-sky-300 leading-none">
-                1.1
-              </span>
-            </a>
-
             {/* About Menu */}
             <div 
               className="relative"
@@ -399,18 +383,6 @@ export const Navbar: React.FC = () => {
               <span>Collaborate With Us</span>
             </button>
 
-            {/* Mobile Quick Launch Chetak 1.1 */}
-            <a
-              href="/chetak"
-              className="lg:hidden shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-900 border border-sky-400/50 transition shadow-sm"
-              title="Open Chetak 1.1"
-            >
-              <img src="/chetak-logo.png" alt="Chetak" className="h-3.5 w-auto shrink-0 object-contain" />
-              <span className="px-1 py-0.5 rounded bg-sky-500/20 text-[9px] font-mono font-bold text-sky-300 leading-none">
-                1.1
-              </span>
-            </a>
-
             {/* Mobile Hamburger */}
             <button
               onClick={() => setMobileMenuOpen(prev => !prev)}
@@ -425,23 +397,6 @@ export const Navbar: React.FC = () => {
         {/* Mobile Navigation Drawer */}
         {mobileMenuOpen && (
           <div className="lg:hidden border-t border-slate-200 bg-white px-4 py-6 space-y-4 max-h-[85vh] overflow-y-auto shadow-2xl">
-            {/* Mobile Chetak 1.1 Featured Card */}
-            <a
-              href="/chetak"
-              onClick={() => setMobileMenuOpen(false)}
-              className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 border border-sky-400/50 shadow-md"
-            >
-              <div className="flex items-center gap-2">
-                <img src="/chetak-logo.png" alt="Chetak" className="h-5 w-auto object-contain" />
-                <span className="px-1.5 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/30 text-[10px] font-mono font-bold text-sky-300">
-                  1.1
-                </span>
-              </div>
-              <span className="text-xs font-semibold text-sky-300 flex items-center gap-1">
-                Launch AI <ArrowUpRight className="w-3.5 h-3.5" />
-              </span>
-            </a>
-
             {/* Quick Search in Mobile Drawer */}
             <button
               onClick={() => {
