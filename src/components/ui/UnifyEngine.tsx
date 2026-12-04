@@ -34,16 +34,8 @@ export default function UnifyEngine() {
   };
 
   useEffect(() => {
-    // Exempt admin routes and Chetak AI (temporarily deactivated on Chetak)
-    const isChetakHost =
-      typeof window !== "undefined" && window.location.hostname.toLowerCase().startsWith("chetak.");
-    if (
-      isChetakHost ||
-      (pathname &&
-        (pathname.startsWith("/admin") ||
-          pathname.startsWith("/research/admin") ||
-          pathname.startsWith("/chetak")))
-    ) {
+    // Exempt admin routes so administrator can manage CMS comfortably
+    if (pathname && (pathname.startsWith("/admin") || pathname.startsWith("/research/admin"))) {
       return;
     }
 
