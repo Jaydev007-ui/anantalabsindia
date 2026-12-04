@@ -224,7 +224,10 @@ export default function AiChatbot() {
     }
   };
 
-  if (pathname?.startsWith('/chetak')) {
+  const isChetakHost =
+    typeof window !== 'undefined' && window.location.hostname.toLowerCase().startsWith('chetak.');
+
+  if (pathname?.startsWith('/chetak') || isChetakHost) {
     return null;
   }
 
