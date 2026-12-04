@@ -95,7 +95,8 @@ export default function ChetakPricingModal({
       });
       const orderData = await orderRes.json().catch(() => ({}));
       if (!orderRes.ok || !orderData?.order_id) {
-        setErrorMsg(orderData?.error || "Could not create payment order. Please try again.");
+        const detail = orderData?.detail ? ` (${orderData.detail})` : "";
+        setErrorMsg(`${orderData?.error || "Could not create payment order."}${detail}`);
         setLoadingPlan(null);
         return;
       }
