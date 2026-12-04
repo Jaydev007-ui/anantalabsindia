@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { ChetakUser, findUserById, isUnlimitedEmail, upsertUser } from "./chetakDb";
 import { ChetakPlanId, getEffectivePlanId, getPlanConfig } from "./chetakPlans";
+import { findActiveRazorpayPlanByEmail } from "./chetakRazorpaySync";
 
 export const SESSION_COOKIE_NAME = "chetak_session";
 export const USAGE_COOKIE_NAME = "chetak_usage";
@@ -145,47 +146,71 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
 
   const existing = await findUserById(payload.uid);
   const cookiePlan = getEffectivePlanId(payload.plan, payload.planExpiresAt);
+  const rank: Record<ChetakPlanId, number> = { free: 0, pro: 1, ultra: 2 };
+
+  let resolvedUser: ChetakUser;
   if (existing) {
     const dbPlan = getEffectivePlanId(existing.plan, existing.planExpiresAt);
-    // Prefer whichever is active & higher tier (handles serverless cold-start sync after Razorpay upgrade)
-    const rank: Record<ChetakPlanId, number> = { free: 0, pro: 1, ultra: 2 };
     if (rank[cookiePlan] > rank[dbPlan]) {
-      return {
+      resolvedUser = {
         ...existing,
         plan: cookiePlan,
         planExpiresAt: payload.planExpiresAt || existing.planExpiresAt || null,
         dailyLimit: isUnlimitedEmail(existing.email) ? 999999 : getPlanConfig(cookiePlan).credits,
       };
+    } else {
+      resolvedUser = existing;
     }
-    return existing;
+  } else {
+    // Serverless cold-start resilience: re-hydrate verified user from the HMAC-signed 30-day session cookie
+    const now = new Date().toISOString();
+    const planCfg = getPlanConfig(cookiePlan, payload.planExpiresAt);
+    resolvedUser = {
+      id: payload.uid,
+      email: payload.email,
+      name: payload.name || payload.email.split("@")[0] || "Chetak User",
+      avatar: payload.avatar || null,
+      provider: payload.provider === "google" ? "google" : "local",
+      googleId: null,
+      passwordHash: null,
+      dailyLimit: isUnlimitedEmail(payload.email) ? 999999 : planCfg.credits,
+      plan: cookiePlan,
+      planExpiresAt: payload.planExpiresAt || null,
+      personalApiKeyEnc: null,
+      personalApiProvider: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await upsertUser(resolvedUser);
+    } catch {
+      // ignore read-only fs errors; signed cookie remains authoritative
+    }
   }
 
-  // Serverless cold-start resilience: re-hydrate verified user from the HMAC-signed 30-day session cookie
-  // so users NEVER get auto-logged out when Vercel routes requests to a fresh Lambda instance.
-  const now = new Date().toISOString();
-  const planCfg = getPlanConfig(cookiePlan, payload.planExpiresAt);
-  const rehydrated: ChetakUser = {
-    id: payload.uid,
-    email: payload.email,
-    name: payload.name || payload.email.split("@")[0] || "Chetak User",
-    avatar: payload.avatar || null,
-    provider: payload.provider === "google" ? "google" : "local",
-    googleId: null,
-    passwordHash: null,
-    dailyLimit: isUnlimitedEmail(payload.email) ? 999999 : planCfg.credits,
-    plan: cookiePlan,
-    planExpiresAt: payload.planExpiresAt || null,
-    personalApiKeyEnc: null,
-    personalApiProvider: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-  try {
-    await upsertUser(rehydrated);
-  } catch {
-    // ignore read-only fs errors; signed cookie remains authoritative
+  // Cross-device & serverless persistence: verify active Razorpay Pro/Ultra payment for this email
+  if (!isUnlimitedEmail(resolvedUser.email)) {
+    const currentPlan = getEffectivePlanId(resolvedUser.plan, resolvedUser.planExpiresAt);
+    if (currentPlan !== "ultra") {
+      const rzpPlan = await findActiveRazorpayPlanByEmail(resolvedUser.email);
+      if (rzpPlan && rank[rzpPlan.plan] > rank[currentPlan]) {
+        const syncedCfg = getPlanConfig(rzpPlan.plan, rzpPlan.planExpiresAt);
+        resolvedUser = {
+          ...resolvedUser,
+          plan: rzpPlan.plan,
+          planExpiresAt: rzpPlan.planExpiresAt,
+          dailyLimit: syncedCfg.credits,
+        };
+        try {
+          await upsertUser(resolvedUser);
+        } catch {
+          // non-fatal
+        }
+      }
+    }
   }
-  return rehydrated;
+
+  return resolvedUser;
 }
 
 export function toPublicUser(user: ChetakUser) {

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUserUsageSummary } from "@/lib/chetakDb";
-import { getAuthenticatedUser, readSignedUsageCookie, toPublicUser } from "@/lib/chetakAuth";
+import { getAuthenticatedUser, readSignedUsageCookie, setSessionCookie, toPublicUser } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
   const used = Math.max(dbUsage.used, cookieCount);
   const limit = dbUsage.limit;
 
-  return NextResponse.json(
+  const res = NextResponse.json(
     {
       authenticated: true,
       user: toPublicUser(user),
@@ -41,4 +41,9 @@ export async function GET(req: NextRequest) {
     },
     { status: 200 }
   );
+  // Keep the signed session cookie synced with any Razorpay-verified Pro/Ultra plan
+  if (user.plan && user.plan !== "free") {
+    setSessionCookie(res, user);
+  }
+  return res;
 }

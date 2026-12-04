@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser, setSessionCookie, toPublicUser } from "@/lib/chetakAuth";
 import { getUserUsageSummary, recordPaymentOrder, updateUserPlan } from "@/lib/chetakDb";
 import { CHETAK_PLANS, ChetakPlanId } from "@/lib/chetakPlans";
+import { invalidateRazorpayPlanCache } from "@/lib/chetakRazorpaySync";
 
 export const dynamic = "force-dynamic";
 
@@ -95,6 +96,8 @@ export async function POST(req: NextRequest) {
       },
       { status: 200 }
     );
+
+    invalidateRazorpayPlanCache();
 
     // Refresh HMAC-signed session cookie so the upgraded plan activates immediately across all routes
     if (upgradedUser) {
