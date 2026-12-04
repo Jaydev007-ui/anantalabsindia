@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
     // 3. Upsert user in unlimited Chetak DB with their own personal usage quota
     const existing = await findUserByEmail(email);
     const now = new Date().toISOString();
-    const dailyLimit = Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "25"));
+    const dailyLimit = 20;
 
     const user = await upsertUser({
       id: existing?.id || `usr_${crypto.randomBytes(12).toString("hex")}`,
@@ -76,6 +76,8 @@ export async function GET(req: NextRequest) {
       googleId: googleId || existing?.googleId || null,
       passwordHash: existing?.passwordHash || null,
       dailyLimit: existing?.dailyLimit || dailyLimit,
+      plan: existing?.plan || "free",
+      planExpiresAt: existing?.planExpiresAt || null,
       personalApiKeyEnc: existing?.personalApiKeyEnc || null,
       personalApiProvider: existing?.personalApiProvider || null,
       createdAt: existing?.createdAt || now,

@@ -38,10 +38,13 @@ import {
   PanelRightOpen,
   Upload,
   ChevronDown,
+  Crown,
+  Lock,
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import ChetakAuthModal, { ChetakPublicUser, ChetakUsageInfo } from "./ChetakAuthModal";
 import ChetakCanvasPanel from "./ChetakCanvasPanel";
+import ChetakPricingModal from "./ChetakPricingModal";
 import {
   ensureSilentSynthesisRuntime,
   streamChetakScientificRefinement,
@@ -205,6 +208,7 @@ export default function ChetakChatInterface() {
   const [authUsage, setAuthUsage] = useState<ChetakUsageInfo | null>(null);
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<"login" | "register" | "account" | null>(null);
+  const [pricingModalOpen, setPricingModalOpen] = useState(false);
   const [humanizeEnabled, setHumanizeEnabled] = useState(true);
   const [humanizingId, setHumanizingId] = useState<string | null>(null);
   const [canvasOpen, setCanvasOpen] = useState(false);
@@ -677,6 +681,26 @@ export default function ChetakChatInterface() {
 
       if (!response.ok || !response.body) {
         const errJson = await response.json().catch(() => ({}));
+        if (response.status === 403 || errJson?.code === "PLAN_UPGRADE_REQUIRED") {
+          const upgradeMsg =
+            errJson?.error ||
+            "Chetak 1.2 requires a Pro (₹149) or Ultra (₹199) plan. Upgrade to unlock Chetak 1.2.";
+          setPricingModalOpen(true);
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId ? { ...m, content: upgradeMsg, error: true } : m
+                    ),
+                  }
+                : s
+            )
+          );
+          setIsStreaming(false);
+          return;
+        }
         if (response.status === 429 || errJson?.code === "USAGE_LIMIT_REACHED") {
           const limitMsg = errJson?.error || "Chetak usage limit reached. Please wait a moment and try again.";
           setUsageLimitModal(limitMsg);
@@ -1076,6 +1100,30 @@ export default function ChetakChatInterface() {
 
       {/* Live Account & Personal Quota + Website Navigation */}
       <div className="p-3 border-t border-slate-800/80 space-y-2.5 bg-[#060911]">
+        {!(authUsage?.unlimited || authUser?.unlimited) && (
+          <button
+            type="button"
+            onClick={() => {
+              setPricingModalOpen(true);
+              setMobileSidebarOpen(false);
+            }}
+            className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-sky-500/20 via-violet-500/20 to-sky-500/20 hover:from-sky-500/30 hover:to-violet-500/30 border border-sky-500/40 text-sky-100 text-xs font-semibold flex items-center justify-between gap-2 transition"
+          >
+            <span className="flex items-center gap-1.5">
+              <Crown className="w-3.5 h-3.5 text-amber-300" />
+              <span>
+                {authUsage?.plan === "ultra" || authUser?.plan === "ultra"
+                  ? "Ultra Plan Active"
+                  : authUsage?.plan === "pro" || authUser?.plan === "pro"
+                  ? "Pro Plan • Upgrade"
+                  : "Upgrade Plan"}
+              </span>
+            </span>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-sky-300 border border-sky-500/30">
+              ₹149+
+            </span>
+          </button>
+        )}
         {authUser ? (
           <button
             type="button"
@@ -1259,18 +1307,33 @@ export default function ChetakChatInterface() {
                       );
                     })}
 
-                    <div className="pt-1 border-t border-slate-800 px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-sky-400">
-                      Chetak 1.2
+                    <div className="pt-1 border-t border-slate-800 px-2.5 py-1 flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-sky-400">
+                      <span>Chetak 1.2</span>
+                      {!(authUsage?.allowsChetak12 || authUser?.allowsChetak12 || authUsage?.unlimited || authUser?.unlimited) && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[9px] text-amber-300">
+                          PRO / ULTRA
+                        </span>
+                      )}
                     </div>
                     {CHETAK_MODEL_OPTIONS.filter((m) => m.group === "1.2").map((opt) => {
                       const active = modelTier === opt.id;
+                      const unlocked = Boolean(
+                        authUsage?.allowsChetak12 ||
+                          authUser?.allowsChetak12 ||
+                          authUsage?.unlimited ||
+                          authUser?.unlimited
+                      );
                       return (
                         <button
                           key={opt.id}
                           type="button"
                           onClick={() => {
-                            setModelTier(opt.id);
                             setModelMenuOpen(false);
+                            if (!unlocked) {
+                              setPricingModalOpen(true);
+                              return;
+                            }
+                            setModelTier(opt.id);
                           }}
                           className={`w-full text-left px-2.5 py-2 rounded-lg transition flex items-start justify-between gap-2 ${
                             active
@@ -1289,7 +1352,11 @@ export default function ChetakChatInterface() {
                             </div>
                             <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{opt.description}</div>
                           </div>
-                          {active && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />}
+                          {!unlocked ? (
+                            <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                          ) : (
+                            active && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                          )}
                         </button>
                       );
                     })}
@@ -1954,36 +2021,41 @@ export default function ChetakChatInterface() {
               {diagramGateModal}
             </p>
             <div className="pt-1 flex flex-col gap-2.5">
+              {(authUsage?.allowsChetak12 || authUser?.allowsChetak12 || authUsage?.unlimited || authUser?.unlimited) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = pendingDiagramRequestRef.current;
+                    setDiagramGateModal(null);
+                    setModelTier("chetak-1.2-medium");
+                    if (pending) {
+                      pendingDiagramRequestRef.current = null;
+                      setTimeout(() => {
+                        sendMessage(pending.prompt, pending.mode, {
+                          modelTierOverride: "chetak-1.2-medium",
+                          retryAttachmentText: pending.attachmentText,
+                          retryAttachmentName: pending.attachmentName,
+                          dropMsgIds: [pending.userMsgId, pending.assistantMsgId],
+                        });
+                      }, 50);
+                    }
+                  }}
+                  className="w-full px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition shadow-sm"
+                >
+                  Switch to Chetak 1.2 &amp; Generate with Diagrams
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
-                  const pending = pendingDiagramRequestRef.current;
                   setDiagramGateModal(null);
-                  setModelTier("chetak-1.2-medium");
-                  if (pending) {
-                    pendingDiagramRequestRef.current = null;
-                    setTimeout(() => {
-                      sendMessage(pending.prompt, pending.mode, {
-                        modelTierOverride: "chetak-1.2-medium",
-                        retryAttachmentText: pending.attachmentText,
-                        retryAttachmentName: pending.attachmentName,
-                        dropMsgIds: [pending.userMsgId, pending.assistantMsgId],
-                      });
-                    }, 50);
-                  }
+                  setPricingModalOpen(true);
                 }}
-                className="w-full px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition shadow-sm"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/45 text-violet-100 font-semibold text-sm transition"
               >
-                Switch to Chetak 1.2 &amp; Generate with Diagrams
+                <Crown className="w-4 h-4 text-amber-300" />
+                Get Chetak 1.2 Membership (Pro ₹149 • Ultra ₹199)
               </button>
-              <a
-                href="/#contact"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 font-semibold text-sm transition"
-              >
-                Get Chetak 1.2 Membership
-              </a>
               <button
                 type="button"
                 onClick={() => {
@@ -2037,7 +2109,7 @@ export default function ChetakChatInterface() {
             <p className="text-sm text-slate-300 leading-relaxed">
               {usageLimitModal}
             </p>
-            <div className="pt-1 flex items-center justify-center gap-2.5">
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
               {!authUser && (
                 <button
                   type="button"
@@ -2050,6 +2122,16 @@ export default function ChetakChatInterface() {
                   Sign In / Google
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setUsageLimitModal(null);
+                  setPricingModalOpen(true);
+                }}
+                className="px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-semibold text-xs sm:text-sm transition shadow-sm"
+              >
+                Upgrade Plan
+              </button>
               <button
                 type="button"
                 onClick={() => setUsageLimitModal(null)}
@@ -2070,6 +2152,7 @@ export default function ChetakChatInterface() {
         usage={authUsage}
         googleEnabled={googleEnabled}
         onClose={() => setAuthModalMode(null)}
+        onOpenPricing={() => setPricingModalOpen(true)}
         onAuthSuccess={(u, usg) => {
           setAuthUser(u);
           setAuthUsage(usg);
@@ -2077,6 +2160,21 @@ export default function ChetakChatInterface() {
         onLogout={() => {
           setAuthUser(null);
           setAuthUsage(null);
+          setModelTier("chetak-1.1");
+        }}
+      />
+
+      {/* Chetak Pricing & Razorpay Checkout Modal */}
+      <ChetakPricingModal
+        open={pricingModalOpen}
+        user={authUser}
+        usage={authUsage}
+        onClose={() => setPricingModalOpen(false)}
+        onRequireLogin={() => setAuthModalMode("login")}
+        onPlanActivated={(u, usg) => {
+          if (u) setAuthUser(u);
+          if (usg) setAuthUsage(usg);
+          refreshAuthStatus();
         }}
       />
     </div>

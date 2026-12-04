@@ -10,14 +10,25 @@ export interface ChetakPublicUser {
   avatar?: string | null;
   provider: "local" | "google";
   dailyLimit: number;
+  plan?: "free" | "pro" | "ultra";
+  planName?: string;
+  allowsChetak12?: boolean;
+  planExpiresAt?: string | null;
   unlimited?: boolean;
 }
 
 export interface ChetakUsageInfo {
   date: string;
+  windowKey?: string;
   used: number;
   limit: number;
   remaining: number;
+  plan?: "free" | "pro" | "ultra";
+  planName?: string;
+  windowMinutes?: number;
+  renewLabel?: string;
+  nextResetAt?: string;
+  allowsChetak12?: boolean;
   unlimited?: boolean;
 }
 
@@ -30,6 +41,7 @@ interface ChetakAuthModalProps {
   onClose: () => void;
   onAuthSuccess: (user: ChetakPublicUser, usage: ChetakUsageInfo) => void;
   onLogout: () => void;
+  onOpenPricing?: () => void;
 }
 
 export default function ChetakAuthModal({
@@ -41,6 +53,7 @@ export default function ChetakAuthModal({
   onClose,
   onAuthSuccess,
   onLogout,
+  onOpenPricing,
 }: ChetakAuthModalProps) {
   const [tab, setTab] = useState<"login" | "register">(initialMode === "register" ? "register" : "login");
   const [name, setName] = useState("");
@@ -143,17 +156,22 @@ export default function ChetakAuthModal({
                 </span>
               </div>
 
-              {/* Personal Daily Usage Meter */}
-              <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+              {/* Personal Credit Meter & Active Plan */}
+              <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-300">Personal Daily Usage</span>
+                  <span className="font-medium text-slate-300 flex items-center gap-2">
+                    <span>Credits</span>
+                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-mono font-semibold text-sky-300 uppercase">
+                      {usage?.unlimited || user.unlimited ? "Unlimited" : usage?.planName || user.planName || "Free"}
+                    </span>
+                  </span>
                   {usage?.unlimited || user.unlimited ? (
                     <span className="font-mono text-emerald-300 font-semibold">
                       ∞ Unlimited Free Access
                     </span>
                   ) : (
                     <span className="font-mono text-sky-300">
-                      {usage?.used ?? 0} / {usage?.limit ?? user.dailyLimit} today
+                      {usage?.used ?? 0} / {usage?.limit ?? user.dailyLimit} credits
                     </span>
                   )}
                 </div>
@@ -174,9 +192,25 @@ export default function ChetakAuthModal({
                 </div>
                 <p className="text-[11px] text-slate-400">
                   {usage?.unlimited || user.unlimited
-                    ? "Your account has permanent free unlimited access with no daily usage cap."
-                    : "Your personal daily quota resets automatically at midnight UTC and is tracked solely to your account."}
+                    ? "Your account has permanent free unlimited access with no usage cap."
+                    : `${usage?.renewLabel || "Renews every 24 hrs"} • ${
+                        usage?.allowsChetak12 || user.allowsChetak12
+                          ? "Chetak 1.1 & Chetak 1.2 unlocked"
+                          : "Chetak 1.1 active — upgrade to Pro (₹149) or Ultra (₹199) for Chetak 1.2"
+                      }`}
                 </p>
+                {!(usage?.unlimited || user.unlimited) && onOpenPricing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenPricing();
+                    }}
+                    className="w-full py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-xs font-semibold transition"
+                  >
+                    Manage / Upgrade Plan (Pro ₹149 • Ultra ₹199)
+                  </button>
+                )}
               </div>
 
               <button

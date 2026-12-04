@@ -8,6 +8,7 @@ import {
 import { VerifiedSource } from "@/lib/chetakWebSearch";
 import { getAuthenticatedUser, readSignedUsageCookie, setSignedUsageCookie } from "@/lib/chetakAuth";
 import { getDailyUsageCount, getTodayUtcDate, incrementDailyUsageCount, isUnlimitedEmail } from "@/lib/chetakDb";
+import { getEffectivePlanId, getNextWindowResetIso, getPlanConfig, getUsageWindowKey } from "@/lib/chetakPlans";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -40,10 +41,10 @@ function sseCanvasEvent(title: string): string {
   return `data: ${JSON.stringify({ chetak_event: "open_canvas", title })}\n\n`;
 }
 
-function sseUsageUpdateEvent(date: string, used: number, limit: number, unlimited = false): string {
+function sseUsageUpdateEvent(usagePayload: Record<string, unknown>): string {
   return `data: ${JSON.stringify({
     chetak_event: "usage_update",
-    usage: { date, used, limit, remaining: unlimited ? 999999 : Math.max(0, limit - used), unlimited },
+    usage: usagePayload,
   })}\n\n`;
 }
 
@@ -408,7 +409,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "At least one message is required." }, { status: 400 });
     }
 
-    // Per-account personal usage limit isolation
+    // Per-account plan & rolling credit window enforcement
     const authUser = await getAuthenticatedUser(req);
     const clientIp =
       req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
@@ -416,29 +417,65 @@ export async function POST(req: NextRequest) {
       "local-guest";
     const accountKey = authUser ? `user:${authUser.id}` : `guest:${clientIp}`;
     const isUnlimitedAccount = Boolean(authUser && isUnlimitedEmail(authUser.email));
-    const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "15"));
-    const accountDailyLimit = isUnlimitedAccount ? 999999 : authUser ? authUser.dailyLimit : guestLimit;
+    const effectivePlan = authUser ? getEffectivePlanId(authUser.plan, authUser.planExpiresAt) : "free";
+    const planCfg = getPlanConfig(effectivePlan, authUser?.planExpiresAt);
+    const canUseChetak12 = isUnlimitedAccount || (Boolean(authUser) && planCfg.allowsChetak12);
 
+    // Enforce Chetak 1.2 model access (Pro ₹149 & Ultra ₹199 plans)
+    const requestingChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
+    if (requestingChetak12 && !canUseChetak12) {
+      return NextResponse.json(
+        {
+          code: "PLAN_UPGRADE_REQUIRED",
+          error:
+            "Chetak 1.2 (Low / Medium / High) is unlocked on Pro (₹149 — 100 credits / 3 hrs) and Ultra (₹199 — 220 credits / 1.5 hrs) plans.",
+          requiresAuth: !authUser,
+          plan: effectivePlan,
+        },
+        { status: 403 }
+      );
+    }
+
+    const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "10"));
+    const accountCreditLimit = isUnlimitedAccount ? 999999 : authUser ? planCfg.credits : guestLimit;
+    const windowMinutes = authUser ? planCfg.windowMinutes : 24 * 60;
+    const usageWindowKey = getUsageWindowKey(windowMinutes);
     const todayUtc = getTodayUtcDate();
-    const dbUsed = await getDailyUsageCount(accountKey, todayUtc);
-    const cookieUsed = readSignedUsageCookie(req, accountKey, todayUtc);
+
+    const dbUsed = await getDailyUsageCount(accountKey, usageWindowKey);
+    const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
     const currentUsed = Math.max(dbUsed, cookieUsed);
-    if (!isUnlimitedAccount && currentUsed >= accountDailyLimit) {
+    if (!isUnlimitedAccount && currentUsed >= accountCreditLimit) {
       const limitMsg = authUser
-        ? `Chetak usage limit reached for your account (${currentUsed}/${accountDailyLimit} today). Your personal quota resets automatically at midnight UTC.`
-        : `Chetak guest usage limit reached (${currentUsed}/${accountDailyLimit}). Sign in with Email or Google to unlock your personal account quota.`;
+        ? `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade to Pro (₹149 — 100 credits / 3 hrs) or Ultra (₹199 — 220 credits / 1.5 hrs) for higher credits and faster renewal.`
+        : `Guest credit limit reached (${currentUsed}/${accountCreditLimit}). Sign in for 20 Free credits/day, or upgrade to Pro (₹149) / Ultra (₹199).`;
       return NextResponse.json(
         {
           code: "USAGE_LIMIT_REACHED",
           error: limitMsg,
           requiresAuth: !authUser,
           used: currentUsed,
-          limit: accountDailyLimit,
+          limit: accountCreditLimit,
+          plan: effectivePlan,
         },
         { status: 429 }
       );
     }
     const nextUsed = currentUsed + 1;
+    const usagePayload = {
+      date: todayUtc,
+      windowKey: usageWindowKey,
+      used: nextUsed,
+      limit: accountCreditLimit,
+      remaining: isUnlimitedAccount ? 999999 : Math.max(0, accountCreditLimit - nextUsed),
+      plan: isUnlimitedAccount ? "ultra" : effectivePlan,
+      planName: isUnlimitedAccount ? "Unlimited" : planCfg.name,
+      windowMinutes,
+      renewLabel: isUnlimitedAccount ? "No usage cap" : planCfg.renewLabel,
+      nextResetAt: getNextWindowResetIso(windowMinutes),
+      allowsChetak12: canUseChetak12,
+      unlimited: isUnlimitedAccount,
+    };
 
     const boundedTokens = Math.min(Math.max(Number(max_tokens) || 16384, 256), 65536);
     const userMessages = messages.filter((m: Msg) => m.role === "user");
@@ -708,7 +745,7 @@ export async function POST(req: NextRequest) {
 
       // Record personal account usage in unlimited DB on successful generation
       if (succeeded) {
-        await incrementDailyUsageCount(accountKey);
+        await incrementDailyUsageCount(accountKey, usageWindowKey);
       }
 
       if (!succeeded && anyRateLimited) {
@@ -793,15 +830,9 @@ export async function POST(req: NextRequest) {
         agent_steps: capturedSteps,
         sources: capturedSources,
         open_canvas: Boolean(openedCanvasTitle),
-        usage: {
-          date: todayUtc,
-          used: nextUsed,
-          limit: accountDailyLimit,
-          remaining: isUnlimitedAccount ? 999999 : Math.max(0, accountDailyLimit - nextUsed),
-          unlimited: isUnlimitedAccount,
-        },
+        usage: usagePayload,
       });
-      setSignedUsageCookie(resJson, accountKey, todayUtc, nextUsed);
+      setSignedUsageCookie(resJson, accountKey, usageWindowKey, nextUsed);
       return resJson;
     }
 
@@ -818,9 +849,7 @@ export async function POST(req: NextRequest) {
             (msg) => controller.enqueue(encoder.encode(sseDiagramGateEvent(msg)))
           );
           if (!res.usageLimitReached && !res.diagramGateTriggered) {
-            controller.enqueue(
-              encoder.encode(sseUsageUpdateEvent(todayUtc, nextUsed, accountDailyLimit, isUnlimitedAccount))
-            );
+            controller.enqueue(encoder.encode(sseUsageUpdateEvent(usagePayload)));
           }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Stream interrupted";
@@ -840,7 +869,7 @@ export async function POST(req: NextRequest) {
         Connection: "keep-alive",
       },
     });
-    setSignedUsageCookie(sseRes, accountKey, todayUtc, nextUsed);
+    setSignedUsageCookie(sseRes, accountKey, usageWindowKey, nextUsed);
     return sseRes;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Connection failed";

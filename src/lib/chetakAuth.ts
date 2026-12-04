@@ -3,6 +3,7 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { ChetakUser, findUserById, isUnlimitedEmail, upsertUser } from "./chetakDb";
+import { ChetakPlanId, getEffectivePlanId, getPlanConfig } from "./chetakPlans";
 
 export const SESSION_COOKIE_NAME = "chetak_session";
 export const USAGE_COOKIE_NAME = "chetak_usage";
@@ -65,19 +66,26 @@ interface SessionPayload {
   avatar?: string | null;
   provider?: "local" | "google";
   dailyLimit?: number;
+  plan?: ChetakPlanId;
+  planExpiresAt?: string | null;
   exp: number;
 }
 
 export function createSessionToken(
-  user: Pick<ChetakUser, "id" | "email"> & Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit">>
+  user: Pick<ChetakUser, "id" | "email"> &
+    Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit" | "plan" | "planExpiresAt">>
 ): string {
+  const effectivePlan = getEffectivePlanId(user.plan, user.planExpiresAt);
+  const planCfg = getPlanConfig(effectivePlan, user.planExpiresAt);
   const payload: SessionPayload = {
     uid: user.id,
     email: user.email,
     name: user.name || user.email.split("@")[0],
     avatar: user.avatar || null,
     provider: user.provider || "local",
-    dailyLimit: user.dailyLimit || Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "50")),
+    dailyLimit: isUnlimitedEmail(user.email) ? 999999 : planCfg.credits,
+    plan: effectivePlan,
+    planExpiresAt: user.planExpiresAt || null,
     exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SEC,
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -107,7 +115,8 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
 
 export function setSessionCookie(
   res: NextResponse,
-  user: Pick<ChetakUser, "id" | "email"> & Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit">>
+  user: Pick<ChetakUser, "id" | "email"> &
+    Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit" | "plan" | "planExpiresAt">>
 ): void {
   const token = createSessionToken(user);
   res.cookies.set(SESSION_COOKIE_NAME, token, {
@@ -135,11 +144,26 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
   if (!payload) return null;
 
   const existing = await findUserById(payload.uid);
-  if (existing) return existing;
+  const cookiePlan = getEffectivePlanId(payload.plan, payload.planExpiresAt);
+  if (existing) {
+    const dbPlan = getEffectivePlanId(existing.plan, existing.planExpiresAt);
+    // Prefer whichever is active & higher tier (handles serverless cold-start sync after Razorpay upgrade)
+    const rank: Record<ChetakPlanId, number> = { free: 0, pro: 1, ultra: 2 };
+    if (rank[cookiePlan] > rank[dbPlan]) {
+      return {
+        ...existing,
+        plan: cookiePlan,
+        planExpiresAt: payload.planExpiresAt || existing.planExpiresAt || null,
+        dailyLimit: isUnlimitedEmail(existing.email) ? 999999 : getPlanConfig(cookiePlan).credits,
+      };
+    }
+    return existing;
+  }
 
   // Serverless cold-start resilience: re-hydrate verified user from the HMAC-signed 30-day session cookie
   // so users NEVER get auto-logged out when Vercel routes requests to a fresh Lambda instance.
   const now = new Date().toISOString();
+  const planCfg = getPlanConfig(cookiePlan, payload.planExpiresAt);
   const rehydrated: ChetakUser = {
     id: payload.uid,
     email: payload.email,
@@ -148,7 +172,9 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
     provider: payload.provider === "google" ? "google" : "local",
     googleId: null,
     passwordHash: null,
-    dailyLimit: payload.dailyLimit || Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "50")),
+    dailyLimit: isUnlimitedEmail(payload.email) ? 999999 : planCfg.credits,
+    plan: cookiePlan,
+    planExpiresAt: payload.planExpiresAt || null,
     personalApiKeyEnc: null,
     personalApiProvider: null,
     createdAt: now,
@@ -164,13 +190,19 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
 
 export function toPublicUser(user: ChetakUser) {
   const unlimited = isUnlimitedEmail(user.email);
+  const effectivePlan = getEffectivePlanId(user.plan, user.planExpiresAt);
+  const planCfg = getPlanConfig(effectivePlan, user.planExpiresAt);
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     avatar: user.avatar || null,
     provider: user.provider,
-    dailyLimit: unlimited ? 999999 : user.dailyLimit,
+    dailyLimit: unlimited ? 999999 : planCfg.credits,
+    plan: unlimited ? ("ultra" as ChetakPlanId) : effectivePlan,
+    planName: unlimited ? "Unlimited" : planCfg.name,
+    allowsChetak12: unlimited || planCfg.allowsChetak12,
+    planExpiresAt: user.planExpiresAt || null,
     unlimited,
     hasPersonalKey: Boolean(user.personalApiKeyEnc),
     personalApiProvider: user.personalApiProvider || null,

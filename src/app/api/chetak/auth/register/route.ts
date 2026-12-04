@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date().toISOString();
-    const dailyLimit = Math.max(1, Number(process.env.CHETAK_DAILY_USER_LIMIT || "25"));
+    const dailyLimit = 20;
     const user = await upsertUser({
       id: `usr_${crypto.randomBytes(12).toString("hex")}`,
       email,
@@ -35,6 +35,8 @@ export async function POST(req: NextRequest) {
       googleId: null,
       passwordHash: hashPassword(password),
       dailyLimit,
+      plan: "free",
+      planExpiresAt: null,
       personalApiKeyEnc: null,
       personalApiProvider: null,
       createdAt: now,
