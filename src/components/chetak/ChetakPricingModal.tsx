@@ -78,12 +78,6 @@ export default function ChetakPricingModal({
       return;
     }
 
-    const razorpayKeyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
-    if (!razorpayKeyId) {
-      setErrorMsg("Payment gateway key is not configured. Please contact support.");
-      return;
-    }
-
     setLoadingPlan(planId);
     try {
       const loaded = await loadRazorpayCheckoutScript();
@@ -93,7 +87,7 @@ export default function ChetakPricingModal({
         return;
       }
 
-      // Step 1: Create order on backend
+      // Step 1: Create order on backend (also returns public key_id from server env)
       const orderRes = await fetch("/api/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -102,6 +96,13 @@ export default function ChetakPricingModal({
       const orderData = await orderRes.json().catch(() => ({}));
       if (!orderRes.ok || !orderData?.order_id) {
         setErrorMsg(orderData?.error || "Could not create payment order. Please try again.");
+        setLoadingPlan(null);
+        return;
+      }
+
+      const razorpayKeyId = String(orderData.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "").trim();
+      if (!razorpayKeyId) {
+        setErrorMsg("Payment gateway key is not configured on the server. Please add RAZORPAY_KEY_ID in environment variables.");
         setLoadingPlan(null);
         return;
       }
