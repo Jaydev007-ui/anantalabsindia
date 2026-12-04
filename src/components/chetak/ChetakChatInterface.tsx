@@ -722,7 +722,7 @@ export default function ChetakChatInterface() {
         const errMessage =
           errJson.detail ||
           errJson.error ||
-          "Chetak 1.1 is temporarily busy. Please try again shortly.";
+          "Chetak AI is temporarily busy. Please try again shortly.";
 
         setSessions((prev) =>
           prev.map((s) =>
@@ -910,7 +910,7 @@ export default function ChetakChatInterface() {
                       ? {
                           ...m,
                           content:
-                            "Connection interrupted while streaming from Chetak 1.1. Please try sending your message again.",
+                            "Connection interrupted while streaming from Chetak AI. Please try sending your message again.",
                           error: true,
                         }
                       : m
@@ -1174,7 +1174,7 @@ export default function ChetakChatInterface() {
                 }`}
               />
               <span className="text-xs font-semibold text-slate-200">
-                Chetak 1.1 Active
+                Chetak AI Active
               </span>
             </div>
             <button
@@ -1227,12 +1227,12 @@ export default function ChetakChatInterface() {
       {/* Main Chat Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden">
         {/* Top Bar */}
-        <header className="h-14 shrink-0 px-2.5 sm:px-4 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 z-30">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="h-14 shrink-0 px-2 sm:px-4 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-2 z-30">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
-              className="md:hidden p-2 rounded-lg text-slate-300 hover:bg-slate-800 active:bg-slate-700 transition shrink-0"
+              className="md:hidden p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 active:bg-slate-700 transition shrink-0"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
@@ -1250,8 +1250,8 @@ export default function ChetakChatInterface() {
 
             <img
               src="/chetak-logo.png"
-              alt="Chetak"
-              className={`h-5 sm:h-6 w-auto shrink-0 object-contain ${sidebarOpen ? "md:hidden" : "block"}`}
+              alt="Chetak AI"
+              className={`h-5 sm:h-6 w-auto shrink-0 object-contain ${sidebarOpen ? "hidden" : "hidden sm:block"}`}
             />
 
             {/* Chetak Model Selector Dropdown (100% Chetak Branding) */}
@@ -1259,19 +1259,19 @@ export default function ChetakChatInterface() {
               <button
                 type="button"
                 onClick={() => setModelMenuOpen((prev) => !prev)}
-                className="whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900/95 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-xs transition"
-                title="Switch Chetak Model"
+                className="whitespace-nowrap flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900/95 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-[11px] sm:text-xs transition max-w-[145px] sm:max-w-none"
+                title="Switch Chetak AI Model"
               >
-                <span className="font-semibold text-white">
+                <span className="font-semibold text-white truncate">
                   {CHETAK_MODEL_OPTIONS.find((m) => m.id === modelTier)?.shortLabel || "Chetak 1.1"}
                 </span>
-                <ChevronDown className={`w-3.5 h-3.5 text-sky-400 transition-transform ${modelMenuOpen ? "rotate-180" : ""}`} />
+                <ChevronDown className={`w-3.5 h-3.5 text-sky-400 shrink-0 transition-transform ${modelMenuOpen ? "rotate-180" : ""}`} />
               </button>
 
               {modelMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setModelMenuOpen(false)} />
-                  <div className="absolute left-0 top-10 z-40 w-64 p-1.5 rounded-xl bg-[#0D1528] border border-slate-700/90 shadow-2xl space-y-1">
+                  <div className="absolute left-0 top-10 z-40 w-[min(16.5rem,calc(100vw-1.5rem))] p-1.5 rounded-xl bg-[#0D1528] border border-slate-700/90 shadow-2xl space-y-1">
                     <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
                       Chetak 1.1
                     </div>
@@ -1427,11 +1427,14 @@ export default function ChetakChatInterface() {
                     {authUser.name}
                   </span>
                   <span className="text-[10px] font-mono text-sky-300 whitespace-nowrap">
-                    {authUsage?.unlimited || authUser.unlimited
-                      ? canvasOpen
-                        ? "∞"
-                        : "∞ Unlimited"
-                      : `${authUsage?.used ?? 0}/${authUsage?.limit ?? authUser.dailyLimit}`}
+                    {authUsage?.unlimited || authUser.unlimited ? (
+                      <>
+                        <span className="sm:hidden">∞</span>
+                        <span className="hidden sm:inline">{canvasOpen ? "∞" : "∞ Unlimited"}</span>
+                      </>
+                    ) : (
+                      `${authUsage?.used ?? 0}/${authUsage?.limit ?? authUser.dailyLimit}`
+                    )}
                   </span>
                 </>
               ) : (
@@ -1444,7 +1447,7 @@ export default function ChetakChatInterface() {
             <button
               type="button"
               onClick={handleNewChat}
-              className="md:hidden p-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 transition"
+              className="md:hidden p-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 transition shrink-0"
               title="New Chat"
               aria-label="New Chat"
             >
@@ -1455,7 +1458,7 @@ export default function ChetakChatInterface() {
                 <button
                   type="button"
                   onClick={() => exportFullConversation("docx")}
-                  className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
+                  className="hidden md:flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
                   title="Export entire conversation as Word (.docx)"
                 >
                   <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
@@ -1464,7 +1467,7 @@ export default function ChetakChatInterface() {
                 <button
                   type="button"
                   onClick={() => exportFullConversation("pdf")}
-                  className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
+                  className="hidden md:flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
                   title="Save entire conversation as PDF"
                 >
                   <Printer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -1530,7 +1533,7 @@ export default function ChetakChatInterface() {
                   </>
                 ) : (
                   <>
-                    Powered by <span className="text-sky-300 font-medium">Chetak 1.1</span> (Ananta Labs India) — pure scientific &amp; technical answers, built-in <span className="text-violet-300">Academic Humanizer</span>, document upload, and publication-ready <span className="text-slate-200">.docx, .pdf, .tex, .csv, .md</span> exports.
+                    Powered by <span className="text-sky-300 font-medium">Chetak AI</span> (Ananta Labs India) — pure scientific &amp; technical answers, built-in <span className="text-violet-300">Academic Humanizer</span>, document upload, and publication-ready <span className="text-slate-200">.docx, .pdf, .tex, .csv, .md</span> exports.
                   </>
                 )}
               </p>
@@ -1628,7 +1631,7 @@ export default function ChetakChatInterface() {
                       ) : (
                         <div className="space-y-2">
                           <div className="flex items-center gap-2 text-xs text-slate-400">
-                            <span className="font-semibold text-slate-200">Chetak 1.1</span>
+                            <span className="font-semibold text-slate-200">Chetak AI</span>
                             {msg.mode && (
                               <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-mono uppercase text-sky-400">
                                 {msg.mode.replace("_", " & ")}
@@ -1647,7 +1650,7 @@ export default function ChetakChatInterface() {
                               <div className="flex items-center justify-between text-[11px] font-mono text-sky-300/90">
                                 <span className="flex items-center gap-1.5 font-semibold">
                                   <Globe className="w-3.5 h-3.5 text-sky-400" />
-                                  Chetak 1.1 Multi-Agent Research Pipeline
+                                  Chetak AI Multi-Agent Research Pipeline
                                 </span>
                                 {msg.sources && msg.sources.length > 0 && (
                                   <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] text-sky-300">
@@ -1704,7 +1707,7 @@ export default function ChetakChatInterface() {
                             <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm flex items-start gap-2.5">
                               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                               <div className="space-y-1">
-                                <div className="font-medium">Chetak 1.1 Engine Unavailable</div>
+                                <div className="font-medium">Chetak AI Engine Unavailable</div>
                                 <div className="text-xs text-rose-200/90 font-mono">{msg.content}</div>
                               </div>
                             </div>
@@ -1715,7 +1718,7 @@ export default function ChetakChatInterface() {
                           ) : (
                             <div className="flex items-center gap-2 py-2 text-sm text-sky-300">
                               <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
-                              <span>Chetak 1.1 is thinking…</span>
+                              <span>Chetak AI is thinking…</span>
                             </div>
                           )}
 
@@ -1909,7 +1912,7 @@ export default function ChetakChatInterface() {
                     ? "Upload your paper above or paste your title & abstract to find matching journals & conferences…"
                     : mode === "research"
                     ? "Describe your paper topic (I'll ask requirement questions, then write your full Springer paper in Canvas)…"
-                    : "Message Chetak 1.1… (ask anything, upload PDF/DOCX, or request any word count)"
+                    : "Message Chetak AI… (ask anything, upload PDF/DOCX, or request any word count)"
                 }
                 className="flex-1 min-w-0 bg-transparent text-slate-100 placeholder-slate-400 text-[16px] sm:text-[15px] leading-6 resize-none focus:outline-none py-2 max-h-40 sm:max-h-44"
               />
@@ -1936,9 +1939,9 @@ export default function ChetakChatInterface() {
               )}
             </div>
 
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
+            <div className="mt-2.5 pb-[env(safe-area-inset-bottom)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
               <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2">
-                <span>Chetak 1.1 • Ananta Labs India</span>
+                <span>Chetak AI • Ananta Labs India</span>
                 <span className="hidden md:inline text-slate-600">•</span>
                 <span className="hidden md:inline">
                   SymPy mathematical verification &amp; multi-format document export active
@@ -2097,7 +2100,7 @@ export default function ChetakChatInterface() {
                 <div className="absolute -inset-3 rounded-full bg-amber-500/15 blur-xl pointer-events-none" />
                 <img
                   src="/chetak-logo.png"
-                  alt="Chetak 1.1"
+                  alt="Chetak AI"
                   className="relative h-9 w-auto object-contain"
                 />
               </div>

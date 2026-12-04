@@ -9,6 +9,8 @@ export const metadata: Metadata = {
   description:
     "Ananta Labs India is a founder-led deep-tech R&D lab based in Vadodara, Gujarat, India, developing intelligence for real-world systems across AI, computer vision, medical technology, and manufacturing.",
   keywords: [
+    "Chetak AI",
+    "Chetak AI Ananta Labs India",
     "Artificial Intelligence India",
     "Healthcare AI",
     "Medical Technology",
@@ -35,17 +37,17 @@ export const metadata: Metadata = {
     telephone: false,
   },
   openGraph: {
-    title: "Ananta Labs India | Founder-Led Deep-Tech R&D Lab",
+    title: "Ananta Labs India | Chetak AI & Deep-Tech R&D Lab",
     description:
-      "Developing next-generation AI, healthcare diagnostic interfaces, embedded systems, and computer vision systems for industrial impact.",
-    url: "https://anantalabs.in",
+      "Home of Chetak AI — developing next-generation scientific AI, healthcare diagnostic interfaces, embedded systems, and computer vision systems.",
+    url: "https://anantalabsindia.org",
     siteName: "Ananta Labs India",
     images: [
       {
-        url: "https://anantalabs.in/og-image.jpg",
+        url: "https://anantalabsindia.org/og-image.jpg",
         width: 1200,
         height: 630,
-        alt: "Ananta Labs India R&D Portal",
+        alt: "Ananta Labs India & Chetak AI",
       },
     ],
     locale: "en_IN",
@@ -53,13 +55,13 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "Ananta Labs India | Founder-Led Deep-Tech R&D Lab",
+    title: "Ananta Labs India | Chetak AI & Deep-Tech R&D Lab",
     description:
-      "Developing next-generation AI, healthcare diagnostic interfaces, embedded systems, and computer vision systems for industrial impact.",
-    images: ["https://anantalabs.in/og-image.jpg"],
+      "Home of Chetak AI — developing next-generation scientific AI, healthcare diagnostic interfaces, embedded systems, and computer vision systems.",
+    images: ["https://anantalabsindia.org/og-image.jpg"],
   },
   alternates: {
-    canonical: "https://anantalabs.in",
+    canonical: "https://anantalabsindia.org",
   },
   icons: {
     icon: [
@@ -90,8 +92,15 @@ export default function RootLayout({
     "@context": "https://schema.org",
     "@type": "Corporation",
     "name": "Ananta Labs India",
-    "url": "https://anantalabs.in",
-    "logo": "https://anantalabs.in/logo.jpg",
+    "url": "https://anantalabsindia.org",
+    "logo": "https://anantalabsindia.org/logo.jpg",
+    "sameAs": ["https://anantalabsindia.org/chetak", "https://chetak.anantalabsindia.org"],
+    "brand": {
+      "@type": "Brand",
+      "name": "Chetak AI",
+      "url": "https://anantalabsindia.org/chetak",
+      "logo": "https://anantalabsindia.org/chetak-logo.png",
+    },
     "description":
       "Ananta Labs India is a founder-led deep-tech R&D lab based in Vadodara, Gujarat, India, developing intelligence for real-world systems across AI, computer vision, medical technology, and manufacturing.",
     "address": {

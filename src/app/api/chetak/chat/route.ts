@@ -781,7 +781,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (!succeeded) {
-        throw new Error("Chetak 1.1 is temporarily busy. Please try again in a moment.");
+        throw new Error("Chetak AI is temporarily busy. Please try again in a moment.");
       }
 
       return { text: fullOutput, usageLimitReached: false };
@@ -875,7 +875,7 @@ export async function POST(req: NextRequest) {
     const message = err instanceof Error ? err.message : "Connection failed";
     return NextResponse.json(
       {
-        error: "Chetak 1.1 multi-agent engine encountered an error.",
+        error: "Chetak AI multi-agent engine encountered an error.",
         detail: message,
       },
       { status: 503 }

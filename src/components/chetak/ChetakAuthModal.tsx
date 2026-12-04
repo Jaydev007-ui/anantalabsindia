@@ -114,9 +114,9 @@ export default function ChetakAuthModal({
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <img src="/chetak-logo.png" alt="Chetak 1.1" className="h-6 w-auto object-contain" />
+            <img src="/chetak-logo.png" alt="Chetak AI" className="h-6 w-auto object-contain" />
             <span className="text-xs font-mono px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300">
-              {isAccountView ? "Account" : "1.1 Auth"}
+              {isAccountView ? "Account" : "Chetak AI"}
             </span>
           </div>
           <button
