@@ -178,7 +178,7 @@ export default function ChetakCanvasPanel({
       </div>
 
       {/* Canvas Body */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+      <div className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
         {viewMode === "edit" ? (
           <textarea
             value={content}

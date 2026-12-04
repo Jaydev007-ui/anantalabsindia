@@ -1,5 +1,13 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import ChetakChatInterface from "@/components/chetak/ChetakChatInterface";
+
+export const viewport: Viewport = {
+  themeColor: "#0B1120",
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+  interactiveWidget: "resizes-content",
+};
 
 export const metadata: Metadata = {
   title: "Chetak AI — Scientific Research, Paper Writing & Journal Finder AI | Ananta Labs India",

@@ -215,6 +215,64 @@ export default function ChetakChatInterface() {
   const [canvasTitle, setCanvasTitle] = useState("Chetak Scientific Paper");
   const [canvasContent, setCanvasContent] = useState("");
   const [canvasMsgId, setCanvasMsgId] = useState<string | null>(null);
+  const [viewportBox, setViewportBox] = useState<{ height: string; top: number }>({
+    height: "100dvh",
+    top: 0,
+  });
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+
+  // Lock dark background & sync with mobile visualViewport so opening the virtual keyboard
+  // NEVER pushes the chat header upward or reveals a white footer gap underneath.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlBg = html.style.backgroundColor;
+    const prevBodyBg = body.style.backgroundColor;
+    const prevBodyOverflow = body.style.overflow;
+    const prevOverscroll = html.style.overscrollBehavior;
+
+    html.style.backgroundColor = "#0B1120";
+    body.style.backgroundColor = "#0B1120";
+    body.style.overflow = "hidden";
+    html.style.overscrollBehavior = "none";
+
+    const updateViewport = () => {
+      const vv = window.visualViewport;
+      if (!vv) {
+        setViewportBox({ height: "100dvh", top: 0 });
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const nextHeight = Math.round(vv.height);
+      const nextTop = Math.max(0, Math.round(vv.offsetTop));
+      const keyboardVisible = window.innerWidth < 768 && window.innerHeight - vv.height > 120;
+      setIsKeyboardOpen(keyboardVisible);
+      setViewportBox({
+        height: `${nextHeight}px`,
+        top: nextTop,
+      });
+      if (keyboardVisible && window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+
+    updateViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", updateViewport);
+    vv?.addEventListener("scroll", updateViewport);
+    window.addEventListener("resize", updateViewport);
+
+    return () => {
+      vv?.removeEventListener("resize", updateViewport);
+      vv?.removeEventListener("scroll", updateViewport);
+      window.removeEventListener("resize", updateViewport);
+      html.style.backgroundColor = prevHtmlBg;
+      body.style.backgroundColor = prevBodyBg;
+      body.style.overflow = prevBodyOverflow;
+      html.style.overscrollBehavior = prevOverscroll;
+    };
+  }, []);
 
   const refreshAuthStatus = useCallback(async () => {
     try {
@@ -1209,7 +1267,10 @@ export default function ChetakChatInterface() {
   );
 
   return (
-    <div className="flex h-[100dvh] w-full overflow-hidden bg-[#0B1120] text-slate-100">
+    <div
+      style={{ height: viewportBox.height, top: `${viewportBox.top}px` }}
+      className="fixed left-0 right-0 flex w-full overflow-hidden bg-[#0B1120] text-slate-100 touch-manipulation"
+    >
       {/* Desktop Sidebar */}
       {sidebarOpen && <aside className="hidden md:block w-72 shrink-0 h-full">{renderSidebarContent()}</aside>}
 
@@ -1847,7 +1908,13 @@ export default function ChetakChatInterface() {
         </main>
 
         {/* Bottom Floating ChatGPT-Style Prompt Composer */}
-        <footer className="shrink-0 px-2.5 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 pt-2 bg-gradient-to-t from-[#0B1120] via-[#0B1120] to-transparent">
+        <footer
+          className={`shrink-0 px-2.5 sm:px-6 bg-gradient-to-t from-[#0B1120] via-[#0B1120] to-transparent ${
+            isKeyboardOpen
+              ? "pt-1.5 pb-1.5"
+              : "pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4"
+          }`}
+        >
           <div className="max-w-3xl mx-auto">
             {attachment && (
               <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-xs text-sky-200 max-w-full">
@@ -1901,6 +1968,14 @@ export default function ChetakChatInterface() {
                 rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onFocus={() => {
+                  if (typeof window !== "undefined" && window.innerWidth < 768) {
+                    setTimeout(() => {
+                      window.scrollTo(0, 0);
+                      messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+                    }, 120);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -1939,7 +2014,11 @@ export default function ChetakChatInterface() {
               )}
             </div>
 
-            <div className="mt-2.5 pb-[env(safe-area-inset-bottom)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
+            <div
+              className={`${
+                isKeyboardOpen ? "hidden sm:flex" : "flex"
+              } mt-2 pb-[env(safe-area-inset-bottom)] flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1`}
+            >
               <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2">
                 <span>Chetak AI • Ananta Labs India</span>
                 <span className="hidden md:inline text-slate-600">•</span>
