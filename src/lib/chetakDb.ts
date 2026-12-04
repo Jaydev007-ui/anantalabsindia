@@ -4,7 +4,7 @@
 
 import fs from "fs";
 import path from "path";
-import { getCollection } from "./db";
+import { getCollection, getMysqlPool } from "./db";
 import {
   ChetakPlanId,
   getEffectivePlanId,
@@ -230,10 +230,77 @@ function rowToUser(row: Record<string, unknown>): ChetakUser {
 }
 
 // ---------------------------------------------------------------------------
-// Public Database API (MongoDB -> Built-in Unlimited SQLite -> JSON fallback)
+// TiDB Cloud Serverless (MySQL-compatible, 5 GB Free) Auto-Initialized Pool
+// ---------------------------------------------------------------------------
+let chetakTidbReady = false;
+
+async function getChetakTidbPool() {
+  const pool = await getMysqlPool();
+  if (!pool) return null;
+  if (!chetakTidbReady) {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS chetak_users (
+          id VARCHAR(128) PRIMARY KEY,
+          email VARCHAR(255) UNIQUE NOT NULL,
+          name VARCHAR(255) NOT NULL,
+          avatar TEXT,
+          provider VARCHAR(32) NOT NULL DEFAULT 'local',
+          google_id VARCHAR(255),
+          password_hash TEXT,
+          daily_limit INT NOT NULL DEFAULT 20,
+          plan VARCHAR(32) NOT NULL DEFAULT 'free',
+          plan_expires_at VARCHAR(64),
+          personal_api_key_enc TEXT,
+          personal_api_provider VARCHAR(64),
+          created_at VARCHAR(64) NOT NULL,
+          updated_at VARCHAR(64) NOT NULL
+        )
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS chetak_daily_usage (
+          account_key VARCHAR(255) NOT NULL,
+          usage_date VARCHAR(64) NOT NULL,
+          count INT NOT NULL DEFAULT 0,
+          updated_at VARCHAR(64) NOT NULL,
+          PRIMARY KEY (account_key, usage_date)
+        )
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS chetak_orders (
+          order_id VARCHAR(128) PRIMARY KEY,
+          payment_id VARCHAR(128) NOT NULL,
+          user_id VARCHAR(128) NOT NULL,
+          email VARCHAR(255) NOT NULL,
+          plan VARCHAR(32) NOT NULL,
+          amount_paise INT NOT NULL,
+          currency VARCHAR(16) NOT NULL DEFAULT 'INR',
+          status VARCHAR(32) NOT NULL DEFAULT 'paid',
+          created_at VARCHAR(64) NOT NULL
+        )
+      `);
+      chetakTidbReady = true;
+    } catch (err) {
+      console.error("[ChetakDB] TiDB table init error:", err);
+      return null;
+    }
+  }
+  return pool;
+}
+
+// ---------------------------------------------------------------------------
+// Public Database API (TiDB Cloud -> MongoDB -> Built-in SQLite -> JSON)
 // ---------------------------------------------------------------------------
 export async function findUserByEmail(email: string): Promise<ChetakUser | null> {
   const normalized = email.trim().toLowerCase();
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    const [rows] = await tidb.query("SELECT * FROM chetak_users WHERE email = ? LIMIT 1", [normalized]);
+    const list = rows as Record<string, unknown>[];
+    return list[0] ? rowToUser(list[0]) : null;
+  }
+
   const mongoCol = await getCollection("chetak_users");
   if (mongoCol) {
     const doc = await mongoCol.findOne({ email: normalized });
@@ -251,6 +318,13 @@ export async function findUserByEmail(email: string): Promise<ChetakUser | null>
 }
 
 export async function findUserById(id: string): Promise<ChetakUser | null> {
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    const [rows] = await tidb.query("SELECT * FROM chetak_users WHERE id = ? LIMIT 1", [id]);
+    const list = rows as Record<string, unknown>[];
+    return list[0] ? rowToUser(list[0]) : null;
+  }
+
   const mongoCol = await getCollection("chetak_users");
   if (mongoCol) {
     const doc = await mongoCol.findOne({ id });
@@ -278,6 +352,45 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
     dailyLimit: isUnlimitedEmail(user.email) ? 999999 : planCfg.credits,
     updatedAt: new Date().toISOString(),
   };
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query(
+      `INSERT INTO chetak_users (
+        id, email, name, avatar, provider, google_id, password_hash,
+        daily_limit, plan, plan_expires_at, personal_api_key_enc, personal_api_provider, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        name = VALUES(name),
+        avatar = VALUES(avatar),
+        provider = VALUES(provider),
+        google_id = VALUES(google_id),
+        password_hash = VALUES(password_hash),
+        daily_limit = VALUES(daily_limit),
+        plan = VALUES(plan),
+        plan_expires_at = VALUES(plan_expires_at),
+        personal_api_key_enc = VALUES(personal_api_key_enc),
+        personal_api_provider = VALUES(personal_api_provider),
+        updated_at = VALUES(updated_at)`,
+      [
+        normalized.id,
+        normalized.email,
+        normalized.name,
+        normalized.avatar || null,
+        normalized.provider,
+        normalized.googleId || null,
+        normalized.passwordHash || null,
+        normalized.dailyLimit,
+        normalized.plan || "free",
+        normalized.planExpiresAt || null,
+        normalized.personalApiKeyEnc || null,
+        normalized.personalApiProvider || null,
+        normalized.createdAt,
+        normalized.updatedAt,
+      ]
+    );
+    return normalized;
+  }
 
   const mongoCol = await getCollection("chetak_users");
   if (mongoCol) {
@@ -350,6 +463,30 @@ export async function updateUserPlan(
 }
 
 export async function recordPaymentOrder(order: ChetakPaymentOrder): Promise<void> {
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query(
+      `INSERT INTO chetak_orders (
+        order_id, payment_id, user_id, email, plan, amount_paise, currency, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        payment_id = VALUES(payment_id),
+        status = VALUES(status)`,
+      [
+        order.orderId,
+        order.paymentId,
+        order.userId,
+        order.email,
+        order.plan,
+        order.amountPaise,
+        order.currency,
+        order.status,
+        order.createdAt,
+      ]
+    );
+    return;
+  }
+
   const mongoCol = await getCollection("chetak_orders");
   if (mongoCol) {
     await mongoCol.updateOne({ orderId: order.orderId }, { $set: order }, { upsert: true });
@@ -379,6 +516,16 @@ export async function recordPaymentOrder(order: ChetakPaymentOrder): Promise<voi
 }
 
 export async function getDailyUsageCount(accountKey: string, date = getTodayUtcDate()): Promise<number> {
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    const [rows] = await tidb.query(
+      "SELECT count FROM chetak_daily_usage WHERE account_key = ? AND usage_date = ? LIMIT 1",
+      [accountKey, date]
+    );
+    const list = rows as Array<{ count?: number }>;
+    return Number(list[0]?.count || 0);
+  }
+
   const mongoCol = await getCollection("chetak_daily_usage");
   if (mongoCol) {
     const doc = await mongoCol.findOne({ accountKey, usageDate: date });
@@ -399,6 +546,20 @@ export async function getDailyUsageCount(accountKey: string, date = getTodayUtcD
 
 export async function incrementDailyUsageCount(accountKey: string, date = getTodayUtcDate()): Promise<number> {
   const now = new Date().toISOString();
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query(
+      `INSERT INTO chetak_daily_usage (account_key, usage_date, count, updated_at)
+       VALUES (?, ?, 1, ?)
+       ON DUPLICATE KEY UPDATE
+         count = count + 1,
+         updated_at = VALUES(updated_at)`,
+      [accountKey, date, now]
+    );
+    return getDailyUsageCount(accountKey, date);
+  }
+
   const mongoCol = await getCollection("chetak_daily_usage");
   if (mongoCol) {
     await mongoCol.updateOne(

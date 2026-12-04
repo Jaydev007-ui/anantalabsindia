@@ -16,13 +16,13 @@ const BINS: Record<string, string> = {
   stats: "https://extendsclass.com/api/json-storage/bin/befcbbd",
 };
 
-// MySQL configuration params
-const mysqlUrl = process.env.MYSQL_URL;
-const mysqlHost = process.env.MYSQL_HOST;
-const mysqlUser = process.env.MYSQL_USER;
-const mysqlPassword = process.env.MYSQL_PASSWORD;
-const mysqlDatabase = process.env.MYSQL_DATABASE;
-const mysqlPort = process.env.MYSQL_PORT || "3306";
+// MySQL / TiDB Cloud Serverless configuration params
+const mysqlUrl = process.env.TIDB_URL || process.env.MYSQL_URL;
+const mysqlHost = process.env.TIDB_HOST || process.env.MYSQL_HOST;
+const mysqlUser = process.env.TIDB_USER || process.env.MYSQL_USER;
+const mysqlPassword = process.env.TIDB_PASSWORD || process.env.MYSQL_PASSWORD;
+const mysqlDatabase = process.env.TIDB_DATABASE || process.env.MYSQL_DATABASE || "test";
+const mysqlPort = process.env.TIDB_PORT || process.env.MYSQL_PORT || "4000";
 
 let pool: mysql.Pool | null = null;
 let mysqlInitialized = false;
@@ -101,20 +101,36 @@ export async function getMysqlPool() {
   if (!hasConfig) return null;
 
   try {
-    const config: any = mysqlUrl
-      ? { uri: mysqlUrl }
-      : {
-          host: mysqlHost,
-          user: mysqlUser,
-          password: mysqlPassword,
-          database: mysqlDatabase,
-          port: parseInt(mysqlPort, 10),
-          waitForConnections: true,
-          connectionLimit: 10,
-          queueLimit: 0,
-        };
+    const isTidb =
+      Boolean(process.env.TIDB_URL || process.env.TIDB_HOST) ||
+      String(mysqlUrl || mysqlHost || "").includes("tidbcloud.com");
 
-    pool = mysqlUrl ? mysql.createPool(mysqlUrl) : mysql.createPool(config);
+    if (mysqlUrl) {
+      const parsed = new URL(mysqlUrl);
+      pool = mysql.createPool({
+        host: parsed.hostname,
+        port: Number(parsed.port || (isTidb ? 4000 : 3306)),
+        user: decodeURIComponent(parsed.username),
+        password: decodeURIComponent(parsed.password),
+        database: parsed.pathname.replace(/^\//, "") || mysqlDatabase || "test",
+        waitForConnections: true,
+        connectionLimit: 5,
+        queueLimit: 0,
+        ...(isTidb ? { ssl: { minVersion: "TLSv1.2", rejectUnauthorized: true } } : {}),
+      });
+    } else {
+      pool = mysql.createPool({
+        host: mysqlHost,
+        user: mysqlUser,
+        password: mysqlPassword,
+        database: mysqlDatabase,
+        port: parseInt(mysqlPort, 10),
+        waitForConnections: true,
+        connectionLimit: 5,
+        queueLimit: 0,
+        ...(isTidb ? { ssl: { minVersion: "TLSv1.2", rejectUnauthorized: true } } : {}),
+      });
+    }
 
     if (!mysqlInitialized) {
       const conn = await pool.getConnection();
