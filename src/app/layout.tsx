@@ -5,7 +5,8 @@ import UnifyEngine from "@/components/ui/UnifyEngine";
 import AiChatbot from "@/components/chatbot/AiChatbot";
 
 export const metadata: Metadata = {
-  title: "Ananta Labs India | Founder-Led Deep-Tech R&D Lab",
+  metadataBase: new URL("https://anantalabsindia.org"),
+  title: "Ananta Labs India | Chetak AI & Founder-Led Deep-Tech R&D Lab",
   description:
     "Ananta Labs India is a founder-led deep-tech R&D lab based in Vadodara, Gujarat, India, developing intelligence for real-world systems across AI, computer vision, medical technology, and manufacturing.",
   keywords: [

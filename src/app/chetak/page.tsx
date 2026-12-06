@@ -112,6 +112,23 @@ export default function ChetakPage() {
         ],
       },
       {
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          {
+            "@type": "ListItem",
+            position: 1,
+            name: "Ananta Labs India",
+            item: "https://anantalabsindia.org",
+          },
+          {
+            "@type": "ListItem",
+            position: 2,
+            name: "Chetak AI",
+            item: "https://anantalabsindia.org/chetak",
+          },
+        ],
+      },
+      {
         "@type": "FAQPage",
         mainEntity: [
           {
@@ -141,9 +158,48 @@ export default function ChetakPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(chetakJsonLd) }}
       />
-      <h1 className="sr-only">
-        Chetak AI — Scientific Research, Paper Writing &amp; Journal Finder AI by Ananta Labs India
-      </h1>
+      <section className="sr-only" aria-label="About Chetak AI">
+        <h1>
+          Chetak AI — Scientific Research, Paper Writing &amp; Journal Finder AI by Ananta Labs India
+        </h1>
+        <p>
+          Chetak AI is an advanced scientific research and technical writing AI workspace created by
+          Ananta Labs India. Built for researchers, engineers, PhD scholars, and students, Chetak AI
+          combines multi-agent literature search, Springer-format paper drafting in a live Manuscript
+          Canvas, publication-grade scientific diagrams and graphs, SymPy equation verification, and
+          watermark-free exports to Microsoft Word (.docx), PDF, LaTeX (.tex), Markdown (.md), and CSV.
+        </p>
+        <h2>Core Capabilities of Chetak AI</h2>
+        <ul>
+          <li>
+            <strong>Research AI Paper Architect:</strong> Interactive requirement interview that drafts
+            complete, publication-ready Springer-format technical manuscripts with an ultra-strong
+            Introduction, verified citations, and rendered scientific figures.
+          </li>
+          <li>
+            <strong>Find Journal &amp; Conference Matcher:</strong> Upload a PDF, Word (.docx), or text
+            manuscript to discover subject-matching Q1, Q2, Q3, Q4, and Open-Access peer-reviewed
+            journals with Impact Factor, CiteScore, APC fees, acceptance timeline, and publication timeline.
+          </li>
+          <li>
+            <strong>General GPT &amp; Academic Humanizer:</strong> Pure technical, mathematical, and
+            scientific reasoning with an integrated Academic Humanizer for natural scholarly prose.
+          </li>
+          <li>
+            <strong>Chetak 1.1 &amp; Chetak 1.2 Models:</strong> Start free with 20 credits per day on
+            Chetak 1.1, or upgrade to Pro (₹149/month, 100 credits renewing every 3 hours) or Ultra
+            (₹199/month, 220 credits renewing every 1.5 hours) to unlock Chetak 1.2 and scientific diagrams.
+          </li>
+        </ul>
+        <nav aria-label="Ananta Labs India Links">
+          <a href="https://anantalabsindia.org/">Ananta Labs India Home</a>
+          <a href="https://anantalabsindia.org/research">Ananta Research Hub</a>
+          <a href="https://anantalabsindia.org/products">Ananta Labs Products</a>
+          <a href="https://anantalabsindia.org/knowledge-hub">Knowledge Hub</a>
+          <a href="https://anantalabsindia.org/privacy">Privacy Policy</a>
+          <a href="https://anantalabsindia.org/terms">Terms of Service</a>
+        </nav>
+      </section>
       <ChetakChatInterface />
     </>
   );

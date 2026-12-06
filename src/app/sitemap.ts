@@ -13,13 +13,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
       url: "https://anantalabsindia.org/chetak",
       lastModified: now,
       changeFrequency: "daily",
-      priority: 0.95,
-    },
-    {
-      url: "https://chetak.anantalabsindia.org",
-      lastModified: now,
-      changeFrequency: "daily",
-      priority: 0.95,
+      priority: 1.0,
     },
     {
       url: "https://anantalabsindia.org/research",

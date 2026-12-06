@@ -40,6 +40,12 @@ export default function Footer() {
             <span>UNIFY Engine Active</span>
           </div>
           <a
+            href="/chetak"
+            className="hover:text-[#0D9488] transition-colors font-semibold text-slate-800"
+          >
+            Chetak AI
+          </a>
+          <a
             href="/research"
             className="hover:text-[#0D9488] transition-colors"
           >

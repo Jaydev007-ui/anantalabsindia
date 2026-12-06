@@ -1,4 +1,7 @@
 User-agent: *
 Allow: /
+Allow: /chetak
+Disallow: /api/
+Disallow: /admin
 
-Sitemap: https://anantalabs.in/sitemap.xml
+Sitemap: https://anantalabsindia.org/sitemap.xml
