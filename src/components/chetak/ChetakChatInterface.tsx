@@ -2026,21 +2026,38 @@ export default function ChetakChatInterface() {
                   SymPy mathematical verification &amp; multi-format document export active
                 </span>
               </div>
-              <a
-                href="https://overbid.in/product/anantalabsindia"
-                target="_blank"
-                rel="nofollow"
-                title="Find us on overbid.in"
-                className="inline-flex items-center shrink-0 opacity-90 hover:opacity-100 transition"
-              >
-                <img
-                  src="https://overbid.in/badge.svg"
-                  alt="Find us on overbid.in"
-                  width={168}
-                  height={54}
-                  className="h-8 sm:h-9 w-auto object-contain"
-                />
-              </a>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href="https://overbid.in/product/anantalabsindia"
+                  target="_blank"
+                  rel="nofollow"
+                  title="Find us on overbid.in"
+                  className="inline-flex items-center shrink-0 opacity-90 hover:opacity-100 transition"
+                >
+                  <img
+                    src="https://overbid.in/badge.svg"
+                    alt="Find us on overbid.in"
+                    width={168}
+                    height={54}
+                    className="h-7 sm:h-9 w-auto object-contain"
+                  />
+                </a>
+                <a
+                  href="https://launchbuff.com/products/chetak-ai-m2uhax"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Featured on LaunchBuff"
+                  className="inline-flex items-center shrink-0 opacity-90 hover:opacity-100 transition"
+                >
+                  <img
+                    src="https://launchbuff.com/badge-featured-light.svg"
+                    alt="Featured on LaunchBuff"
+                    width={256}
+                    height={80}
+                    className="h-7 sm:h-9 w-auto object-contain"
+                  />
+                </a>
+              </div>
             </div>
           </div>
         </footer>
