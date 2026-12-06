@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Deep obsidian dark background -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1325"/>
+      <stop offset="55%" stop-color="#070C18"/>
+      <stop offset="100%" stop-color="#040710"/>
+    </linearGradient>
+
+    <!-- Subtle sky-blue ambient glow -->
+    <radialGradient id="glow" cx="50%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#0284C7" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#070C18" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Signature Chetak electric blue arc gradient -->
+    <linearGradient id="arcGrad" x1="0%" y1="70%" x2="100%" y2="15%">
+      <stop offset="0%" stop-color="#007CF0"/>
+      <stop offset="50%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+
+    <!-- Metallic crisp white-silver C body gradient (matching official Chetak logo) -->
+    <linearGradient id="cGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+
+    <!-- Border ring gradient -->
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.6"/>
+      <stop offset="50%" stop-color="#1E293B" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0.45"/>
+    </linearGradient>
+
+    <filter id="dropShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0284C7" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- Rounded app-icon background -->
+  <rect x="12" y="12" width="488" height="488" rx="112" fill="url(#bgGrad)" stroke="url(#borderGrad)" stroke-width="10"/>
+  <rect x="12" y="12" width="488" height="488" rx="112" fill="url(#glow)"/>
+
+  <!-- Iconic Chetak "C" with top curved blue swoosh arc -->
+  <g filter="url(#dropShadow)" transform="translate(8, 12)">
+    <!-- Signature Blue Curved Swoosh Arc over the C -->
+    <path
+      d="M 62 246
+         C 84 150, 166 74, 294 68
+         C 342 66, 384 78, 412 96
+         L 392 154
+         C 362 138, 326 130, 286 132
+         C 192 138, 128 186, 86 256
+         Z"
+      fill="url(#arcGrad)"
+    />
+
+    <!-- Bold Italicized Metallic-White "C" Body -->
+    <path
+      d="M 244 176
+         C 178 194, 146 244, 148 300
+         C 150 356, 192 384, 256 382
+         C 300 380, 340 368, 376 346
+         L 360 408
+         C 324 426, 280 436, 232 436
+         C 132 436, 76 376, 82 288
+         C 88 214, 150 156, 248 148
+         Z"
+      fill="url(#cGrad)"
+    />
+  </g>
+</svg>

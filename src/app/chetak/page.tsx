@@ -30,6 +30,15 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "https://anantalabsindia.org/chetak",
   },
+  icons: {
+    icon: [
+      { url: "/chetak-favicon.svg", type: "image/svg+xml" },
+      { url: "/chetak-favicon-48.png", sizes: "48x48", type: "image/png" },
+      { url: "/chetak-favicon.png", sizes: "512x512", type: "image/png" },
+    ],
+    shortcut: "/chetak-favicon-48.png",
+    apple: "/chetak-apple-icon.png",
+  },
   openGraph: {
     title: "Chetak AI — Scientific Research & Paper Writing AI | Ananta Labs India",
     description:
