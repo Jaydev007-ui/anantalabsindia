@@ -68,6 +68,7 @@ const BUILTIN_UNLIMITED_EMAILS = [
   "jaydevzala07@gmail.com",
   "abrarmahedi.cinemawala@paruluniversity.ac.in",
   "akash.shukla24301@paruluniversity.ac.in",
+  "sanjeevyadav@yahoo.com",
 ];
 
 export function isUnlimitedEmail(email?: string | null): boolean {

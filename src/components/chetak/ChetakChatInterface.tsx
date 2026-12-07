@@ -1223,7 +1223,9 @@ export default function ChetakChatInterface() {
           const limitMsg =
             String(parsed?.message || "") ||
             "Chetak usage limit reached. Please wait a moment and try again.";
-          setUsageLimitModal(limitMsg);
+          // Upstream AI engines throttled — not the user's credits. Show inline notice, never the limit popup.
+          const isProviderBusy = parsed?.reason === "provider_busy";
+          if (!isProviderBusy) setUsageLimitModal(limitMsg);
           setSessions((prev) =>
             prev.map((s) =>
               s.id === currentSessionId

@@ -34,9 +34,14 @@ function sseSourcesEvent(sources: VerifiedSource[]): string {
   return `data: ${JSON.stringify({ chetak_event: "sources", sources })}\n\n`;
 }
 
+// `reason: "provider_busy"` = upstream AI engines are throttled (NOT the user's account credits).
 function sseUsageLimitEvent(message: string): string {
-  return `data: ${JSON.stringify({ chetak_event: "usage_limit", message })}\n\n`;
+  return `data: ${JSON.stringify({ chetak_event: "usage_limit", reason: "provider_busy", message })}\n\n`;
 }
+
+// Free-tier fallback providers (Groq, Cerebras, SambaNova, OpenRouter...) have small per-request
+// token windows. Large PDFs make them reject with 413/429, so they receive a compacted document.
+const COMPACT_GROUNDING_CHARS = 12000;
 
 function sseCanvasEvent(title: string): string {
   return `data: ${JSON.stringify({ chetak_event: "open_canvas", title })}\n\n`;
@@ -114,14 +119,15 @@ async function pipeOpenAICompatible(
   formattedMessages: Msg[],
   maxTokens: number,
   temperature: number,
-  onDelta: (text: string) => void
+  onDelta: (text: string) => void,
+  options?: { extraBody?: Record<string, unknown>; firstTokenMs?: number }
 ): Promise<PipeResult> {
   if (!apiKey) return { ok: false };
   const controller = new AbortController();
   let gotFirstToken = false;
   const firstTokenTimer = setTimeout(() => {
     if (!gotFirstToken) controller.abort();
-  }, 26000);
+  }, options?.firstTokenMs ?? 26000);
 
   try {
     const res = await fetch(url, {
@@ -137,6 +143,7 @@ async function pipeOpenAICompatible(
         max_tokens: maxTokens,
         temperature,
         stream: true,
+        ...(options?.extraBody || {}),
       }),
     });
     if (!res.ok || !res.body) {
@@ -161,7 +168,14 @@ async function pipeOpenAICompatible(
         if (!raw || raw === "[DONE]") continue;
         try {
           const parsed = JSON.parse(raw);
-          const delta = parsed?.choices?.[0]?.delta?.content;
+          const deltaObj = parsed?.choices?.[0]?.delta;
+          const delta = deltaObj?.content;
+          // Reasoning models (NVIDIA Nemotron) stream hidden "thinking" first — that proves the
+          // engine is alive, so it must not trip the first-token timeout. Never shown to the user.
+          if (!gotFirstToken && (deltaObj?.reasoning_content || deltaObj?.reasoning)) {
+            gotFirstToken = true;
+            clearTimeout(firstTokenTimer);
+          }
           if (typeof delta === "string" && delta.length > 0) {
             if (!gotFirstToken) {
               gotFirstToken = true;
@@ -653,6 +667,17 @@ export async function POST(req: NextRequest) {
         editChunkInfo: typedEditChunk,
       });
       const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", effectiveEvidence);
+      const groundingText = String(grounding_context || "");
+      // Compact payload for small-window free providers (keeps head + tail of the attached document)
+      const compactFormatted =
+        groundingText.length > COMPACT_GROUNDING_CHARS
+          ? buildFinalMessages(
+              messages,
+              sysPrompt,
+              `${groundingText.slice(0, Math.floor(COMPACT_GROUNDING_CHARS * 0.75))}\n\n[...middle of document condensed for this engine...]\n\n${groundingText.slice(-Math.floor(COMPACT_GROUNDING_CHARS * 0.25))}`,
+              effectiveEvidence.slice(0, 6000)
+            )
+          : formatted;
 
       let fullOutput = "";
       const collectDelta = (chunk: string) => {
@@ -681,7 +706,12 @@ export async function POST(req: NextRequest) {
           ],
         };
         const chosenModels = nvidiaTierOrder[model_tier] || nvidiaTierOrder["chetak-1.2-medium"];
+        // Low/Medium: disable hidden "thinking" so answers start in ~1–3s (thinking on large PDFs
+        // previously exceeded the first-token timeout and silently fell back to Gemini).
+        // High keeps thinking for depth; reasoning tokens now count as "alive".
+        const isHighTier = model_tier === "chetak-1.2-high";
         for (const nvModel of chosenModels) {
+          const isUltra = nvModel.includes("ultra");
           const res = await pipeOpenAICompatible(
             "https://integrate.api.nvidia.com/v1/chat/completions",
             NVIDIA_API_KEY,
@@ -689,7 +719,12 @@ export async function POST(req: NextRequest) {
             formatted,
             Math.min(effectiveMaxTokens, 16384),
             temperature,
-            collectDelta
+            collectDelta,
+            {
+              extraBody: isHighTier ? undefined : { chat_template_kwargs: { enable_thinking: false } },
+              // Ultra 550B is frequently queued on NVIDIA's free endpoint — fail over fast.
+              firstTokenMs: isUltra ? 12000 : 20000,
+            }
           );
           if (res.rateLimited) anyRateLimited = true;
           if (res.ok) { succeeded = true; break; }
@@ -712,7 +747,7 @@ export async function POST(req: NextRequest) {
             "https://api.groq.com/openai/v1/chat/completions",
             GROQ_API_KEY,
             groqModel,
-            formatted,
+            compactFormatted,
             Math.min(effectiveMaxTokens, 32768),
             temperature,
             collectDelta
@@ -729,7 +764,7 @@ export async function POST(req: NextRequest) {
             "https://api.puter.com/puterai/openai/v1/chat/completions",
             PUTER_AUTH_TOKEN,
             model,
-            formatted,
+            compactFormatted,
             Math.min(effectiveMaxTokens, 16384),
             temperature,
             collectDelta
@@ -758,7 +793,7 @@ export async function POST(req: NextRequest) {
           "https://api.cerebras.ai/v1/chat/completions",
           CEREBRAS_API_KEY,
           "llama-3.3-70b",
-          formatted,
+          compactFormatted,
           Math.min(effectiveMaxTokens, 16384),
           temperature,
           collectDelta
@@ -773,7 +808,7 @@ export async function POST(req: NextRequest) {
           "https://api.sambanova.ai/v1/chat/completions",
           SAMBANOVA_API_KEY,
           "Meta-Llama-3.3-70B-Instruct",
-          formatted,
+          compactFormatted,
           Math.min(effectiveMaxTokens, 16384),
           temperature,
           collectDelta
@@ -789,7 +824,7 @@ export async function POST(req: NextRequest) {
             "https://openrouter.ai/api/v1/chat/completions",
             OPENROUTER_API_KEY,
             orModel,
-            formatted,
+            compactFormatted,
             Math.min(effectiveMaxTokens, 16384),
             temperature,
             collectDelta
@@ -805,7 +840,7 @@ export async function POST(req: NextRequest) {
           "https://api.mistral.ai/v1/chat/completions",
           MISTRAL_API_KEY,
           "mistral-small-latest",
-          formatted,
+          compactFormatted,
           Math.min(effectiveMaxTokens, 16384),
           temperature,
           collectDelta
@@ -865,12 +900,13 @@ export async function POST(req: NextRequest) {
       }
 
       if (!succeeded && anyRateLimited) {
-        const limitMsg = "Chetak usage limit reached. Please wait a moment and try again.";
+        const limitMsg =
+          "Chetak's AI engines are under heavy load right now. This is not your account limit — your credits are untouched. Please retry in 30–60 seconds.";
         onStep({
           id: "synthesizer",
           agent: "Scientific Synthesis Agent",
           status: "skipped",
-          detail: "Usage limit reached",
+          detail: "AI engines busy — retry shortly",
         });
         onUsageLimit(limitMsg);
         return { text: "", usageLimitReached: true };
@@ -944,8 +980,8 @@ export async function POST(req: NextRequest) {
       }
       if (result.usageLimitReached) {
         return NextResponse.json(
-          { code: "USAGE_LIMIT_REACHED", error: limitMessage || "Chetak usage limit reached." },
-          { status: 429 }
+          { code: "ENGINE_BUSY", error: limitMessage || "Chetak's AI engines are busy. Please retry shortly." },
+          { status: 503 }
         );
       }
       const resJson = NextResponse.json({
