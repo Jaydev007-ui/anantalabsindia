@@ -757,6 +757,31 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Priority 2.5: NVIDIA NIM emergency failover for Chetak 1.1 when Gemini (503/429) & Groq (TPM) are throttled
+      if (!succeeded && !isChetak12 && NVIDIA_API_KEY) {
+        const nvFallbackModels = [
+          "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        ];
+        for (const nvModel of nvFallbackModels) {
+          const res = await pipeOpenAICompatible(
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            NVIDIA_API_KEY,
+            nvModel,
+            formatted,
+            Math.min(effectiveMaxTokens, 16384),
+            temperature,
+            collectDelta,
+            {
+              extraBody: { chat_template_kwargs: { enable_thinking: false } },
+              firstTokenMs: 20000,
+            }
+          );
+          if (res.rateLimited) anyRateLimited = true;
+          if (res.ok) { succeeded = true; break; }
+        }
+      }
+
       // Priority 3: Silent Puter Claude Latest
       if (!succeeded && PUTER_AUTH_TOKEN) {
         for (const model of ["claude-sonnet-4-5", "claude-sonnet-4", "claude-3-7-sonnet"]) {

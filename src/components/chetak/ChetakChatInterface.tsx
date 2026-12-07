@@ -1330,7 +1330,7 @@ export default function ChetakChatInterface() {
           );
 
           // Cooldown between multi-part requests to avoid upstream burst rate limits
-          await waitWithAbort(1800);
+          await waitWithAbort(3000);
           if (controller.signal.aborted) break;
 
           if (accumulated.trim().length > 0 && !accumulated.endsWith("\n\n")) {
@@ -1342,13 +1342,16 @@ export default function ChetakChatInterface() {
           let partCompleted = false;
           let hitRateLimit = false;
 
-          for (let attempt = 0; attempt < 2 && !partCompleted; attempt++) {
+          // Exponential backoff: free upstream engines throttle per-minute, so give them time to renew
+          const retryDelaysMs = [6000, 12000, 20000, 30000];
+          for (let attempt = 0; attempt <= retryDelaysMs.length && !partCompleted; attempt++) {
             if (controller.signal.aborted) break;
             if (attempt > 0) {
+              const delayMs = retryDelaysMs[attempt - 1];
               setCanvasProgressLabel(
-                `Waiting briefly before retrying Part ${part.partIndex} of ${part.totalParts}...`
+                `AI engines busy — retrying Part ${part.partIndex} of ${part.totalParts} in ${Math.round(delayMs / 1000)}s (attempt ${attempt + 1}/${retryDelaysMs.length + 1})...`
               );
-              await waitWithAbort(4500);
+              await waitWithAbort(delayMs);
               if (controller.signal.aborted) break;
               setCanvasProgressLabel(
                 `Drafting Part ${part.partIndex} of ${part.totalParts}: ${part.title}...`
