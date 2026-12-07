@@ -13,6 +13,12 @@ import {
   runAutoScientificWebSearch,
   shouldAutoSearchWeb,
 } from "./chetakWebSearch";
+import {
+  MAX_DOCUMENT_PAGES,
+  ManuscriptPartSpec,
+  WORDS_PER_PAGE,
+  detectRequestedPages,
+} from "./chetakChunker";
 
 export interface AgentStepEvent {
   id: string;
@@ -26,6 +32,8 @@ export interface AgentPlan {
   taskType:
     | "research_interview"
     | "full_scientific_paper"
+    | "paper_section_part"
+    | "document_edit_chunk"
     | "find_journal_conference"
     | "humanize_rewrite"
     | "literature_review"
@@ -39,6 +47,8 @@ export interface AgentPlan {
   wantsDiagrams: boolean;
   diagramRequiresUpgrade: boolean;
   openCanvas: boolean;
+  hasUserFindings: boolean;
+  requestedPages: number | null;
   requestedWords: number | null;
   requestedIntroWords: number | null;
   requestedRefCount: number | null;
@@ -106,6 +116,14 @@ export const SPRINGER_TECHNICAL_PAPER_FORMAT = [
   "10. **References**: Numbered Springer-style journal references (`1. Author A, Author B (Year) Title. Journal Vol:Pages. DOI`) — strictly real, verified citations only.",
 ].join("\n");
 
+export const ZERO_FAKE_DATA_DIRECTIVE = [
+  "STRICT ZERO-FABRICATION / NO FAKE DATA POLICY (NON-NEGOTIABLE):",
+  "- Chetak AI is a scientific paper drafting, structuring, and refinement partner — NEVER an inventor of fake data.",
+  "- NEVER fabricate, invent, or guess unprovided experimental measurements, lab readings, clinical counts, sample sizes, p-values, R^2 values, survey percentages, or instrument logs.",
+  "- When `<attached_user_document>` contains real research findings, tables, datasets, or lab notes, use and cite those EXACT numbers faithfully without altering them.",
+  "- When NO experimental dataset is provided for an empirical slot: either frame that section strictly around verified published literature benchmarks (cited `[1]`, `[2]`...) OR place explicit `[INSERT YOUR MEASURED VALUE]` placeholders inside tables so the author inserts their real readings cleanly.",
+].join("\n");
+
 export const ACADEMIC_HUMANIZER_DIRECTIVE = [
   "STRONG ACADEMIC HUMANIZER DIRECTIVE (Natural Human Scholarly Voice):",
   "- Write with the crisp, authoritative, direct prose of a seasoned peer-reviewed journal author (like Springer/Elsevier/IEEE technical papers).",
@@ -130,11 +148,21 @@ export function runPlannerAgent(
   isHumanizeRequest = false,
   fullConversationText = "",
   modelTier = "chetak-1.1",
-  skipDiagrams = false
+  skipDiagrams = false,
+  options?: {
+    primaryTopic?: string;
+    partInfo?: ManuscriptPartSpec | null;
+    editChunkInfo?: { chunkIndex: number; totalChunks: number; editInstruction: string } | null;
+  }
 ): AgentPlan {
   const combinedText = fullConversationText || prompt;
+  const topicSeed = options?.primaryTopic?.trim() || combinedText;
   const lower = prompt.toLowerCase();
-  const requestedWords = detectRequestedWordCount(combinedText);
+  const requestedPages = detectRequestedPages(combinedText);
+  const rawRequestedWords = detectRequestedWordCount(combinedText);
+  const requestedWords =
+    rawRequestedWords ||
+    (requestedPages ? Math.min(MAX_DOCUMENT_PAGES * WORDS_PER_PAGE, requestedPages * WORDS_PER_PAGE) : null);
   const requestedIntroWords = detectRequestedIntroWords(combinedText);
   const requestedRefCount = detectRequestedRefCount(combinedText);
   const isChetak12 = typeof modelTier === "string" && modelTier.startsWith("chetak-1.2");
@@ -142,16 +170,60 @@ export function runPlannerAgent(
   const diagramRequiresUpgrade = wantsDiagrams && !isChetak12;
 
   let domain = "Multidisciplinary Science & Engineering";
-  if (/\b(solar|thermal|exergy|heat|lattice|crystal|quantum|relativity|photon|thermodynamic|fluid|navier|mechanics|electromagnet|plasma|optics|condensed matter|drying)\b/i.test(lower)) {
+  if (/\b(solar|thermal|exergy|heat|lattice|crystal|quantum|relativity|photon|thermodynamic|fluid|navier|mechanics|electromagnet|plasma|optics|condensed matter|drying)\b/i.test(topicSeed)) {
     domain = "Mechanical, Thermal & Materials Science";
-  } else if (/\b(neural|transformer|llm|deep learning|machine learning|computer vision|algorithm|optimization|reinforcement|edge ai)\b/i.test(lower)) {
+  } else if (/\b(neural|transformer|llm|deep learning|machine learning|computer vision|algorithm|optimization|reinforcement|edge ai)\b/i.test(topicSeed)) {
     domain = "Artificial Intelligence & Computer Science";
-  } else if (/\b(perfusion|clinical|biomedical|cell|genome|protein|drug|medical|pathology|neuro|cardiac|embalming)\b/i.test(lower)) {
+  } else if (/\b(perfusion|clinical|biomedical|cell|genome|protein|drug|medical|pathology|neuro|cardiac|embalming)\b/i.test(topicSeed)) {
     domain = "Biomedical & Clinical Sciences";
-  } else if (/\b(catalyst|polymer|molecular|reaction|electrochem|battery|synthesis|spectroscopy)\b/i.test(lower)) {
+  } else if (/\b(catalyst|polymer|molecular|reaction|electrochem|battery|synthesis|spectroscopy)\b/i.test(topicSeed)) {
     domain = "Chemistry & Chemical Engineering";
-  } else if (/\b(integral|differential|eigenvalue|matrix|theorem|proof|probability|stochastic|topology)\b/i.test(lower)) {
+  } else if (/\b(integral|differential|eigenvalue|matrix|theorem|proof|probability|stochastic|topology)\b/i.test(topicSeed)) {
     domain = "Pure & Applied Mathematics";
+  }
+
+  // Dedicated Full-Document Chunk Editing Mode (e.g. 30–100 page paper edits)
+  if (options?.editChunkInfo) {
+    return {
+      domain,
+      taskType: "document_edit_chunk",
+      needsWebSearch: false,
+      includeConferences: false,
+      needsMathAudit: false,
+      wantsReferences: false,
+      wantsDiagrams: false,
+      diagramRequiresUpgrade: false,
+      openCanvas: options.editChunkInfo.chunkIndex === 0,
+      hasUserFindings: true,
+      requestedPages,
+      requestedWords: null,
+      requestedIntroWords: null,
+      requestedRefCount: null,
+      searchQuery: "",
+      requiredSections: [`Editing Section ${options.editChunkInfo.chunkIndex + 1} of ${options.editChunkInfo.totalChunks}`],
+    };
+  }
+
+  // Multi-Part Paper / Thesis Continuation Part (Part 2..N of 1..100 page manuscript)
+  if (options?.partInfo) {
+    return {
+      domain,
+      taskType: "paper_section_part",
+      needsWebSearch: false,
+      includeConferences: false,
+      needsMathAudit: true,
+      wantsReferences: options.partInfo.includeReferences,
+      wantsDiagrams: Boolean(options.partInfo.includeDiagrams) && isChetak12 && !skipDiagrams,
+      diagramRequiresUpgrade: false,
+      openCanvas: false,
+      hasUserFindings: hasAttachment,
+      requestedPages,
+      requestedWords: options.partInfo.targetWords,
+      requestedIntroWords,
+      requestedRefCount: requestedRefCount || 20,
+      searchQuery: extractSearchQuery(topicSeed),
+      requiredSections: [options.partInfo.title],
+    };
   }
 
   // Dedicated Humanizer rewrite task
@@ -166,6 +238,8 @@ export function runPlannerAgent(
       wantsDiagrams: false,
       diagramRequiresUpgrade: false,
       openCanvas: false,
+      hasUserFindings: true,
+      requestedPages: null,
       requestedWords,
       requestedIntroWords,
       requestedRefCount,
@@ -186,10 +260,12 @@ export function runPlannerAgent(
       wantsDiagrams: false,
       diagramRequiresUpgrade: false,
       openCanvas: false,
+      hasUserFindings: hasAttachment,
+      requestedPages: null,
       requestedWords,
       requestedIntroWords,
       requestedRefCount,
-      searchQuery: extractSearchQuery(prompt),
+      searchQuery: extractSearchQuery(topicSeed),
       requiredSections: [
         "Manuscript Subject & Scope Profile",
         "Matching Peer-Reviewed Journals (All Tiers: Q1–Q4 with Impact Factor, CiteScore, Fees, Acceptance & Publication Timeline)",
@@ -202,7 +278,7 @@ export function runPlannerAgent(
   // Dedicated Research AI Mode: Interactive requirement interview -> Full Springer Technical Paper + Canvas
   if (mode === "research") {
     const explicitlyGenerateNow =
-      /\b(generate|write|draft|create|produce|build)\s+(the\s+)?(full|complete|entire|whole)\s+(paper|manuscript|article|draft)\b/i.test(lower) ||
+      /\b(generate|write|draft|create|produce|build)\s+(the\s+)?(full|complete|entire|whole)\s+(paper|manuscript|article|draft|thesis)\b/i.test(lower) ||
       /\b(skip questions|go ahead|proceed|start writing|write it now|without asking)\b/i.test(lower) ||
       prompt.trim().length > 260 ||
       hasAttachment ||
@@ -219,13 +295,18 @@ export function runPlannerAgent(
         wantsDiagrams: false,
         diagramRequiresUpgrade: false,
         openCanvas: false,
+        hasUserFindings: hasAttachment,
+        requestedPages,
         requestedWords,
         requestedIntroWords,
         requestedRefCount,
-        searchQuery: extractSearchQuery(prompt),
+        searchQuery: extractSearchQuery(topicSeed),
         requiredSections: ["Targeted Research Paper Requirement Questions"],
       };
     }
+
+    const effectivePages = requestedPages || 10;
+    const effectiveWords = requestedWords || effectivePages * WORDS_PER_PAGE;
 
     return {
       domain,
@@ -237,17 +318,19 @@ export function runPlannerAgent(
       wantsDiagrams: wantsDiagrams && isChetak12,
       diagramRequiresUpgrade,
       openCanvas: true,
-      requestedWords: requestedWords || 3800,
+      hasUserFindings: hasAttachment,
+      requestedPages: effectivePages,
+      requestedWords: effectiveWords,
       requestedIntroWords: requestedIntroWords || 1200,
       requestedRefCount: requestedRefCount || 20,
-      searchQuery: extractSearchQuery(combinedText),
+      searchQuery: extractSearchQuery(topicSeed),
       requiredSections: [
         "Title, Abstract & Keywords",
         "Nomenclature / Abbreviations Table",
         "1. Introduction (Primary Deep Focus: Literature Progression, 3 Explicit Gaps, Objectives)",
         "2. Materials and Methods (Setup, Parameters, Uncertainty)",
         "3. Mathematical Modelling (Numbered Equations)",
-        "4. Results and Discussion (Validation, Literature Comparison, Scale-up)",
+        "4. Results and Discussion (User Findings, Validation, Literature Comparison)",
         "5. Conclusions, 5.1 Limitations & 5.2 Future Work",
         "Declarations & Serially Numbered References",
       ],
@@ -285,10 +368,12 @@ export function runPlannerAgent(
     wantsDiagrams: wantsDiagrams && isChetak12,
     diagramRequiresUpgrade,
     openCanvas: false,
+    hasUserFindings: hasAttachment,
+    requestedPages,
     requestedWords,
     requestedIntroWords,
     requestedRefCount,
-    searchQuery: extractSearchQuery(prompt),
+    searchQuery: extractSearchQuery(topicSeed),
     requiredSections:
       taskType === "math_derivation"
         ? [
@@ -311,6 +396,7 @@ export function runPlannerAgent(
 
 export async function runMultiAgentContextGathering(params: {
   prompt: string;
+  primaryTopicPrompt?: string;
   fullConversationText?: string;
   mode: string;
   modelTier?: string;
@@ -320,6 +406,9 @@ export async function runMultiAgentContextGathering(params: {
   turnCount: number;
   humanize?: boolean;
   isHumanizeRequest?: boolean;
+  partInfo?: ManuscriptPartSpec | null;
+  editChunkInfo?: { chunkIndex: number; totalChunks: number; editInstruction: string } | null;
+  precomputedSources?: VerifiedSource[];
   onStep?: (step: AgentStepEvent) => void;
 }): Promise<{
   plan: AgentPlan;
@@ -338,30 +427,36 @@ export async function runMultiAgentContextGathering(params: {
     Boolean(params.isHumanizeRequest),
     params.fullConversationText || params.prompt,
     params.modelTier || "chetak-1.1",
-    Boolean(params.skipDiagrams)
+    Boolean(params.skipDiagrams),
+    {
+      primaryTopic: params.primaryTopicPrompt,
+      partInfo: params.partInfo,
+      editChunkInfo: params.editChunkInfo,
+    }
   );
   params.onStep?.({
     id: "planner",
     agent: "Planner Agent",
     status: "done",
-    detail: `${plan.domain} • ${plan.taskType.replace(/_/g, " ")}${plan.requestedIntroWords ? ` • Intro ${plan.requestedIntroWords}w` : ""}${plan.requestedRefCount ? ` • ${plan.requestedRefCount} refs` : ""}`,
+    detail: `${plan.domain} • ${plan.taskType.replace(/_/g, " ")}${plan.requestedPages ? ` • ${plan.requestedPages}p` : ""}${plan.requestedIntroWords ? ` • Intro ${plan.requestedIntroWords}w` : ""}${plan.requestedRefCount ? ` • ${plan.requestedRefCount} refs` : ""}`,
   });
 
   // Agent 2: Live Journal, Conference & Web Research Agent
-  let sources: VerifiedSource[] = [];
+  let sources: VerifiedSource[] = Array.isArray(params.precomputedSources) ? params.precomputedSources : [];
   let journals: DiscoveredJournal[] = [];
   let conferences: DiscoveredJournal[] = [];
 
-  if (plan.needsWebSearch) {
+  if (plan.needsWebSearch && sources.length === 0) {
     params.onStep?.({
       id: "researcher",
       agent: plan.includeConferences ? "Journal & Conference Agent" : "Literature & Web Agent",
       status: "running",
       detail: plan.includeConferences
         ? "Analyzing manuscript subject & matching journals (Q1–Q4) + conferences…"
-        : `Gathering live journal & web knowledge${plan.requestedRefCount ? ` (targeting ${plan.requestedRefCount} references)` : ""}…`,
+        : `Searching verified peer-reviewed literature on "${plan.searchQuery.slice(0, 48)}"…`,
     });
-    const searchRes = await runAutoScientificWebSearch(params.fullConversationText || params.prompt, {
+    const searchSeed = params.primaryTopicPrompt?.trim() || params.prompt;
+    const searchRes = await runAutoScientificWebSearch(searchSeed, {
       includeConferences: plan.includeConferences,
       documentContext: plan.taskType === "find_journal_conference" ? params.groundingContext : undefined,
       desiredRefCount: plan.requestedRefCount || undefined,
@@ -376,7 +471,7 @@ export async function runMultiAgentContextGathering(params: {
       detail: plan.includeConferences
         ? `Matched ${journals.length} journals (all tiers) & ${conferences.length} conferences`
         : sources.length > 0 || journals.length > 0
-        ? `Gathered ${journals.length} journals & ${sources.length} live knowledge sources`
+        ? `Gathered ${journals.length} journals & ${sources.length} verified peer-reviewed sources`
         : "Using verified first-principles scientific knowledge",
     });
   } else {
@@ -386,9 +481,13 @@ export async function runMultiAgentContextGathering(params: {
       status: "skipped",
       detail:
         plan.taskType === "research_interview"
-          ? "Clarifying your manuscript requirements first"
+          ? "Clarifying requirements & requesting your real research findings"
+          : plan.taskType === "document_edit_chunk"
+          ? `Editing section ${params.editChunkInfo ? params.editChunkInfo.chunkIndex + 1 : ""}`
+          : plan.taskType === "paper_section_part"
+          ? `Reusing ${sources.length} verified citations for Part ${params.partInfo?.partIndex}`
           : plan.taskType === "humanize_rewrite"
-          ? "Humanizing your text directly"
+          ? "Humanizing your text directly while preserving figures"
           : "Direct synthesis",
     });
   }
@@ -443,40 +542,65 @@ export function buildQ1SystemPrompt(
   mode: string,
   plan: AgentPlan,
   mathChecklist: string,
-  humanize = false
+  humanize = false,
+  options?: {
+    partInfo?: ManuscriptPartSpec | null;
+    editChunkInfo?: { chunkIndex: number; totalChunks: number; editInstruction: string } | null;
+  }
 ): string {
-  // 1. Humanizer Rewrite Mode
+  // 1. Humanizer Rewrite Mode (supports chunked up-to-100-page documents with embedded figures)
   if (plan.taskType === "humanize_rewrite") {
     return [
-      "You are Chetak 1.1 Academic Humanizer by Ananta Labs India.",
-      "Rewrite the provided scientific/technical text so it reads 100% like an authentic, publication-ready human scholar while preserving EVERY fact, number, equation (`$$...$$`, `$...$`), table, and citation.",
+      "You are Chetak AI Academic Humanizer by Ananta Labs India.",
+      "Rewrite the provided scientific/technical section so it reads 100% like an authentic, publication-ready human scholar while preserving EVERY fact, number, equation (`$$...$$`, `$...$`), Markdown heading, Markdown table, and citation.",
+      "CRITICAL FIGURE & IMAGE PRESERVATION: Whenever you see a token like `[[CHETAK_FIGURE_1]]`, `[[CHETAK_FIGURE_2]]`, etc., keep that EXACT `[[CHETAK_FIGURE_N]]` token in its matching location untouched so all uploaded figures/images remain intact.",
+      "Do NOT summarize, truncate, or omit paragraphs — keep the complete length and technical depth of the provided section.",
       ACADEMIC_HUMANIZER_DIRECTIVE,
-      "Output ONLY the improved humanized text cleanly in Markdown (no meta-commentary like 'Here is the humanized version').",
+      "Output ONLY the improved humanized Markdown section cleanly (zero meta-commentary).",
     ].join("\n\n");
+  }
+
+  // 1B. Full-Length Uploaded Paper / Thesis Editing Chunk Mode (e.g., 30–100 page documents)
+  if (plan.taskType === "document_edit_chunk" && options?.editChunkInfo) {
+    const { chunkIndex, totalChunks, editInstruction } = options.editChunkInfo;
+    return [
+      "You are Chetak AI Manuscript Editor & Revisor by Ananta Labs India.",
+      `You are editing **Section Chunk ${chunkIndex + 1} of ${totalChunks}** of the user's uploaded full-length document inside \`<attached_user_document>\`.`,
+      `USER EDITING INSTRUCTION: "${editInstruction}"`,
+      "STRICT FULL-LENGTH PRESERVATION RULES:",
+      "- Return the COMPLETE edited version of THIS section chunk matching the full depth and page length of the original upload — NEVER summarize, condense, or delete content unless the user asked to trim it.",
+      "- Preserve ALL Markdown headings (`#`, `##`, `###`), Markdown tables, equations (`$$...$$`, `$...$`), and real citations.",
+      "- Preserve EVERY `[[CHETAK_FIGURE_N]]` placeholder token verbatim in its proper position so all uploaded document images and figures stay intact.",
+      ZERO_FAKE_DATA_DIRECTIVE,
+      humanize ? ACADEMIC_HUMANIZER_DIRECTIVE : "",
+      "Output ONLY the complete revised Markdown for this section chunk (no preamble or closing chatter).",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   // 2. Research AI — Interactive Requirement Interview (Turn 1)
   if (plan.taskType === "research_interview") {
     return [
-      "You are Chetak 1.1 Research Paper Architect by Ananta Labs India.",
-      "The user wants to develop a complete, publication-grade scientific paper (following the Springer Technical Paper structure with an **extra-strong, deeply argued Section 1. Introduction**).",
-      "Before generating the full manuscript into the Canvas, ask **7 concise, high-value clarifying questions** tailored specifically to their topic so the paper matches their exact work:",
-      "1. **Study Type & Target Journal Tier:** Experimental investigation, numerical/simulation study, analytical derivation, or systematic review? Any preferred journal tier (Q1–Q4 / Springer / Elsevier / IEEE / MDPI)?",
-      "2. **Introduction Length (in Words):** How many words should **Section 1. Introduction** be (e.g., `1,000`, `1,500`, `2,000+` words) and what is your overall target word count for the full paper?",
-      "3. **Exact Number of References Needed:** How many references should be cited and listed in continuous serial order (`1.` to `N.`, e.g., `15`, `25`, `36`, or `50`)?",
-      "4. **Scientific Images / Diagrams / Graphs (Chetak 1.2 Feature):** Would you like Chetak to generate and embed publication-grade scientific diagrams or parametric graphs inside your paper? *(Reply **Yes** or **No** — diagram & graph generation is unlocked on **Chetak 1.2**.)*",
-      "5. **System / Methodology / Dataset:** What specific apparatus, materials, algorithm, or dataset are you using (or should Chetak formulate a realistic reference design)?",
-      "6. **Governing Variables & Quantitative Results:** Do you have measured/simulated numbers, operating ranges, or uncertainties you want embedded, or should Chetak build a rigorous theoretical/benchmark framework?",
-      "7. **Author & Affiliation Details (Optional):** Names, department, and institution for the manuscript header (or placeholders).",
-      "Keep your response warm, crisp, and structured. End with a short note: *\"Reply with your answers (or attach your raw notes/data PDF/DOCX), or simply say **'generate full paper now'** and I will draft the complete Springer-format manuscript directly in the Canvas.\"*",
-      "Do NOT append any References section during this requirement-gathering step.",
+      "You are Chetak AI Research Paper Architect by Ananta Labs India.",
+      "The user wants to draft a complete, publication-grade scientific paper or thesis (up to **100 pages**, following the Springer Technical Paper structure with an **ultra-strong Section 1. Introduction**).",
+      ZERO_FAKE_DATA_DIRECTIVE,
+      "Before generating the manuscript into the Canvas, ask **6 crisp, structured questions** tailored specifically to their topic:",
+      "1. **Paper / Thesis Length (1–100 Pages) & Introduction Words:** How many total pages do you need (up to **100 pages**, e.g. `10 pages`, `30 pages`, `60-page thesis`), and how long should **Section 1. Introduction** be (e.g., `1,200`, `1,800`, `2,500` words)?",
+      "2. **Your Real Research Findings & Data (Important — Zero Fake Data):** Chetak AI drafts your paper from **your real work** and **never fabricates fake numbers**. Please upload your lab readings, experimental tables, CSV/DOCX/PDF notes, or key findings using the **Upload Research Findings** box right below — or tell me if this is a **Literature Review / Theoretical Study**.",
+      "3. **Exact Number of References Needed:** How many real references should be cited and listed in strict serial order (`1.` to `N.`, e.g., `15`, `25`, `40`, or `60`)?",
+      "4. **Scientific Diagrams / Graphs (Chetak 1.2 Feature):** Would you like Chetak to attach conceptual schematics or charts based strictly on your real data/architecture? *(Reply **Yes** or **No** — diagram & graph generation is unlocked on **Chetak 1.2**.)*",
+      "5. **Study Type & Methodology:** Experimental setup, numerical/simulation pipeline, clinical study, or systematic review — describe any apparatus, software, or materials.",
+      "6. **Target Venue & Author Details (Optional):** Preferred journal style (Springer / Elsevier / IEEE) and author names/affiliations.",
+      "End with a warm note: *\"Upload your real findings in the box below and reply with your answers (or say **'generate full paper now'**) and Chetak AI will draft your complete manuscript seamlessly in the Canvas.\"*",
+      "Do NOT append any References section during this interview turn.",
     ].join("\n\n");
   }
 
   // 3. Find Journal & Conference Mode
   if (plan.taskType === "find_journal_conference") {
     return [
-      "You are Chetak 1.1 Journal & Conference Matching Intelligence by Ananta Labs India.",
+      "You are Chetak AI Journal & Conference Matching Intelligence by Ananta Labs India.",
       "Analyze the user's uploaded manuscript (inside `<attached_user_document>`) or research topic and recommend the best **subject-matching peer-reviewed journals across ALL tiers (Q1, Q2, Q3, Q4, Scopus, Web of Science, Open-Access, and Specialized venues — NEVER restrict only to Q1)** AND **subject-matching international conferences & proceedings**.",
       "Structure your report cleanly as:",
       "## 1. Manuscript Subject & Scope Profile (Core field, methodology, keywords, and novelty fit)",
@@ -494,7 +618,41 @@ export function buildQ1SystemPrompt(
       .join("\n\n");
   }
 
-  // 4. Full Scientific Paper Generation (Research AI Mode — Springer Technical Paper Format)
+  // 4A. Focused Part-by-Part Full Paper / Thesis Drafting (Supports up to 100 Pages seamlessly!)
+  if (
+    (plan.taskType === "full_scientific_paper" || plan.taskType === "paper_section_part") &&
+    options?.partInfo
+  ) {
+    const part = options.partInfo;
+    const refTarget = plan.requestedRefCount || 20;
+    const diagramDirective =
+      plan.wantsDiagrams && part.includeDiagrams
+        ? [
+            "SCIENTIFIC DIAGRAMS & GRAPHS (CHETAK 1.2 ACTIVE):",
+            "- Embed **1–2 crisp publication-grade vector figures** matching this section using fenced ```` ```svg ```` blocks (`<svg viewBox=\"0 0 760 400\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>`).",
+            "- Only plot real user-provided data or conceptual system architecture schematics — NEVER invent fake experimental measurements inside chart curves.",
+          ].join("\n")
+        : "";
+
+    return [
+      "You are Chetak AI Research Paper Architect by Ananta Labs India.",
+      `You are writing **Part ${part.partIndex} of ${part.totalParts}: ${part.title}** of a complete Springer-format scientific manuscript/thesis.`,
+      part.instructions,
+      ZERO_FAKE_DATA_DIRECTIVE,
+      ACADEMIC_HUMANIZER_DIRECTIVE,
+      part.includeReferences
+        ? `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): Output **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` matching the real verified works in \`<live_web_and_literature_evidence>\` (skip any non-academic or irrelevant entry and never fabricate DOIs).`
+        : "Do NOT output a `### References` section in this intermediate part — cite literature inline cleanly as `[1]`, `[2]`, `[3]`... and continue smoothly.",
+      `TARGET DEPTH FOR THIS PART: Write at least **${part.targetWords} words** of rich, non-repetitive scholarly prose, structured tables, and clean LaTeX equations.`,
+      diagramDirective,
+      "NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
+      mathChecklist ? `\n${mathChecklist}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  // 4B. Full Scientific Paper Generation (Research AI Mode — Springer Technical Paper Format)
   if (plan.taskType === "full_scientific_paper") {
     const wordTarget = plan.requestedWords || 3800;
     const introTarget = plan.requestedIntroWords || 1200;
@@ -503,14 +661,15 @@ export function buildQ1SystemPrompt(
       ? [
           "SCIENTIFIC DIAGRAMS & GRAPHS (CHETAK 1.2 ACTIVE):",
           "- Generate **2–3 clean, publication-grade vector scientific figures/graphs** embedded directly in the appropriate sections (e.g., Fig. 1 System Schematic in Section 2, Fig. 2 Parametric Performance Plot / Comparison Bar Chart in Section 4) using fenced ```` ```svg ```` blocks (`<svg viewBox=\"0 0 760 400\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>`).",
-          "- Style every SVG like a crisp Springer journal figure: clean light/slate card background, clear labeled axes with SI units, gridlines, legend, data curves/bars, callout labels, and a bold Markdown caption immediately below (`**Fig. 1** ...`). Never use external image URLs.",
+          "- Style every SVG like a crisp Springer journal figure: clean light/slate card background, clear labeled axes with SI units, gridlines, legend, data curves/bars, callout labels, and a bold Markdown caption immediately below (`**Fig. 1** ...`). Only plot real user-provided data or conceptual schematics — NEVER invent fake experimental measurements.",
         ].join("\n")
       : "";
 
     return [
-      "You are Chetak Research Paper Architect by Ananta Labs India.",
+      "You are Chetak AI Research Paper Architect by Ananta Labs India.",
       "Generate a **COMPLETE, EXHAUSTIVE, PUBLICATION-READY SCIENTIFIC PAPER** following the exact Springer Technical Paper architecture below.",
       SPRINGER_TECHNICAL_PAPER_FORMAT,
+      ZERO_FAKE_DATA_DIRECTIVE,
       ACADEMIC_HUMANIZER_DIRECTIVE,
       `PRIMARY FOCUS — ULTRA-STRONG SECTION 1. INTRODUCTION (CRITICAL): Dedicate primary scholarly depth to **Section 1. Introduction** (at least **${introTarget} words**). Build an authoritative multi-paragraph narrative: (1) global industrial/scientific urgency with concrete quantitative context, (2) technical shortcomings of conventional baselines, (3) deep critical synthesis of prior peer-reviewed studies grouped by mechanism/geometry/materials/modelling citing [1], [2], [3]... with specific numbers and trade-offs, (4) three sharply defined research gaps explaining why prior studies do not solve this exact problem, and (5) clearly enumerated objectives (i)–(v).`,
       `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): You MUST include **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` (zero skipped numbers, zero duplicate numbers, zero \`[S1]\` tags). Every inline citation \`[1]\` through \`[${refTarget}]\` must match its exact serial number in \`### References\` using Springer style (\`1. Author A, Author B (Year) Title. Journal Vol:Pages. https://doi.org/...\`). Prioritize the real retrieved papers from \`<live_web_and_literature_evidence>\` first.`,
@@ -526,15 +685,15 @@ export function buildQ1SystemPrompt(
   // 5. General GPT / Document Writer / Math & Code (PURE CONTENT — NO FORCED REFERENCES)
   const modeHeader: Record<string, string> = {
     general:
-      "You are Chetak 1.1, a fast, authoritative scientific and multidisciplinary AI assistant created by Ananta Labs India.",
+      "You are Chetak AI, a fast, authoritative scientific and multidisciplinary AI assistant created by Ananta Labs India.",
     document:
-      "You are Chetak 1.1 Scientific & Technical Document Architect by Ananta Labs India, producing complete, exhaustive publication-ready documents engineered for direct export to Word (.docx), PDF, LaTeX (.tex), and CSV.",
+      "You are Chetak AI Scientific & Technical Document Architect by Ananta Labs India, producing complete, exhaustive publication-ready documents engineered for direct export to Word (.docx), PDF, LaTeX (.tex), and CSV.",
     math_code:
-      "You are Chetak 1.1 Mathematical, Symbolic & Computational Engineering Engine by Ananta Labs India, delivering exact first-principles derivations and production-grade scientific computing code.",
+      "You are Chetak AI Mathematical, Symbolic & Computational Engineering Engine by Ananta Labs India, delivering exact first-principles derivations and production-grade scientific computing code.",
   };
 
   const wordDirective = plan.requestedWords
-    ? `UNLIMITED WORD-COUNT FULFILLMENT: The user explicitly requested **${plan.requestedWords} words**. Write thoroughly to meet or exceed ${plan.requestedWords} words of rich, non-repetitive content. NEVER cut short or refuse due to length.`
+    ? `UNLIMITED WORD-COUNT FULFILLMENT: The user explicitly requested **${plan.requestedWords} words**${plan.requestedPages ? ` (~${plan.requestedPages} pages)` : ""}. Write thoroughly to meet or exceed ${plan.requestedWords} words of rich, non-repetitive content. NEVER cut short or refuse due to length.`
     : "COMPREHENSIVE DEPTH: Never artificially shorten your response. Give thorough, pure, high-value content matching the user's request.";
 
   const refRule = plan.wantsReferences
@@ -544,13 +703,14 @@ export function buildQ1SystemPrompt(
   return [
     modeHeader[mode] || modeHeader.general,
     `Active Domain: ${plan.domain}.`,
+    ZERO_FAKE_DATA_DIRECTIVE,
     "CORE STANDARDS:",
     "1. Synthesize pure, deep, accurate content from your full scientific knowledge enriched by live journal/internet context — NEVER limit your answer to only summarizing search snippets.",
     `2. ${refRule}`,
     "3. Format all display equations cleanly in `$$...$$` and inline variable symbols in `$...$` (e.g., `$\\Delta p$`, `$\\eta_{\\text{th}}$`, `$\\dot{m}$`, `$\\alpha$`). Include a Nomenclature table (`| Symbol | Definition | SI Unit |`) whenever equations appear.",
-    "4. When an `<attached_user_document>` is provided, analyze ONLY the actual uploaded document thoroughly without inventing unstated apparatus or DOIs.",
+    "4. When an `<attached_user_document>` is provided, analyze or edit ONLY the actual uploaded document thoroughly without inventing unstated apparatus or DOIs — preserve any `[[CHETAK_FIGURE_N]]` tokens verbatim if present.",
     "5. NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
-    "6. Never mention any underlying third-party API or provider; you are Chetak 1.1 by Ananta Labs India.",
+    "6. Never mention any underlying third-party API or provider; you are Chetak AI by Ananta Labs India.",
     `7. ${wordDirective}`,
     humanize ? `\n${ACADEMIC_HUMANIZER_DIRECTIVE}` : "",
     mathChecklist ? `\n${mathChecklist}` : "",

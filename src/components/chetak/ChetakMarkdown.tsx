@@ -453,6 +453,30 @@ export default function ChetakMarkdown({ content }: ChetakMarkdownProps) {
       continue;
     }
 
+    // Embedded Markdown Images ![caption](data:image/...) — preserve uploaded .docx figures cleanly
+    const imgLineMatch = trimmed.match(/^!\[([^\]]*)\]\((data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)\)$/);
+    if (imgLineMatch) {
+      const caption = imgLineMatch[1] || "Document Figure";
+      const src = imgLineMatch[2];
+      elements.push(
+        <figure
+          key={`img-${i}`}
+          className="my-4 rounded-xl overflow-hidden border border-slate-700/80 bg-white p-3 shadow-md text-center"
+        >
+          <img
+            src={src}
+            alt={caption}
+            className="max-w-full max-h-[480px] mx-auto object-contain rounded"
+          />
+          {caption && (
+            <figcaption className="mt-2 text-xs text-slate-600 font-medium">{caption}</figcaption>
+          )}
+        </figure>
+      );
+      i++;
+      continue;
+    }
+
     if (trimmed === "---" || trimmed === "***") {
       elements.push(<hr key={`hr-${i}`} className="my-4 border-slate-800" />);
       i++;

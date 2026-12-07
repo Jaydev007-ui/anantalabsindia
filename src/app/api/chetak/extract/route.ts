@@ -7,6 +7,11 @@ export const maxDuration = 60;
 const CHETAK_API_URL = (process.env.CHETAK_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const CHETAK_API_KEY = process.env.ANANTA_API_KEY || "";
 
+// Support up to 100-page manuscripts & theses (~450,000 chars)
+const MAX_EXTRACTED_CHARS = 450_000;
+const MAX_INLINE_IMAGES = 30;
+const MAX_SINGLE_IMAGE_BYTES = 1_800_000;
+
 /**
  * Pure Node.js PDF text extractor (zero external dependencies; works on Vercel & localhost).
  * Decompresses FlateDecode streams with zlib and extracts PDF text operators (Tj / TJ).
@@ -14,7 +19,7 @@ const CHETAK_API_KEY = process.env.ANANTA_API_KEY || "";
 function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: number } {
   const latin = buffer.toString("latin1");
   const pageMatches = latin.match(/\/Type\s*\/Page\b/g);
-  const pages = pageMatches ? pageMatches.length : 1;
+  const pages = pageMatches ? Math.min(pageMatches.length, 500) : 1;
 
   const chunks: string[] = [];
   const decodePdfString = (raw: string): string =>
@@ -28,12 +33,10 @@ function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: number }
       .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
 
   const extractTextFromStream = (streamStr: string) => {
-    // Match BT ... ET text blocks
     const btRegex = /BT([\s\S]*?)ET/g;
     let btMatch: RegExpExecArray | null;
     while ((btMatch = btRegex.exec(streamStr)) !== null) {
       const block = btMatch[1];
-      // Match (...) Tj or [(...) -12 (...)] TJ
       const strRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
       let sMatch: RegExpExecArray | null;
       const lineParts: string[] = [];
@@ -49,7 +52,6 @@ function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: number }
     }
   };
 
-  // Scan all `stream ... endstream` blocks in the PDF
   let pos = 0;
   while (pos < buffer.length) {
     const streamIdx = buffer.indexOf("stream", pos, "latin1");
@@ -94,10 +96,54 @@ function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: number }
 }
 
 /**
- * Extract plain readable text from a .docx ZIP buffer by locating word/document.xml
- * using Node's native zlib (zero external npm packages needed).
+ * Unzips all entries from a ZIP buffer using the Central Directory (handles Data Descriptors accurately).
  */
-function extractDocxText(buffer: Buffer): string {
+function readZipEntries(buffer: Buffer): Map<string, Buffer> {
+  const entries = new Map<string, Buffer>();
+  let eocdOffset = -1;
+  const minEocd = Math.max(0, buffer.length - 65557);
+  for (let i = buffer.length - 22; i >= minEocd; i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset !== -1) {
+    const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+    const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+    let pos = cdOffset;
+    const cdEnd = Math.min(buffer.length, cdOffset + cdSize);
+
+    while (pos + 46 <= cdEnd && buffer.readUInt32LE(pos) === 0x02014b50) {
+      const compressionMethod = buffer.readUInt16LE(pos + 10);
+      const compressedSize = buffer.readUInt32LE(pos + 20);
+      const nameLen = buffer.readUInt16LE(pos + 28);
+      const extraLen = buffer.readUInt16LE(pos + 30);
+      const commentLen = buffer.readUInt16LE(pos + 32);
+      const localHeaderOffset = buffer.readUInt32LE(pos + 42);
+      const fileName = buffer.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+
+      if (localHeaderOffset + 30 <= buffer.length && buffer.readUInt32LE(localHeaderOffset) === 0x04034b50) {
+        const lNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
+        const lExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
+        const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+        const dataEnd = Math.min(buffer.length, dataStart + compressedSize);
+        if (compressedSize > 0 && dataEnd > dataStart) {
+          try {
+            const slice = buffer.subarray(dataStart, dataEnd);
+            const raw = compressionMethod === 8 ? zlib.inflateRawSync(slice) : slice;
+            entries.set(fileName, raw);
+          } catch {
+            // ignore corrupted entry
+          }
+        }
+      }
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+  }
+
   let offset = 0;
   while (offset + 30 < buffer.length) {
     if (buffer.readUInt32LE(offset) !== 0x04034b50) {
@@ -111,26 +157,168 @@ function extractDocxText(buffer: Buffer): string {
     const nameStart = offset + 30;
     const fileName = buffer.subarray(nameStart, nameStart + nameLen).toString("utf8");
     const dataStart = nameStart + nameLen + extraLen;
-
-    if (fileName === "word/document.xml" && compressedSize > 0) {
-      const slice = buffer.subarray(dataStart, dataStart + compressedSize);
-      const xmlBuf = compressionMethod === 8 ? zlib.inflateRawSync(slice) : slice;
-      const xml = xmlBuf.toString("utf8");
-      return xml
-        .replace(/<\/w:p>/g, "\n")
-        .replace(/<w:tab\/>/g, "\t")
-        .replace(/<[^>]+>/g, "")
-        .replace(/&amp;/g, "&")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim();
+    if (compressedSize > 0 && dataStart + compressedSize <= buffer.length) {
+      try {
+        const slice = buffer.subarray(dataStart, dataStart + compressedSize);
+        const raw = compressionMethod === 8 ? zlib.inflateRawSync(slice) : slice;
+        entries.set(fileName, raw);
+      } catch {
+        // ignore
+      }
     }
     offset = dataStart + Math.max(compressedSize, 1);
   }
-  return "";
+  return entries;
+}
+
+function unescapeXmlText(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function mimeFromImagePath(p: string): string | null {
+  const lower = p.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  return null;
+}
+
+/**
+ * Rich .docx extractor: preserves headings, Markdown tables, AND inline embedded figures/images
+ * (`![Figure N](data:image/...)`) at their exact document positions!
+ */
+function extractDocxRichMarkdown(buffer: Buffer): {
+  text: string;
+  pages: number;
+  imageCount: number;
+} {
+  const entries = readZipEntries(buffer);
+  const docBuf = entries.get("word/document.xml");
+  if (!docBuf) return { text: "", pages: 1, imageCount: 0 };
+
+  const relsBuf = entries.get("word/_rels/document.xml.rels");
+  const rIdToDataUri = new Map<string, string>();
+  let totalImagesExtracted = 0;
+
+  if (relsBuf) {
+    const relsXml = relsBuf.toString("utf8");
+    const relRegex = /<Relationship\b[^>]*>/g;
+    let m: RegExpExecArray | null;
+    while ((m = relRegex.exec(relsXml)) !== null) {
+      const tag = m[0];
+      const idMatch = tag.match(/\bId="([^"]+)"/);
+      const targetMatch = tag.match(/\bTarget="([^"]+)"/);
+      if (!idMatch || !targetMatch) continue;
+      const target = targetMatch[1].replace(/^\/+/, "");
+      const mediaPath = target.startsWith("word/") ? target : `word/${target}`;
+      const mime = mimeFromImagePath(mediaPath);
+      if (!mime) continue;
+      const imgBuf = entries.get(mediaPath);
+      if (!imgBuf || imgBuf.length === 0 || imgBuf.length > MAX_SINGLE_IMAGE_BYTES) continue;
+      if (totalImagesExtracted >= MAX_INLINE_IMAGES) continue;
+      rIdToDataUri.set(idMatch[1], `data:${mime};base64,${imgBuf.toString("base64")}`);
+      totalImagesExtracted++;
+    }
+  }
+
+  const xml = docBuf.toString("utf8");
+  const bodyMatch = xml.match(/<w:body[^>]*>([\s\S]*?)<\/w:body>/);
+  const bodyXml = bodyMatch ? bodyMatch[1] : xml;
+
+  const outBlocks: string[] = [];
+  let figureCounter = 0;
+
+  const blockRegex = /<w:tbl\b[\s\S]*?<\/w:tbl>|<w:p\b[\s\S]*?<\/w:p>/g;
+  let bMatch: RegExpExecArray | null;
+
+  while ((bMatch = blockRegex.exec(bodyXml)) !== null) {
+    const block = bMatch[0];
+
+    if (block.startsWith("<w:tbl")) {
+      const rowMatches = block.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+      const mdRows: string[][] = [];
+      for (const rowXml of rowMatches) {
+        const cellMatches = rowXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
+        const cells = cellMatches.map((cellXml) =>
+          unescapeXmlText(
+            cellXml
+              .replace(/<\/w:p>/g, " ")
+              .replace(/<[^>]+>/g, "")
+              .replace(/\s+/g, " ")
+              .trim()
+          ).replace(/\|/g, "\\|")
+        );
+        if (cells.length > 0) mdRows.push(cells);
+      }
+      if (mdRows.length > 0) {
+        const colCount = Math.max(...mdRows.map((r) => r.length));
+        const normalized = mdRows.map((r) => {
+          const copy = [...r];
+          while (copy.length < colCount) copy.push("");
+          return `| ${copy.join(" | ")} |`;
+        });
+        const sep = `| ${Array(colCount).fill("---").join(" | ")} |`;
+        outBlocks.push([normalized[0], sep, ...normalized.slice(1)].join("\n"));
+      }
+      continue;
+    }
+
+    const blipRegex = /r:(?:embed|link)="([^"]+)"/g;
+    let blipMatch: RegExpExecArray | null;
+    const inlineImages: string[] = [];
+    while ((blipMatch = blipRegex.exec(block)) !== null) {
+      const dataUri = rIdToDataUri.get(blipMatch[1]);
+      if (dataUri) {
+        figureCounter++;
+        inlineImages.push(`![Figure ${figureCounter}](${dataUri})`);
+      }
+    }
+
+    const styleMatch = block.match(/<w:pStyle\s+w:val="([^"]+)"/);
+    const styleVal = styleMatch ? styleMatch[1] : "";
+    const textOnly = unescapeXmlText(
+      block
+        .replace(/<w:tab\/>/g, " ")
+        .replace(/<w:br\b[^>]*\/>/g, "\n")
+        .replace(/<[^>]+>/g, "")
+    )
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
+
+    if (textOnly) {
+      if (/^Title$/i.test(styleVal) || /^Heading1$/i.test(styleVal)) {
+        outBlocks.push(`# ${textOnly}`);
+      } else if (/^Heading2$/i.test(styleVal)) {
+        outBlocks.push(`## ${textOnly}`);
+      } else if (/^Heading3$/i.test(styleVal)) {
+        outBlocks.push(`### ${textOnly}`);
+      } else if (/^Heading4$/i.test(styleVal)) {
+        outBlocks.push(`#### ${textOnly}`);
+      } else {
+        outBlocks.push(textOnly);
+      }
+    }
+
+    for (const imgMd of inlineImages) {
+      outBlocks.push(imgMd);
+    }
+  }
+
+  const fullText = outBlocks.join("\n\n").trim();
+  const wordCount = fullText
+    .replace(/!\[[^\]]*\]\(data:[^)]+\)/g, "")
+    .split(/\s+/)
+    .filter(Boolean).length;
+  const estPages = Math.max(1, Math.round(wordCount / 400));
+
+  return { text: fullText, pages: estPages, imageCount: figureCounter };
 }
 
 /**
@@ -140,8 +328,7 @@ function extractDocxText(buffer: Buffer): string {
 async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<string | null> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
   if (!apiKey) return null;
-  // Inline data cap ~15 MB
-  if (buf.length > 15 * 1024 * 1024) return null;
+  if (buf.length > 20 * 1024 * 1024) return null;
 
   const base64Pdf = buf.toString("base64");
   const models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
@@ -149,7 +336,7 @@ async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<stri
   for (const model of models) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 35000);
+      const timer = setTimeout(() => controller.abort(), 45000);
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
@@ -168,13 +355,13 @@ async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<stri
                     },
                   },
                   {
-                    text: `Extract the complete text and structure of this PDF document ("${fileName}") faithfully and cleanly. Include the exact title, authors, abstract, keywords, section headings, all key tables, all mathematical equations in clean LaTeX ($...$ / $$...$$), quantitative results, limitations, and conclusions. Output ONLY the extracted document text without commentary.`,
+                    text: `Extract the COMPLETE text and structure of this PDF document ("${fileName}") faithfully from page 1 to the final page without summarizing or omitting sections. Preserve exact title, authors, abstract, keywords, all headings, all tables in Markdown, all mathematical equations in clean LaTeX ($...$ / $$...$$), figure captions (mark figures as **[Figure N — Caption]**), quantitative results, and references. Output ONLY the extracted document text.`,
                   },
                 ],
               },
             ],
             generationConfig: {
-              maxOutputTokens: 16384,
+              maxOutputTokens: 32768,
               temperature: 0.0,
               thinkingConfig: { thinkingBudget: 0 },
             },
@@ -214,11 +401,10 @@ export async function POST(req: NextRequest) {
     const buf = Buffer.from(arrayBuf);
 
     if (lower.endsWith(".pdf")) {
-      // 1. Try local pypdf service first (2s timeout) if running on localhost
       if (CHETAK_API_URL.includes("127.0.0.1") || CHETAK_API_URL.includes("localhost")) {
         try {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 2000);
+          const timer = setTimeout(() => controller.abort(), 2500);
           const headers: Record<string, string> = { "Content-Type": "application/json" };
           if (CHETAK_API_KEY) headers["X-API-Key"] = CHETAK_API_KEY;
 
@@ -237,11 +423,15 @@ export async function POST(req: NextRequest) {
             const data = await res.json();
             const extractedText = String(data.text || "").trim();
             if (extractedText.length > 40) {
+              const clipped = extractedText.slice(0, MAX_EXTRACTED_CHARS);
+              const wordCount = clipped.split(/\s+/).filter(Boolean).length;
               return NextResponse.json({
                 name: fileName,
-                text: extractedText.slice(0, 40000),
-                pages: data.pages || 0,
-                charCount: extractedText.length,
+                text: clipped,
+                pages: Math.min(data.pages || Math.max(1, Math.round(wordCount / 400)), 100),
+                charCount: clipped.length,
+                wordCount,
+                imageCount: 0,
               });
             }
           }
@@ -250,61 +440,81 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 2. Pure Node.js PDF extractor (fast path for standard uncompressed/ASCII PDFs)
       const nodeResult = extractPdfTextPureNode(buf);
-      if (nodeResult.text && nodeResult.text.length > 250) {
+      if (nodeResult.text && nodeResult.text.length > 350) {
+        const clipped = nodeResult.text.slice(0, MAX_EXTRACTED_CHARS);
+        const wordCount = clipped.split(/\s+/).filter(Boolean).length;
         return NextResponse.json({
           name: fileName,
-          text: nodeResult.text.slice(0, 40000),
-          pages: nodeResult.pages,
-          charCount: nodeResult.text.length,
+          text: clipped,
+          pages: Math.min(nodeResult.pages, 100),
+          charCount: clipped.length,
+          wordCount,
+          imageCount: 0,
         });
       }
 
-      // 3. Multimodal Gemini PDF extraction (reads CID-font Springer/IEEE PDFs, equations, tables & scanned PDFs!)
       const multimodalText = await extractPdfWithGemini(buf, fileName);
       if (multimodalText && multimodalText.length > 30) {
+        const clipped = multimodalText.slice(0, MAX_EXTRACTED_CHARS);
+        const wordCount = clipped.split(/\s+/).filter(Boolean).length;
         return NextResponse.json({
           name: fileName,
-          text: multimodalText.slice(0, 40000),
-          pages: nodeResult.pages || 1,
-          charCount: multimodalText.length,
+          text: clipped,
+          pages: Math.min(nodeResult.pages || Math.max(1, Math.round(wordCount / 400)), 100),
+          charCount: clipped.length,
+          wordCount,
+          imageCount: 0,
         });
       }
 
       if (nodeResult.text && nodeResult.text.length >= 20) {
+        const clipped = nodeResult.text.slice(0, MAX_EXTRACTED_CHARS);
+        const wordCount = clipped.split(/\s+/).filter(Boolean).length;
         return NextResponse.json({
           name: fileName,
-          text: nodeResult.text.slice(0, 40000),
-          pages: nodeResult.pages,
-          charCount: nodeResult.text.length,
+          text: clipped,
+          pages: Math.min(nodeResult.pages, 100),
+          charCount: clipped.length,
+          wordCount,
+          imageCount: 0,
         });
       }
 
       return NextResponse.json(
-        { error: "Could not read this PDF file. Please ensure it is under 15 MB or upload as .docx / .txt." },
+        { error: "Could not read this PDF file. Please ensure it is under 20 MB or upload as .docx / .txt." },
         { status: 422 }
       );
     }
 
     if (lower.endsWith(".docx")) {
-      const extractedText = extractDocxText(buf);
-      if (!extractedText) {
+      const docxRes = extractDocxRichMarkdown(buf);
+      if (!docxRes.text) {
         return NextResponse.json({ error: "Could not read text from this .docx file." }, { status: 422 });
       }
+      const wordCount = docxRes.text
+        .replace(/!\[[^\]]*\]\(data:[^)]+\)/g, "")
+        .split(/\s+/)
+        .filter(Boolean).length;
       return NextResponse.json({
         name: fileName,
-        text: extractedText.slice(0, 40000),
-        charCount: extractedText.length,
+        text: docxRes.text,
+        pages: Math.min(docxRes.pages, 100),
+        charCount: docxRes.text.length,
+        wordCount,
+        imageCount: docxRes.imageCount,
       });
     }
 
-    // Plain text / Markdown / CSV / JSON / LaTeX / Code files
-    const plain = buf.toString("utf8").replace(/\u0000/g, "").trim();
+    const plain = buf.toString("utf8").replace(/\u0000/g, "").trim().slice(0, MAX_EXTRACTED_CHARS);
+    const wordCount = plain.split(/\s+/).filter(Boolean).length;
     return NextResponse.json({
       name: fileName,
-      text: plain.slice(0, 40000),
+      text: plain,
+      pages: Math.min(Math.max(1, Math.round(wordCount / 400)), 100),
       charCount: plain.length,
+      wordCount,
+      imageCount: 0,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "File extraction failed";

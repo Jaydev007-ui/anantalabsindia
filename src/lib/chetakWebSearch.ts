@@ -41,7 +41,18 @@ const STOP_WORDS = new Set([
   "scientific", "introduction", "detailed", "complete", "analysis", "analyze", "latest",
   "research", "recent", "using", "from", "into", "their", "this", "that", "these", "those",
   "find", "journals", "journal", "list", "all", "related", "topic", "words", "word", "long",
+  "yes", "no", "pages", "page", "references", "refs", "diagrams", "graphs", "images", "thesis",
+  "humanize", "springer", "ieee", "elsevier", "upload", "attached", "generate", "draft",
+  "experimental", "data", "study", "experimental", "review", "needed", "also", "want", "please",
 ]);
+
+function isJunkAcademicTitle(title: string): boolean {
+  const clean = title.trim();
+  if (clean.length < 15) return true;
+  return /\b(pdf\/epub|download|froggy|please see attached|full text pdf|edição completa|epub|ebook|dying,|pond\b)\b/i.test(
+    clean
+  );
+}
 
 export function extractSearchQuery(rawPrompt: string): string {
   const cleaned = rawPrompt
@@ -206,9 +217,10 @@ async function searchOpenAlexConferences(query: string, limit = 8): Promise<Disc
 }
 
 async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<VerifiedSource, "id">[]> {
+  const fetchRows = Math.min(limit * 2, 50);
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(
     query
-  )}&per-page=${limit}&sort=relevance_score:desc&select=title,authorships,publication_year,cited_by_count,doi,primary_location,abstract_inverted_index`;
+  )}&filter=type:article|review|book-chapter,has_doi:true&per-page=${fetchRows}&sort=relevance_score:desc&select=title,authorships,publication_year,cited_by_count,doi,primary_location,abstract_inverted_index`;
   const res = await fetchWithTimeout(url, 4500);
   if (!res) return [];
   try {
@@ -217,7 +229,7 @@ async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<Verif
     const out: Omit<VerifiedSource, "id">[] = [];
     for (const item of results) {
       const title = String(item?.title || "").trim();
-      if (!title) continue;
+      if (!title || isJunkAcademicTitle(title)) continue;
       const authors = Array.isArray(item?.authorships)
         ? item.authorships
             .slice(0, 3)
@@ -225,7 +237,8 @@ async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<Verif
             .filter(Boolean)
             .join(", ")
         : "";
-      const venue = item?.primary_location?.source?.display_name || "Peer-Reviewed Journal";
+      const venue = item?.primary_location?.source?.display_name || "";
+      if (!venue) continue;
       const doiRaw = item?.doi ? String(item.doi) : "";
       const landingUrl = item?.primary_location?.landing_page_url || doiRaw || "https://openalex.org";
       const abstractText = reconstructOpenAlexAbstract(item?.abstract_inverted_index);
@@ -240,6 +253,7 @@ async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<Verif
         sourceType: "journal",
         snippet: abstractText || `Published in ${venue} (${item?.publication_year || "n.d."}).`,
       });
+      if (out.length >= limit) break;
     }
     return out;
   } catch {
@@ -262,7 +276,7 @@ async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSo
     const out: Omit<VerifiedSource, "id">[] = [];
     for (const item of items) {
       const title = Array.isArray(item?.title) ? String(item.title[0] || "").trim() : "";
-      if (!title) continue;
+      if (!title || isJunkAcademicTitle(title)) continue;
       const authors = Array.isArray(item?.author)
         ? item.author
             .slice(0, 3)

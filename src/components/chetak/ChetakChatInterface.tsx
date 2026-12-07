@@ -49,6 +49,14 @@ import {
   ensureSilentSynthesisRuntime,
   streamChetakScientificRefinement,
 } from "@/lib/chetakSynthesis";
+import {
+  ManuscriptPartSpec,
+  stripImagesForLlm,
+  restoreImagesFromLlm,
+  getTokensInChunk,
+  splitDocumentIntoChunks,
+  countReadableWords,
+} from "@/lib/chetakChunker";
 
 type ChatMode = "general" | "research" | "find_journal";
 type ChetakModelTier = "chetak-1.1" | "chetak-1.2-low" | "chetak-1.2-medium" | "chetak-1.2-high";
@@ -132,6 +140,7 @@ interface MessageItem {
   mathAudit?: MathVerificationBadge;
   agentSteps?: AgentStepItem[];
   sources?: SourceItem[];
+  showDataUploader?: boolean;
 }
 
 interface ChatSession {
@@ -215,6 +224,10 @@ export default function ChetakChatInterface() {
   const [canvasTitle, setCanvasTitle] = useState("Chetak Scientific Paper");
   const [canvasContent, setCanvasContent] = useState("");
   const [canvasMsgId, setCanvasMsgId] = useState<string | null>(null);
+  const [canvasProgressLabel, setCanvasProgressLabel] = useState<string | null>(null);
+  const [uploadingCanvasFile, setUploadingCanvasFile] = useState(false);
+  const [researchFindings, setResearchFindings] = useState<Array<{ name: string; content: string; pages: number }>>([]);
+  const [extractingFindings, setExtractingFindings] = useState(false);
   const [viewportBox, setViewportBox] = useState<{ height: string; top: number }>({
     height: "100dvh",
     top: 0,
@@ -300,6 +313,8 @@ export default function ChetakChatInterface() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const findingsInputRef = useRef<HTMLInputElement | null>(null);
+  const canvasWorkAbortRef = useRef<AbortController | null>(null);
 
   // Load persisted sessions
   useEffect(() => {
@@ -425,6 +440,72 @@ export default function ChetakChatInterface() {
     } finally {
       setExtractingFile(false);
       e.target.value = "";
+    }
+  };
+
+  const handleResearchFindingsUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setExtractingFindings(true);
+    try {
+      const added: Array<{ name: string; content: string; pages: number }> = [];
+      for (const file of files) {
+        const formData = new FormData();
+        formData.append("file", file);
+        const res = await fetch("/api/chetak/extract", {
+          method: "POST",
+          body: formData,
+        });
+        const data = await res.json();
+        if (res.ok && data?.text) {
+          const estPages = data.pages || Math.max(1, Math.round(countReadableWords(String(data.text)) / 420));
+          added.push({
+            name: String(data.name || file.name),
+            content: String(data.text),
+            pages: estPages,
+          });
+        } else {
+          alert(data?.error || `Could not extract data from ${file.name}`);
+        }
+      }
+      if (added.length > 0) {
+        setResearchFindings((prev) => [...prev, ...added]);
+      }
+    } catch {
+      alert("Failed to extract uploaded research findings.");
+    } finally {
+      setExtractingFindings(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleUploadToCanvas = async (file: File) => {
+    if (!file || uploadingCanvasFile || isStreaming || humanizingId) return;
+    setUploadingCanvasFile(true);
+    setCanvasOpen(true);
+    setSidebarOpen(false);
+    setCanvasProgressLabel(`Extracting "${file.name}" (up to 100 pages with figures & tables)...`);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/chetak/extract", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.text) {
+        alert(data?.error || "Could not extract text & figures from this document.");
+        return;
+      }
+      const cleanTitle = String(data.name || file.name).replace(/\.[^.]+$/, "") || "Uploaded Manuscript";
+      setCanvasTitle(cleanTitle);
+      setCanvasMsgId(null);
+      setCanvasContent(String(data.text));
+    } catch {
+      alert("Failed to upload and parse document into Canvas.");
+    } finally {
+      setUploadingCanvasFile(false);
+      setCanvasProgressLabel(null);
     }
   };
 
@@ -607,13 +688,32 @@ export default function ChetakChatInterface() {
       options?.retryAttachmentName !== undefined ? options.retryAttachmentName : attachment?.name;
     const attachedText =
       options?.retryAttachmentText !== undefined ? options.retryAttachmentText : attachment?.content || "";
+    const findingsBlock =
+      researchFindings.length > 0
+        ? researchFindings
+            .map(
+              (f, idx) =>
+                `--- RESEARCH FINDINGS FILE ${idx + 1}: ${f.name} (${f.pages}p) ---\n${f.content}`
+            )
+            .join("\n\n")
+        : "";
+    const effectiveGroundingText = [attachedText, findingsBlock].filter(Boolean).join("\n\n");
+    const effectiveAttachmentDisplay =
+      effectiveAttachmentName ||
+      (researchFindings.length > 0 ? `${researchFindings.length} findings file(s)` : undefined);
+    const currentSessionId = activeSession.id;
+    const priorMessages = activeSession.messages
+      .filter((m) => !dropSet.has(m.id) && !m.error && m.content.trim().length > 0)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const primaryTopicText =
+      priorMessages.find((m) => m.role === "user")?.content || promptText;
 
     const userMessage: MessageItem = {
       id: `msg-u-${Date.now()}`,
       role: "user",
       content: promptText,
       timestamp: new Date().toISOString(),
-      attachmentName: effectiveAttachmentName,
+      attachmentName: effectiveAttachmentDisplay,
       mode: effectiveMode,
     };
 
@@ -625,11 +725,6 @@ export default function ChetakChatInterface() {
       timestamp: new Date().toISOString(),
       mode: effectiveMode,
     };
-
-    const currentSessionId = activeSession.id;
-    const priorMessages = activeSession.messages
-      .filter((m) => !dropSet.has(m.id) && !m.error && m.content.trim().length > 0)
-      .map((m) => ({ role: m.role, content: m.content }));
 
     setSessions((prev) =>
       prev.map((s) => {
@@ -647,6 +742,7 @@ export default function ChetakChatInterface() {
 
     setInput("");
     setAttachment(null);
+    setResearchFindings([]);
     setIsStreaming(true);
 
     const controller = new AbortController();
@@ -683,28 +779,77 @@ export default function ChetakChatInterface() {
       }
     };
 
+    let accumulated = "";
     try {
+      const updateAssistantText = (nextText: string) => {
+        setCanvasMsgId((currentCanvasMsg) => {
+          if (currentCanvasMsg === assistantId) {
+            setCanvasContent(nextText);
+          }
+          return currentCanvasMsg;
+        });
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === currentSessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === assistantId ? { ...m, content: nextText } : m
+                  ),
+                }
+              : s
+          )
+        );
+      };
+
+      const readSseStream = async (
+        body: ReadableStream<Uint8Array>,
+        onDelta: (delta: string) => void,
+        onEvent?: (parsed: Record<string, unknown>) => void
+      ) => {
+        const reader = body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let sseBuffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split("\n");
+          sseBuffer = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const dataStr = line.slice(5).trim();
+            if (dataStr === "[DONE]") continue;
+            try {
+              const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+              if (parsed?.chetak_event) {
+                onEvent?.(parsed);
+                continue;
+              }
+              const choices = parsed?.choices as Array<{ delta?: { content?: string } }> | undefined;
+              const delta = choices?.[0]?.delta?.content;
+              if (typeof delta === "string" && delta.length > 0) {
+                onDelta(delta);
+              }
+            } catch {
+              // ignore partial SSE JSON
+            }
+          }
+        }
+      };
+
       // Skip browser-only synthesis for Research AI & Find Journal so the server 4-Agent pipeline, Springer format & Canvas run
       const refined =
         effectiveMode !== "research" && effectiveMode !== "find_journal"
           ? await streamChetakScientificRefinement({
               messages: [...priorMessages, { role: "user", content: promptText }],
               mode: effectiveMode as "general" | "research" | "document" | "math_code",
-              groundingContext: attachedText,
+              groundingContext: effectiveGroundingText,
               signal: controller.signal,
-              onChunk: (accumulated) => {
-                setSessions((prev) =>
-                  prev.map((s) =>
-                    s.id === currentSessionId
-                      ? {
-                          ...s,
-                          messages: s.messages.map((m) =>
-                            m.id === assistantId ? { ...m, content: accumulated } : m
-                          ),
-                        }
-                      : s
-                  )
-                );
+              onChunk: (nextAcc) => {
+                accumulated = nextAcc;
+                updateAssistantText(nextAcc);
               },
             })
           : { ok: false, text: "" };
@@ -718,7 +863,111 @@ export default function ChetakChatInterface() {
         return;
       }
 
-      // Fallback: Local sovereign CHETAK v1.2 GPU engine (/api/chetak/chat)
+      // Full Uploaded Paper Chunked Edit Path (up to 100 pages, preserving embedded figures)
+      const isLargeDocEdit =
+        countReadableWords(effectiveGroundingText) > 2200 &&
+        effectiveMode !== "find_journal" &&
+        /\b(edit|revise|rewrite|improve|update|modify|polish|humanize|proofread|paraphrase|format|fix|expand|refine|change|add|remove|replace|correct|enhance|rework)\b/i.test(
+          promptText
+        );
+
+      if (isLargeDocEdit) {
+        const docTitle =
+          effectiveAttachmentDisplay?.replace(/\.[^.]+$/, "") || "Edited Manuscript";
+        setCanvasOpen(true);
+        setSidebarOpen(false);
+        setCanvasTitle(docTitle);
+        setCanvasMsgId(assistantId);
+        setCanvasContent("");
+
+        const { text: strippedDoc, imageMap } = stripImagesForLlm(effectiveGroundingText);
+        const chunks = splitDocumentIntoChunks(strippedDoc, 1500);
+        const editedParts: string[] = [];
+
+        for (let c = 0; c < chunks.length; c++) {
+          if (controller.signal.aborted) break;
+          setCanvasProgressLabel(
+            `Editing Section ${c + 1} of ${chunks.length} (preserving all figures, tables & equations)...`
+          );
+          const expectedTokens = getTokensInChunk(chunks[c]);
+          const chunkRes = await fetch("/api/chetak/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              messages: [{ role: "user", content: chunks[c] }],
+              mode: "research",
+              model_tier: effectiveModelTier,
+              temperature: 0.25,
+              max_tokens: 16384,
+              stream: true,
+              verify_math: false,
+              humanize: humanizeEnabled,
+              is_continuation: c > 0,
+              primary_topic: primaryTopicText,
+              edit_chunk_info: {
+                chunkIndex: c + 1,
+                totalChunks: chunks.length,
+                editInstruction: promptText,
+              },
+            }),
+          });
+
+          if (!chunkRes.ok || !chunkRes.body) {
+            if (chunkRes.status === 429) {
+              const errJson = await chunkRes.json().catch(() => ({}));
+              setUsageLimitModal(
+                errJson?.error || "Chetak usage limit reached. Please wait a moment and try again."
+              );
+              break;
+            }
+            editedParts.push(restoreImagesFromLlm(chunks[c], imageMap, expectedTokens));
+            accumulated = editedParts.join("\n\n");
+            updateAssistantText(accumulated);
+            continue;
+          }
+
+          let chunkAccumulated = "";
+          await readSseStream(
+            chunkRes.body,
+            (delta) => {
+              chunkAccumulated += delta;
+              const liveCombined = [
+                ...editedParts,
+                restoreImagesFromLlm(chunkAccumulated, imageMap, expectedTokens),
+              ].join("\n\n");
+              accumulated = liveCombined;
+              updateAssistantText(liveCombined);
+            },
+            (parsed) => {
+              if (parsed?.chetak_event === "usage_update" && parsed?.usage) {
+                setAuthUsage(parsed.usage as ChetakUsageInfo);
+              }
+            }
+          );
+
+          const finalChunk = restoreImagesFromLlm(
+            chunkAccumulated.trim() || chunks[c],
+            imageMap,
+            expectedTokens
+          );
+          editedParts.push(finalChunk);
+          accumulated = editedParts.join("\n\n");
+          updateAssistantText(accumulated);
+        }
+
+        if (editedParts.length < chunks.length && !controller.signal.aborted) {
+          const remaining = chunks
+            .slice(editedParts.length)
+            .map((cText) => restoreImagesFromLlm(cText, imageMap, getTokensInChunk(cText)));
+          accumulated = [...editedParts, ...remaining].join("\n\n");
+          updateAssistantText(accumulated);
+        }
+        setCanvasProgressLabel(null);
+        return;
+      }
+
+      // Standard SSE + Multi-Part Full Paper Path (1 to 100 pages)
       const response = await fetch("/api/chetak/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -730,7 +979,8 @@ export default function ChetakChatInterface() {
           temperature: effectiveMode === "research" ? 0.25 : 0.35,
           max_tokens: 16384,
           stream: true,
-          grounding_context: attachedText,
+          grounding_context: effectiveGroundingText,
+          primary_topic: primaryTopicText,
           verify_math: true,
           humanize: humanizeEnabled,
           skip_diagrams: Boolean(options?.skipDiagrams),
@@ -798,165 +1048,253 @@ export default function ChetakChatInterface() {
         return;
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let sseBuffer = "";
-      let accumulated = "";
+      let pendingManuscriptPlan: {
+        parts: ManuscriptPartSpec[];
+        sources: SourceItem[];
+        title: string;
+      } | null = null;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      const handleSseEvent = (parsed: Record<string, unknown>) => {
+        if (parsed?.chetak_event === "agent_step" && parsed?.step) {
+          const step = parsed.step as AgentStepItem;
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) => {
+                      if (m.id !== assistantId) return m;
+                      const existing = m.agentSteps || [];
+                      const idxFound = existing.findIndex((st) => st.id === step.id);
+                      const nextSteps =
+                        idxFound >= 0
+                          ? existing.map((st, k) => (k === idxFound ? step : st))
+                          : [...existing, step];
+                      return { ...m, agentSteps: nextSteps };
+                    }),
+                  }
+                : s
+            )
+          );
+          return;
+        }
 
-        sseBuffer += decoder.decode(value, { stream: true });
-        const lines = sseBuffer.split("\n");
-        sseBuffer = lines.pop() || "";
+        if (parsed?.chetak_event === "request_research_data") {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId ? { ...m, showDataUploader: true } : m
+                    ),
+                  }
+                : s
+            )
+          );
+          return;
+        }
 
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith("data:")) continue;
-          const dataStr = line.slice(5).trim();
-          if (dataStr === "[DONE]") continue;
+        if (parsed?.chetak_event === "manuscript_plan" && Array.isArray(parsed?.parts)) {
+          const parts = parsed.parts as ManuscriptPartSpec[];
+          const planTitle = String(
+            parsed?.title || primaryTopicText.slice(0, 72) || "Chetak Scientific Manuscript"
+          );
+          const planSources = Array.isArray(parsed?.sources) ? (parsed.sources as SourceItem[]) : [];
+          pendingManuscriptPlan = { parts, sources: planSources, title: planTitle };
+          setCanvasOpen(true);
+          setSidebarOpen(false);
+          setCanvasMsgId(assistantId);
+          setCanvasTitle(planTitle);
+          setCanvasContent("");
+          if (parts.length > 1) {
+            setCanvasProgressLabel(
+              `Drafting Part 1 of ${parts.length}: ${parts[0]?.title || "Manuscript"}...`
+            );
+          }
+          return;
+        }
+
+        if (parsed?.chetak_event === "usage_limit") {
+          const limitMsg =
+            String(parsed?.message || "") ||
+            "Chetak usage limit reached. Please wait a moment and try again.";
+          setUsageLimitModal(limitMsg);
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId ? { ...m, content: limitMsg, error: true } : m
+                    ),
+                  }
+                : s
+            )
+          );
+          return;
+        }
+
+        if (parsed?.chetak_event === "usage_update" && parsed?.usage) {
+          setAuthUsage(parsed.usage as ChetakUsageInfo);
+          return;
+        }
+
+        if (parsed?.chetak_event === "diagram_gate") {
+          const gateMsg =
+            String(parsed?.message || "") ||
+            "Scientific images, diagrams, and graphs require Chetak 1.2. Switch to Chetak 1.2, upgrade to Chetak 1.2 Membership, or continue without diagrams.";
+          pendingDiagramRequestRef.current = {
+            prompt: promptText,
+            mode: effectiveMode,
+            attachmentText: effectiveGroundingText,
+            attachmentName: effectiveAttachmentDisplay,
+            userMsgId: userMessage.id,
+            assistantMsgId: assistantId,
+          };
+          setDiagramGateModal(gateMsg);
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId
+                        ? {
+                            ...m,
+                            content:
+                              "**Chetak 1.2 Required for Scientific Diagrams & Graphs** — Choose an option in the popup to switch to **Chetak 1.2**, get **Chetak 1.2 Membership**, or continue without diagrams.",
+                          }
+                        : m
+                    ),
+                  }
+                : s
+            )
+          );
+          return;
+        }
+
+        if (parsed?.chetak_event === "open_canvas") {
+          setCanvasOpen(true);
+          setSidebarOpen(false);
+          setCanvasTitle(String(parsed?.title || promptText.slice(0, 72) || "Chetak Scientific Paper"));
+          setCanvasMsgId(assistantId);
+          setCanvasContent("");
+          return;
+        }
+
+        if (parsed?.chetak_event === "sources" && Array.isArray(parsed?.sources)) {
+          const liveSources = parsed.sources as SourceItem[];
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === assistantId ? { ...m, sources: liveSources } : m
+                    ),
+                  }
+                : s
+            )
+          );
+        }
+      };
+
+      await readSseStream(
+        response.body,
+        (delta) => {
+          accumulated += delta;
+          updateAssistantText(accumulated);
+        },
+        handleSseEvent
+      );
+
+      // Sequential multi-part drafting for full papers & theses (Parts 2..N, up to 100 pages)
+      const planSnapshot = pendingManuscriptPlan as {
+        parts: ManuscriptPartSpec[];
+        sources: SourceItem[];
+        title: string;
+      } | null;
+      if (planSnapshot && planSnapshot.parts.length > 1 && !controller.signal.aborted) {
+        for (let k = 1; k < planSnapshot.parts.length; k++) {
+          if (controller.signal.aborted) break;
+          const part = planSnapshot.parts[k];
+          setCanvasProgressLabel(
+            `Drafting Part ${part.partIndex} of ${part.totalParts}: ${part.title}...`
+          );
+
+          if (accumulated.trim().length > 0 && !accumulated.endsWith("\n\n")) {
+            accumulated += accumulated.endsWith("\n") ? "\n" : "\n\n";
+            updateAssistantText(accumulated);
+          }
+
           try {
-            const parsed = JSON.parse(dataStr);
-
-            if (parsed?.chetak_event === "agent_step" && parsed?.step) {
-              const step: AgentStepItem = parsed.step;
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === currentSessionId
-                    ? {
-                        ...s,
-                        messages: s.messages.map((m) => {
-                          if (m.id !== assistantId) return m;
-                          const existing = m.agentSteps || [];
-                          const idxFound = existing.findIndex((st) => st.id === step.id);
-                          const nextSteps =
-                            idxFound >= 0
-                              ? existing.map((st, k) => (k === idxFound ? step : st))
-                              : [...existing, step];
-                          return { ...m, agentSteps: nextSteps };
-                        }),
-                      }
-                    : s
-                )
-              );
-              continue;
-            }
-
-            if (parsed?.chetak_event === "usage_limit") {
-              const limitMsg =
-                parsed?.message || "Chetak usage limit reached. Please wait a moment and try again.";
-              setUsageLimitModal(limitMsg);
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === currentSessionId
-                    ? {
-                        ...s,
-                        messages: s.messages.map((m) =>
-                          m.id === assistantId ? { ...m, content: limitMsg, error: true } : m
-                        ),
-                      }
-                    : s
-                )
-              );
-              continue;
-            }
-
-            if (parsed?.chetak_event === "usage_update" && parsed?.usage) {
-              setAuthUsage(parsed.usage);
-              continue;
-            }
-
-            if (parsed?.chetak_event === "diagram_gate") {
-              const gateMsg =
-                parsed?.message ||
-                "Scientific images, diagrams, and graphs require Chetak 1.2. Switch to Chetak 1.2, upgrade to Chetak 1.2 Membership, or continue without diagrams.";
-              pendingDiagramRequestRef.current = {
-                prompt: promptText,
+            const contRes = await fetch("/api/chetak/chat", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                messages: [...priorMessages, { role: "user", content: promptText }],
                 mode: effectiveMode,
-                attachmentText: attachedText,
-                attachmentName: effectiveAttachmentName,
-                userMsgId: userMessage.id,
-                assistantMsgId: assistantId,
-              };
-              setDiagramGateModal(gateMsg);
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === currentSessionId
-                    ? {
-                        ...s,
-                        messages: s.messages.map((m) =>
-                          m.id === assistantId
-                            ? {
-                                ...m,
-                                content:
-                                  "**Chetak 1.2 Required for Scientific Diagrams & Graphs** — Choose an option in the popup to switch to **Chetak 1.2**, get **Chetak 1.2 Membership**, or continue without diagrams.",
-                              }
-                            : m
-                        ),
-                      }
-                    : s
-                )
-              );
+                model_tier: effectiveModelTier,
+                temperature: 0.25,
+                max_tokens: 16384,
+                stream: true,
+                grounding_context: effectiveGroundingText,
+                primary_topic: primaryTopicText,
+                verify_math: false,
+                humanize: humanizeEnabled,
+                skip_diagrams: Boolean(options?.skipDiagrams),
+                is_continuation: true,
+                part_info: part,
+                verified_sources: planSnapshot.sources,
+              }),
+            });
+
+            if (!contRes.ok || !contRes.body) {
+              accumulated += `\n\n> *[Note: Part ${part.partIndex} (${part.title}) could not finish due to temporary upstream load. Earlier sections are preserved above.]*\n\n`;
+              updateAssistantText(accumulated);
               continue;
             }
 
-            if (parsed?.chetak_event === "open_canvas") {
-              setCanvasOpen(true);
-              setSidebarOpen(false);
-              setCanvasTitle(String(parsed?.title || promptText.slice(0, 72) || "Chetak Scientific Paper"));
-              setCanvasMsgId(assistantId);
-              setCanvasContent("");
-              continue;
-            }
-
-            if (parsed?.chetak_event === "sources" && Array.isArray(parsed?.sources)) {
-              const liveSources: SourceItem[] = parsed.sources;
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === currentSessionId
-                    ? {
-                        ...s,
-                        messages: s.messages.map((m) =>
-                          m.id === assistantId ? { ...m, sources: liveSources } : m
-                        ),
-                      }
-                    : s
-                )
-              );
-              continue;
-            }
-
-            const delta = parsed?.choices?.[0]?.delta?.content;
-            if (typeof delta === "string" && delta.length > 0) {
-              accumulated += delta;
-              setCanvasMsgId((currentCanvasMsg) => {
-                if (currentCanvasMsg === assistantId) {
-                  setCanvasContent(accumulated);
-                }
-                return currentCanvasMsg;
-              });
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === currentSessionId
-                    ? {
-                        ...s,
-                        messages: s.messages.map((m) =>
-                          m.id === assistantId ? { ...m, content: accumulated } : m
-                        ),
-                      }
-                    : s
-                )
-              );
-            }
-          } catch {
-            // ignore partial SSE JSON
+            await readSseStream(
+              contRes.body,
+              (delta) => {
+                accumulated += delta;
+                updateAssistantText(accumulated);
+              },
+              handleSseEvent
+            );
+          } catch (contErr: unknown) {
+            if (contErr instanceof Error && contErr.name === "AbortError") break;
+            accumulated += `\n\n> *[Note: Part ${part.partIndex} (${part.title}) was interrupted. Earlier sections are preserved above.]*\n\n`;
+            updateAssistantText(accumulated);
           }
         }
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === "AbortError") {
         // User stopped stream manually
+      } else if (accumulated.trim().length > 0) {
+        const preservedNotice = `${accumulated}\n\n> *[Stream interrupted before final section completed. Content generated so far is preserved above.]*`;
+        setCanvasMsgId((currentCanvasMsg) => {
+          if (currentCanvasMsg === assistantId) {
+            setCanvasContent(preservedNotice);
+          }
+          return currentCanvasMsg;
+        });
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === currentSessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === assistantId ? { ...m, content: preservedNotice } : m
+                  ),
+                }
+              : s
+          )
+        );
       } else {
         setSessions((prev) =>
           prev.map((s) =>
@@ -980,6 +1318,7 @@ export default function ChetakChatInterface() {
       }
     } finally {
       setIsStreaming(false);
+      setCanvasProgressLabel(null);
       abortRef.current = null;
       refreshAuthStatus();
     }
@@ -987,6 +1326,8 @@ export default function ChetakChatInterface() {
 
   const handleStopStreaming = () => {
     abortRef.current?.abort();
+    canvasWorkAbortRef.current?.abort();
+    setCanvasProgressLabel(null);
     setIsStreaming(false);
   };
 
@@ -1003,31 +1344,82 @@ export default function ChetakChatInterface() {
   const handleHumanizeContent = async (targetId: string, sourceText: string, updateCanvasOnly = false) => {
     if (!sourceText.trim() || humanizingId || isStreaming) return;
     setHumanizingId(targetId);
+    const controller = new AbortController();
+    canvasWorkAbortRef.current = controller;
+
     try {
-      const res = await fetch("/api/chetak/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: [{ role: "user", content: sourceText }],
-          mode: "research",
-          stream: false,
-          max_tokens: 16384,
-          humanize: true,
-          is_humanize_request: true,
-        }),
-      });
-      if (res.status === 429) {
-        const err = await res.json().catch(() => ({}));
-        setUsageLimitModal(err?.error || "Chetak usage limit reached. Please wait a moment and try again.");
-        return;
+      const { text: strippedText, imageMap } = stripImagesForLlm(sourceText);
+      const chunks = splitDocumentIntoChunks(strippedText, 1400);
+      const totalChunks = chunks.length;
+      const humanizedParts: string[] = [];
+
+      for (let i = 0; i < totalChunks; i++) {
+        if (controller.signal.aborted) break;
+        const chunkText = chunks[i];
+        const expectedTokens = getTokensInChunk(chunkText);
+
+        if (totalChunks > 1 || updateCanvasOnly) {
+          setCanvasProgressLabel(
+            totalChunks > 1
+              ? `Humanizing Section ${i + 1} of ${totalChunks} (preserving figures, tables & equations)...`
+              : "Humanizing manuscript (preserving figures, tables & equations)..."
+          );
+        }
+
+        const res = await fetch("/api/chetak/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            messages: [{ role: "user", content: chunkText }],
+            mode: "research",
+            stream: false,
+            max_tokens: 16384,
+            humanize: true,
+            is_humanize_request: true,
+            is_continuation: i > 0,
+            edit_chunk_info: {
+              chunkIndex: i + 1,
+              totalChunks,
+              editInstruction:
+                "Humanize this section for natural peer-reviewed academic style. Preserve all headings, LaTeX math, tables, quantitative numbers, citations, and [[CHETAK_FIGURE_N]] image tokens verbatim.",
+              preserveTokens: expectedTokens,
+            },
+          }),
+        });
+
+        if (res.status === 429) {
+          const err = await res.json().catch(() => ({}));
+          setUsageLimitModal(err?.error || "Chetak usage limit reached. Please wait a moment and try again.");
+          break;
+        }
+        if (!res.ok) {
+          humanizedParts.push(restoreImagesFromLlm(chunkText, imageMap, expectedTokens));
+          continue;
+        }
+        const data = await res.json();
+        const rawRewritten = String(data?.choices?.[0]?.message?.content || "").trim();
+        const restored = restoreImagesFromLlm(rawRewritten || chunkText, imageMap, expectedTokens);
+        humanizedParts.push(restored);
+
+        const progressDoc = [
+          ...humanizedParts,
+          ...chunks.slice(i + 1).map((c) => restoreImagesFromLlm(c, imageMap, getTokensInChunk(c))),
+        ].join("\n\n");
+
+        if (updateCanvasOnly || canvasMsgId === targetId) {
+          setCanvasContent(progressDoc);
+        }
       }
-      if (!res.ok) return;
-      const data = await res.json();
-      const rewritten = String(data?.choices?.[0]?.message?.content || "").trim();
-      if (!rewritten) return;
+
+      if (humanizedParts.length === 0) return;
+      const finalDoc = [
+        ...humanizedParts,
+        ...chunks.slice(humanizedParts.length).map((c) => restoreImagesFromLlm(c, imageMap, getTokensInChunk(c))),
+      ].join("\n\n");
 
       if (updateCanvasOnly || canvasMsgId === targetId) {
-        setCanvasContent(rewritten);
+        setCanvasContent(finalDoc);
       }
       if (!updateCanvasOnly && activeSession) {
         setSessions((prev) =>
@@ -1036,7 +1428,7 @@ export default function ChetakChatInterface() {
               ? {
                   ...s,
                   messages: s.messages.map((m) =>
-                    m.id === targetId ? { ...m, content: rewritten } : m
+                    m.id === targetId ? { ...m, content: finalDoc } : m
                   ),
                 }
               : s
@@ -1044,10 +1436,14 @@ export default function ChetakChatInterface() {
         );
       }
       refreshAuthStatus();
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        // ignore transient abort
+      }
     } finally {
       setHumanizingId(null);
+      setCanvasProgressLabel(null);
+      canvasWorkAbortRef.current = null;
     }
   };
 
@@ -1773,8 +2169,61 @@ export default function ChetakChatInterface() {
                               </div>
                             </div>
                           ) : msg.content ? (
-                            <div data-allow-copy="true" className="select-text">
-                              <ChetakMarkdown content={msg.content} />
+                            <div className="space-y-3">
+                              <div data-allow-copy="true" className="select-text">
+                                <ChetakMarkdown content={msg.content} />
+                              </div>
+
+                              {msg.showDataUploader && (!isStreaming || idx < activeSession.messages.length - 1) && (
+                                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                      <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                                      <span className="text-xs font-semibold text-emerald-200">
+                                        Upload Your Real Research Findings / Experimental Data
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => findingsInputRef.current?.click()}
+                                      disabled={extractingFindings}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-xs font-medium text-emerald-100 transition disabled:opacity-50"
+                                    >
+                                      <Upload className={`w-3.5 h-3.5 ${extractingFindings ? "animate-pulse" : ""}`} />
+                                      <span>
+                                        {extractingFindings ? "Reading files…" : "Upload Findings (.csv, .docx, .pdf)"}
+                                      </span>
+                                    </button>
+                                  </div>
+                                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                                    <strong>Zero Fake Data Policy:</strong> Chetak AI drafts strictly from your real readings, datasets, and verified literature — it never fabricates synthetic experimental numbers.
+                                  </p>
+                                  {researchFindings.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1">
+                                      {researchFindings.map((f, fIdx) => (
+                                        <span
+                                          key={`${f.name}-${fIdx}`}
+                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[11px] text-emerald-100"
+                                        >
+                                          <FileText className="w-3 h-3 text-emerald-300 shrink-0" />
+                                          <span className="truncate max-w-[180px]">{f.name}</span>
+                                          <span className="text-emerald-300/80">({f.pages}p)</span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setResearchFindings((prev) => prev.filter((_, k) => k !== fIdx))
+                                            }
+                                            className="p-0.5 rounded hover:bg-emerald-500/30"
+                                            title="Remove file"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           ) : (
                             <div className="flex items-center gap-2 py-2 text-sm text-sky-300">
@@ -1916,21 +2365,51 @@ export default function ChetakChatInterface() {
           }`}
         >
           <div className="max-w-3xl mx-auto">
-            {attachment && (
-              <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-xs text-sky-200 max-w-full">
-                <Paperclip className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span className="font-mono truncate max-w-[180px] sm:max-w-[260px]">{attachment.name}</span>
-                <button
-                  type="button"
-                  onClick={() => setAttachment(null)}
-                  className="p-0.5 rounded hover:bg-sky-500/30 shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+            {(attachment || researchFindings.length > 0) && (
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                {attachment && (
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-xs text-sky-200 max-w-full">
+                    <Paperclip className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span className="font-mono truncate max-w-[180px] sm:max-w-[260px]">{attachment.name}</span>
+                    {attachment.meta && <span className="text-sky-300/80 text-[10px]">({attachment.meta})</span>}
+                    <button
+                      type="button"
+                      onClick={() => setAttachment(null)}
+                      className="p-0.5 rounded hover:bg-sky-500/30 shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {researchFindings.map((f, fIdx) => (
+                  <div
+                    key={`${f.name}-chip-${fIdx}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-200 max-w-full"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="font-mono truncate max-w-[160px]">{f.name}</span>
+                    <span className="text-emerald-300/80 text-[10px]">({f.pages}p findings)</span>
+                    <button
+                      type="button"
+                      onClick={() => setResearchFindings((prev) => prev.filter((_, k) => k !== fIdx))}
+                      className="p-0.5 rounded hover:bg-emerald-500/30 shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 
             <div className="relative flex items-end gap-1.5 sm:gap-2 p-1.5 sm:p-2 rounded-2xl bg-slate-900/95 border border-slate-700/80 focus-within:border-sky-500/60 shadow-xl transition">
+              <input
+                ref={findingsInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.docx,.csv,.tsv,.txt,.md,.json,.tex"
+                onChange={handleResearchFindingsUpload}
+                className="hidden"
+              />
               <input
                 ref={fileInputRef}
                 type="file"
@@ -2070,6 +2549,10 @@ export default function ChetakChatInterface() {
         content={canvasContent}
         isStreaming={isStreaming}
         isHumanizing={humanizingId === "canvas"}
+        isUploadingToCanvas={uploadingCanvasFile}
+        progressLabel={canvasProgressLabel}
+        onStopProgress={handleStopStreaming}
+        onUploadToCanvas={handleUploadToCanvas}
         onChangeContent={(next) => {
           setCanvasContent(next);
           if (canvasMsgId && activeSession) {

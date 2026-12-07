@@ -209,7 +209,7 @@ function buildDocxBuffer(
 ): Buffer {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const bodyBlocks: string[] = [];
-  const embeddedMedia: Array<{ rId: string; filename: string; ext: "png" | "svg"; data: Buffer }> = [];
+  const embeddedMedia: Array<{ rId: string; filename: string; ext: "png" | "jpeg" | "gif" | "webp" | "svg"; data: Buffer }> = [];
   let svgBlockIndex = 0;
 
   // Title banner (clean, watermark-free)
@@ -363,6 +363,22 @@ function buildDocxBuffer(
       continue;
     }
 
+    // Embedded Base64 Markdown Image ![caption](data:image/...) — preserve uploaded .docx figures!
+    const dataImgMatch = trimmed.match(/^!\[([^\]]*)\]\(data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)\)$/i);
+    if (dataImgMatch) {
+      const caption = dataImgMatch[1] || `Figure_${embeddedMedia.length + 1}`;
+      const rawFmt = dataImgMatch[2].toLowerCase();
+      const ext = (rawFmt === "jpg" ? "jpeg" : rawFmt) as "png" | "jpeg" | "webp" | "gif";
+      const imgBuf = Buffer.from(dataImgMatch[3], "base64");
+      const mediaNum = embeddedMedia.length + 1;
+      const rId = `rId${mediaNum + 1}`;
+      const filename = `image${mediaNum}.${ext === "jpeg" ? "jpg" : ext}`;
+      embeddedMedia.push({ rId, filename, ext, data: imgBuf });
+      bodyBlocks.push(buildWordDrawingParagraphXml(rId, mediaNum, caption, 720, 440));
+      i++;
+      continue;
+    }
+
     if (trimmed.startsWith("#### ")) {
       bodyBlocks.push(
         `<w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr>${renderInlineRunsXml(trimmed.slice(5), true)}</w:p>`
@@ -432,13 +448,20 @@ function buildDocxBuffer(
 </w:styles>`;
 
   const hasPng = embeddedMedia.some((m) => m.ext === "png");
+  const hasJpg = embeddedMedia.some((m) => m.ext === "jpeg");
+  const hasWebp = embeddedMedia.some((m) => m.ext === "webp");
+  const hasGif = embeddedMedia.some((m) => m.ext === "gif");
   const hasSvg = embeddedMedia.some((m) => m.ext === "svg");
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>${
     hasPng ? '\n  <Default Extension="png" ContentType="image/png"/>' : ""
-  }${hasSvg ? '\n  <Default Extension="svg" ContentType="image/svg+xml"/>' : ""}
+  }${hasJpg ? '\n  <Default Extension="jpg" ContentType="image/jpeg"/>' : ""}${
+    hasWebp ? '\n  <Default Extension="webp" ContentType="image/webp"/>' : ""
+  }${hasGif ? '\n  <Default Extension="gif" ContentType="image/gif"/>' : ""}${
+    hasSvg ? '\n  <Default Extension="svg" ContentType="image/svg+xml"/>' : ""
+  }
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>`;
@@ -771,6 +794,14 @@ function renderMarkdownToScientificHtml(
     }
 
     if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    const htmlDataImgMatch = trimmed.match(/^!\[([^\]]*)\]\((data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)\)$/);
+    if (htmlDataImgMatch) {
+      const alt = escHtml(htmlDataImgMatch[1] || "Document Figure");
+      out.push(`<div class="svg-figure"><img src="${htmlDataImgMatch[2]}" alt="${alt}" /></div>`);
       i++;
       continue;
     }

@@ -5,7 +5,8 @@ import {
   formatVerifiedReferencesMarkdown,
   runMultiAgentContextGathering,
 } from "@/lib/chetakAgents";
-import { VerifiedSource } from "@/lib/chetakWebSearch";
+import { VerifiedSource, formatSourcesForPrompt } from "@/lib/chetakWebSearch";
+import { buildManuscriptPartPlan, ManuscriptPartSpec } from "@/lib/chetakChunker";
 import { getAuthenticatedUser, readSignedUsageCookie, setSignedUsageCookie } from "@/lib/chetakAuth";
 import { getDailyUsageCount, getTodayUtcDate, incrementDailyUsageCount, isUnlimitedEmail } from "@/lib/chetakDb";
 import { getEffectivePlanId, getNextWindowResetIso, getPlanConfig, getUsageWindowKey } from "@/lib/chetakPlans";
@@ -55,6 +56,23 @@ function sseDiagramGateEvent(message: string): string {
   })}\n\n`;
 }
 
+function sseRequestResearchDataEvent(): string {
+  return `data: ${JSON.stringify({ chetak_event: "request_research_data" })}\n\n`;
+}
+
+function sseManuscriptPlanEvent(
+  parts: ManuscriptPartSpec[],
+  sources: VerifiedSource[],
+  title: string
+): string {
+  return `data: ${JSON.stringify({
+    chetak_event: "manuscript_plan",
+    parts,
+    sources,
+    title,
+  })}\n\n`;
+}
+
 type PipeResult = { ok: boolean; rateLimited?: boolean };
 
 function buildFinalMessages(
@@ -71,7 +89,7 @@ function buildFinalMessages(
     if (idx === recent.length - 1 && m.role === "user") {
       const extras: string[] = [];
       if (groundingContext.trim()) {
-        extras.push(`<attached_user_document>\n${groundingContext.trim().slice(0, 32000)}\n</attached_user_document>`);
+        extras.push(`<attached_user_document>\n${groundingContext.trim().slice(0, 48000)}\n</attached_user_document>`);
       }
       if (evidenceBlock.trim()) {
         extras.push(
@@ -88,7 +106,7 @@ function buildFinalMessages(
   return formatted;
 }
 
-// Stream helper: pipes any OpenAI-compatible SSE upstream into a controller
+// Stream helper: pipes any OpenAI-compatible SSE upstream into a controller with first-token timeout
 async function pipeOpenAICompatible(
   url: string,
   apiKey: string,
@@ -99,9 +117,16 @@ async function pipeOpenAICompatible(
   onDelta: (text: string) => void
 ): Promise<PipeResult> {
   if (!apiKey) return { ok: false };
+  const controller = new AbortController();
+  let gotFirstToken = false;
+  const firstTokenTimer = setTimeout(() => {
+    if (!gotFirstToken) controller.abort();
+  }, 26000);
+
   try {
     const res = await fetch(url, {
       method: "POST",
+      signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -115,6 +140,7 @@ async function pipeOpenAICompatible(
       }),
     });
     if (!res.ok || !res.body) {
+      clearTimeout(firstTokenTimer);
       return { ok: false, rateLimited: res.status === 429 || res.status === 402 };
     }
 
@@ -137,6 +163,10 @@ async function pipeOpenAICompatible(
           const parsed = JSON.parse(raw);
           const delta = parsed?.choices?.[0]?.delta?.content;
           if (typeof delta === "string" && delta.length > 0) {
+            if (!gotFirstToken) {
+              gotFirstToken = true;
+              clearTimeout(firstTokenTimer);
+            }
             emitted = true;
             onDelta(delta);
           }
@@ -145,8 +175,10 @@ async function pipeOpenAICompatible(
         }
       }
     }
+    clearTimeout(firstTokenTimer);
     return { ok: emitted };
   } catch {
+    clearTimeout(firstTokenTimer);
     return { ok: false };
   }
 }
@@ -235,17 +267,23 @@ async function pipeGemini(
   let hitLimit = false;
 
   for (const model of geminiModels) {
+    const controller = new AbortController();
+    let gotFirstToken = false;
+    const firstTokenTimer = setTimeout(() => {
+      if (!gotFirstToken) controller.abort();
+    }, 26000);
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`,
         {
           method: "POST",
+          signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             system_instruction: { parts: [{ text: sysMsg }] },
             contents: convo,
             generationConfig: {
-              maxOutputTokens: Math.max(maxTokens, 32768),
+              maxOutputTokens: Math.min(Math.max(maxTokens, 16384), 32768),
               temperature,
               thinkingConfig: { thinkingBudget: 512 },
             },
@@ -253,6 +291,7 @@ async function pipeGemini(
         }
       );
       if (!res.ok || !res.body) {
+        clearTimeout(firstTokenTimer);
         if (res.status === 429 || res.status === 402) hitLimit = true;
         continue;
       }
@@ -280,6 +319,10 @@ async function pipeGemini(
                 if (part?.thought) continue;
                 const text = part?.text;
                 if (typeof text === "string" && text.length > 0) {
+                  if (!gotFirstToken) {
+                    gotFirstToken = true;
+                    clearTimeout(firstTokenTimer);
+                  }
                   emitted = true;
                   onDelta(text);
                 }
@@ -290,8 +333,10 @@ async function pipeGemini(
           }
         }
       }
+      clearTimeout(firstTokenTimer);
       if (emitted) return { ok: true };
     } catch {
+      clearTimeout(firstTokenTimer);
       continue;
     }
   }
@@ -403,11 +448,18 @@ export async function POST(req: NextRequest) {
       humanize = false,
       is_humanize_request = false,
       skip_diagrams = false,
+      is_continuation = false,
+      part_info = null,
+      edit_chunk_info = null,
+      primary_topic = "",
+      verified_sources = null,
     } = body || {};
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json({ error: "At least one message is required." }, { status: 400 });
     }
+
+    const isContinuation = Boolean(is_continuation);
 
     // Per-account plan & rolling credit window enforcement
     const authUser = await getAuthenticatedUser(req);
@@ -445,7 +497,7 @@ export async function POST(req: NextRequest) {
     const dbUsed = await getDailyUsageCount(accountKey, usageWindowKey);
     const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
     const currentUsed = Math.max(dbUsed, cookieUsed);
-    if (!isUnlimitedAccount && currentUsed >= accountCreditLimit) {
+    if (!isContinuation && !isUnlimitedAccount && currentUsed >= accountCreditLimit) {
       const limitMsg = authUser
         ? `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade to Pro (₹149 — 100 credits / 3 hrs) or Ultra (₹199 — 220 credits / 1.5 hrs) for higher credits and faster renewal.`
         : `Guest credit limit reached (${currentUsed}/${accountCreditLimit}). Sign in for 20 Free credits/day, or upgrade to Pro (₹149) / Ultra (₹199).`;
@@ -461,7 +513,7 @@ export async function POST(req: NextRequest) {
         { status: 429 }
       );
     }
-    const nextUsed = currentUsed + 1;
+    const nextUsed = isContinuation ? currentUsed : currentUsed + 1;
     const usagePayload = {
       date: todayUtc,
       windowKey: usageWindowKey,
@@ -480,9 +532,20 @@ export async function POST(req: NextRequest) {
     const boundedTokens = Math.min(Math.max(Number(max_tokens) || 16384, 256), 65536);
     const userMessages = messages.filter((m: Msg) => m.role === "user");
     const turnCount = userMessages.length;
+    const firstUserPrompt = String(primary_topic || userMessages[0]?.content || "").trim();
     const lastUserPrompt = userMessages[userMessages.length - 1]?.content || "";
     const fullConversationText = userMessages.map((m: Msg) => String(m.content || "")).join("\n");
     const hasAttachment = Boolean(String(grounding_context || "").trim());
+
+    const typedPartInfo = part_info as ManuscriptPartSpec | null;
+    const typedEditChunk = edit_chunk_info as {
+      chunkIndex: number;
+      totalChunks: number;
+      editInstruction: string;
+    } | null;
+    const precomputedSources = Array.isArray(verified_sources)
+      ? (verified_sources as VerifiedSource[])
+      : undefined;
 
     const executeSynthesis = async (
       onStep: (step: AgentStepEvent) => void,
@@ -490,11 +553,14 @@ export async function POST(req: NextRequest) {
       onDelta: (text: string) => void,
       onUsageLimit: (message: string) => void,
       onOpenCanvas: (title: string) => void,
-      onDiagramGate: (message: string) => void
+      onDiagramGate: (message: string) => void,
+      onRequestResearchData: () => void,
+      onManuscriptPlan: (parts: ManuscriptPartSpec[], sources: VerifiedSource[], title: string) => void
     ): Promise<{ text: string; usageLimitReached: boolean; diagramGateTriggered?: boolean }> => {
       const { plan, sources, journals, conferences, evidenceBlock, mathChecklist } =
         await runMultiAgentContextGathering({
           prompt: String(lastUserPrompt),
+          primaryTopicPrompt: firstUserPrompt || String(lastUserPrompt),
           fullConversationText,
           mode,
           modelTier: String(model_tier || "chetak-1.1"),
@@ -504,6 +570,9 @@ export async function POST(req: NextRequest) {
           turnCount,
           humanize: Boolean(humanize),
           isHumanizeRequest: Boolean(is_humanize_request),
+          partInfo: typedPartInfo,
+          editChunkInfo: typedEditChunk,
+          precomputedSources,
           onStep,
         });
 
@@ -521,24 +590,55 @@ export async function POST(req: NextRequest) {
         return { text: "", usageLimitReached: false, diagramGateTriggered: true };
       }
 
-      // Dynamically expand token budget when user requests a high word count (no artificial word limit)
-      const effectiveMaxTokens = plan.requestedWords
-        ? Math.min(Math.max(boundedTokens, Math.ceil(plan.requestedWords * 2.2) + 2048), 65536)
+      // If Research AI just asked requirements, signal UI to show inline Research Findings Upload box
+      if (plan.taskType === "research_interview") {
+        onRequestResearchData();
+      }
+
+      // Auto-decompose full papers & theses (1–100 pages) into sequential parts so AI NEVER overloads!
+      let activePartInfo: ManuscriptPartSpec | null = typedPartInfo;
+      if (plan.taskType === "full_scientific_paper" && !activePartInfo) {
+        const parts = buildManuscriptPartPlan({
+          targetPages: plan.requestedPages || 10,
+          introWords: plan.requestedIntroWords || 1200,
+          refCount: plan.requestedRefCount || 20,
+          wantsDiagrams: plan.wantsDiagrams,
+          hasUserData: plan.hasUserFindings,
+        });
+        const canvasTitle =
+          (firstUserPrompt || String(lastUserPrompt)).slice(0, 72) || "Chetak Scientific Manuscript";
+        onManuscriptPlan(parts, sources, canvasTitle);
+        activePartInfo = parts[0];
+      }
+
+      // Cap each individual part / chunk safely so upstream streaming never hits Vercel's 60s timeout
+      const effectiveMaxTokens = activePartInfo
+        ? Math.min(Math.max(6144, Math.ceil(activePartInfo.targetWords * 2.2) + 1024), 16384)
+        : typedEditChunk
+        ? 16384
+        : plan.requestedWords
+        ? Math.min(Math.max(boundedTokens, Math.ceil(plan.requestedWords * 2.2) + 2048), 24576)
         : boundedTokens;
 
-      // Only emit source pills when the task actually needs references or journal/conference discovery
-      if (sources.length > 0 && (plan.wantsReferences || plan.taskType === "find_journal_conference")) {
+      // Only emit source pills on Part 1 or primary discovery turns (never repeat on Parts 2..N)
+      if (!isContinuation && sources.length > 0 && (plan.wantsReferences || plan.taskType === "find_journal_conference")) {
         onSources(sources);
       }
 
-      // Signal the frontend to open the live Manuscript Canvas for full scientific papers
-      if (plan.openCanvas) {
-        const canvasTitle = String(lastUserPrompt).slice(0, 72) || "Chetak Scientific Manuscript";
+      // Signal the frontend to open the live Manuscript Canvas for full papers or full-doc edits
+      if (plan.openCanvas && !isContinuation) {
+        const canvasTitle =
+          (firstUserPrompt || String(lastUserPrompt)).slice(0, 72) || "Chetak Scientific Manuscript";
         onOpenCanvas(canvasTitle);
       }
 
-      const sysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist, Boolean(humanize));
-      const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", evidenceBlock);
+      const effectiveEvidence =
+        evidenceBlock || (precomputedSources?.length ? formatSourcesForPrompt(precomputedSources) : "");
+      const sysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist, Boolean(humanize), {
+        partInfo: activePartInfo,
+        editChunkInfo: typedEditChunk,
+      });
+      const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", effectiveEvidence);
 
       let fullOutput = "";
       const collectDelta = (chunk: string) => {
@@ -731,20 +831,22 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Only append References block when writing a full scientific paper, literature review, or explicitly asked
-      if (
+      // Only append References block on the final part (or single-pass generation)
+      const shouldAppendReferences =
         succeeded &&
         plan.wantsReferences &&
+        (!activePartInfo || activePartInfo.includeReferences) &&
         sources.length > 0 &&
-        !/#{2,3}\s*(?:Verified\s+)?References/i.test(fullOutput)
-      ) {
+        !/#{2,3}\s*(?:Verified\s+)?References/i.test(fullOutput);
+
+      if (shouldAppendReferences) {
         const refSlice = plan.requestedRefCount ? sources.slice(0, plan.requestedRefCount) : sources;
         const refBlock = formatVerifiedReferencesMarkdown(refSlice);
         collectDelta(refBlock);
       }
 
-      // Record personal account usage in unlimited DB on successful generation
-      if (succeeded) {
+      // Record personal account usage on first part/request only (multi-part continuations count as 1 credit)
+      if (succeeded && !isContinuation) {
         await incrementDailyUsageCount(accountKey, usageWindowKey);
       }
 
@@ -763,19 +865,25 @@ export async function POST(req: NextRequest) {
       onStep({
         id: "synthesizer",
         agent:
-          plan.taskType === "full_scientific_paper"
+          plan.taskType === "full_scientific_paper" || plan.taskType === "paper_section_part"
             ? "Springer Paper Architect"
             : plan.taskType === "find_journal_conference"
             ? "Journal Matching Engine"
+            : plan.taskType === "document_edit_chunk"
+            ? "Manuscript Editor"
             : "Scientific Synthesis Agent",
         status: "done",
         detail: succeeded
           ? plan.taskType === "find_journal_conference"
             ? `Matched ${journals.length} journals & ${conferences.length} conferences`
+            : activePartInfo
+            ? `Completed Part ${activePartInfo.partIndex}/${activePartInfo.totalParts}: ${activePartInfo.title}`
             : plan.taskType === "full_scientific_paper"
             ? "Completed full Springer-format manuscript in Canvas"
+            : plan.taskType === "document_edit_chunk"
+            ? "Completed edited section chunk"
             : plan.taskType === "research_interview"
-            ? "Ready for your paper requirements"
+            ? "Ready for your paper requirements & findings"
             : "Completed synthesis"
           : "Inference engine unavailable",
       });
@@ -807,7 +915,9 @@ export async function POST(req: NextRequest) {
         },
         (msg) => {
           diagramGateMessage = msg;
-        }
+        },
+        () => {},
+        () => {}
       );
       if (result.diagramGateTriggered) {
         return NextResponse.json(
@@ -832,13 +942,24 @@ export async function POST(req: NextRequest) {
         open_canvas: Boolean(openedCanvasTitle),
         usage: usagePayload,
       });
-      setSignedUsageCookie(resJson, accountKey, usageWindowKey, nextUsed);
+      if (!isContinuation) {
+        setSignedUsageCookie(resJson, accountKey, usageWindowKey, nextUsed);
+      }
       return resJson;
     }
 
     const encoder = new TextEncoder();
     const sseStream = new ReadableStream<Uint8Array>({
       async start(controller) {
+        // Periodic SSE comment heartbeat keeps mobile/desktop proxy connections alive during heavy multi-agent work
+        const heartbeat = setInterval(() => {
+          try {
+            controller.enqueue(encoder.encode(": keepalive\n\n"));
+          } catch {
+            // stream already closed
+          }
+        }, 7000);
+
         try {
           const res = await executeSynthesis(
             (step) => controller.enqueue(encoder.encode(sseAgentEvent(step))),
@@ -846,15 +967,18 @@ export async function POST(req: NextRequest) {
             (delta) => controller.enqueue(encoder.encode(sseDelta(delta))),
             (msg) => controller.enqueue(encoder.encode(sseUsageLimitEvent(msg))),
             (title) => controller.enqueue(encoder.encode(sseCanvasEvent(title))),
-            (msg) => controller.enqueue(encoder.encode(sseDiagramGateEvent(msg)))
+            (msg) => controller.enqueue(encoder.encode(sseDiagramGateEvent(msg))),
+            () => controller.enqueue(encoder.encode(sseRequestResearchDataEvent())),
+            (parts, srcs, title) => controller.enqueue(encoder.encode(sseManuscriptPlanEvent(parts, srcs, title)))
           );
-          if (!res.usageLimitReached && !res.diagramGateTriggered) {
+          if (!res.usageLimitReached && !res.diagramGateTriggered && !isContinuation) {
             controller.enqueue(encoder.encode(sseUsageUpdateEvent(usagePayload)));
           }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Stream interrupted";
           controller.enqueue(encoder.encode(sseDelta(`\n\n**Notice:** ${msg}`)));
         } finally {
+          clearInterval(heartbeat);
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
           controller.close();
         }
@@ -869,7 +993,9 @@ export async function POST(req: NextRequest) {
         Connection: "keep-alive",
       },
     });
-    setSignedUsageCookie(sseRes, accountKey, usageWindowKey, nextUsed);
+    if (!isContinuation) {
+      setSignedUsageCookie(sseRes, accountKey, usageWindowKey, nextUsed);
+    }
     return sseRes;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Connection failed";
