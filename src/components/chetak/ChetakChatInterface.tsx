@@ -40,11 +40,13 @@ import {
   ChevronDown,
   Crown,
   Lock,
+  PlayCircle,
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import ChetakAuthModal, { ChetakPublicUser, ChetakUsageInfo } from "./ChetakAuthModal";
 import ChetakCanvasPanel from "./ChetakCanvasPanel";
 import ChetakPricingModal from "./ChetakPricingModal";
+import ChetakTutorialModal from "./ChetakTutorialModal";
 import {
   ensureSilentSynthesisRuntime,
   streamChetakScientificRefinement,
@@ -218,6 +220,8 @@ export default function ChetakChatInterface() {
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<"login" | "register" | "account" | null>(null);
   const [pricingModalOpen, setPricingModalOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorialIsWelcome, setTutorialIsWelcome] = useState(false);
   const [humanizeEnabled, setHumanizeEnabled] = useState(true);
   const [humanizingId, setHumanizingId] = useState<string | null>(null);
   const [canvasOpen, setCanvasOpen] = useState(false);
@@ -308,6 +312,21 @@ export default function ChetakChatInterface() {
   useEffect(() => {
     refreshAuthStatus();
   }, [refreshAuthStatus]);
+
+  // Show welcome tutorial video popup once for every newly logged-in user
+  useEffect(() => {
+    if (!authUser?.id || typeof window === "undefined") return;
+    try {
+      const seenKey = `chetak_tutorial_seen_v1_${authUser.id}`;
+      if (!localStorage.getItem(seenKey)) {
+        localStorage.setItem(seenKey, "1");
+        setTutorialIsWelcome(true);
+        setTutorialOpen(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [authUser?.id]);
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -1928,8 +1947,20 @@ export default function ChetakChatInterface() {
             })}
           </div>
 
-          {/* Right Actions: Canvas Toggle + Account / Sign In + Quick New Chat (mobile) + Export */}
+          {/* Right Actions: Chetak Tutorial + Canvas Toggle + Account / Sign In + Quick New Chat (mobile) + Export */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setTutorialIsWelcome(false);
+                setTutorialOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 transition"
+              title="Watch Chetak AI Video Tutorial"
+            >
+              <PlayCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>Chetak Tutorial</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -2852,6 +2883,14 @@ export default function ChetakChatInterface() {
           if (usg) setAuthUsage(usg);
           refreshAuthStatus();
         }}
+      />
+
+      {/* Interactive Chetak AI Tutorial Video Modal */}
+      <ChetakTutorialModal
+        open={tutorialOpen}
+        isWelcome={tutorialIsWelcome}
+        userName={authUser?.name}
+        onClose={() => setTutorialOpen(false)}
       />
     </div>
   );
