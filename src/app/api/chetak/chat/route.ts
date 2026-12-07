@@ -275,102 +275,6 @@ async function pipeAnthropicClaude(
   }
 }
 
-async function pipeGemini(
-  apiKey: string,
-  formattedMessages: Msg[],
-  maxTokens: number,
-  temperature: number,
-  onDelta: (text: string) => void
-): Promise<PipeResult> {
-  if (!apiKey) return { ok: false };
-  const sysMsg = formattedMessages.find((m) => m.role === "system")?.content || "";
-  const convo = formattedMessages
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => ({
-      role: m.role === "user" ? "user" : "model",
-      parts: [{ text: m.content }],
-    }));
-
-  const geminiModels = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-flash-latest"];
-  let hitLimit = false;
-
-  for (const model of geminiModels) {
-    const controller = new AbortController();
-    let gotFirstToken = false;
-    const firstTokenTimer = setTimeout(() => {
-      if (!gotFirstToken) controller.abort();
-    }, 26000);
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`,
-        {
-          method: "POST",
-          signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            system_instruction: { parts: [{ text: sysMsg }] },
-            contents: convo,
-            generationConfig: {
-              maxOutputTokens: Math.min(Math.max(maxTokens, 16384), 32768),
-              temperature,
-              thinkingConfig: { thinkingBudget: 512 },
-            },
-          }),
-        }
-      );
-      if (!res.ok || !res.body) {
-        clearTimeout(firstTokenTimer);
-        if (res.status === 429 || res.status === 402) hitLimit = true;
-        continue;
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let emitted = false;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split("\n");
-        buf = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.startsWith("data:")) continue;
-          const raw = line.slice(5).trim();
-          if (!raw || raw === "[DONE]") continue;
-          try {
-            const parsed = JSON.parse(raw);
-            const parts = parsed?.candidates?.[0]?.content?.parts;
-            if (Array.isArray(parts)) {
-              for (const part of parts) {
-                if (part?.thought) continue;
-                const text = part?.text;
-                if (typeof text === "string" && text.length > 0) {
-                  if (!gotFirstToken) {
-                    gotFirstToken = true;
-                    clearTimeout(firstTokenTimer);
-                  }
-                  emitted = true;
-                  onDelta(text);
-                }
-              }
-            }
-          } catch {
-            // ignore
-          }
-        }
-      }
-      clearTimeout(firstTokenTimer);
-      if (emitted) return { ok: true };
-    } catch {
-      clearTimeout(firstTokenTimer);
-      continue;
-    }
-  }
-  return { ok: false, rateLimited: hitLimit };
-}
-
 async function pipeLocalChetakGpu(
   apiUrl: string,
   apiKey: string,
@@ -460,7 +364,6 @@ export async function POST(req: NextRequest) {
   const SAMBANOVA_API_KEY = (process.env.SAMBANOVA_API_KEY || "").trim();
   const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || "").trim();
   const MISTRAL_API_KEY = (process.env.MISTRAL_API_KEY || "").trim();
-  const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
   const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || "").trim();
 
   try {
@@ -706,9 +609,8 @@ export async function POST(req: NextRequest) {
           ],
         };
         const chosenModels = nvidiaTierOrder[model_tier] || nvidiaTierOrder["chetak-1.2-medium"];
-        // Low/Medium: disable hidden "thinking" so answers start in ~1–3s (thinking on large PDFs
-        // previously exceeded the first-token timeout and silently fell back to Gemini).
-        // High keeps thinking for depth; reasoning tokens now count as "alive".
+        // Low/Medium: disable hidden "thinking" so answers start in ~1–3s.
+        // High keeps thinking for depth; reasoning tokens count as "alive".
         const isHighTier = model_tier === "chetak-1.2-high";
         for (const nvModel of chosenModels) {
           const isUltra = nvModel.includes("ultra");
@@ -731,15 +633,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Chetak 1.1 (Default, and automatic failover if Chetak 1.2 hits limit):
-      // Priority 1: Google Gemini 3 Flash (Primary — auto-recovers back to Gemini whenever quota renews!)
-      if (!succeeded && GEMINI_API_KEY) {
-        const res = await pipeGemini(GEMINI_API_KEY, formatted, effectiveMaxTokens, temperature, collectDelta);
-        if (res.rateLimited) anyRateLimited = true;
-        if (res.ok) succeeded = true;
-      }
-
-      // Priority 2: Groq Failover Chain (auto-shifts here if Gemini finishes; auto-returns to Gemini once renewed!)
+      // Chetak 1.1: Groq ONLY (also serves as failover if Chetak 1.2 NVIDIA is unavailable)
       if (!succeeded && GROQ_API_KEY) {
         const groqModels = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
         for (const groqModel of groqModels) {
@@ -757,33 +651,9 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Priority 2.5: NVIDIA NIM emergency failover for Chetak 1.1 when Gemini (503/429) & Groq (TPM) are throttled
-      if (!succeeded && !isChetak12 && NVIDIA_API_KEY) {
-        const nvFallbackModels = [
-          "nvidia/nemotron-3.5-lightning-30b-a3b",
-          "nvidia/nemotron-3.5-super-vl-120b-a12b",
-        ];
-        for (const nvModel of nvFallbackModels) {
-          const res = await pipeOpenAICompatible(
-            "https://integrate.api.nvidia.com/v1/chat/completions",
-            NVIDIA_API_KEY,
-            nvModel,
-            formatted,
-            Math.min(effectiveMaxTokens, 16384),
-            temperature,
-            collectDelta,
-            {
-              extraBody: { chat_template_kwargs: { enable_thinking: false } },
-              firstTokenMs: 20000,
-            }
-          );
-          if (res.rateLimited) anyRateLimited = true;
-          if (res.ok) { succeeded = true; break; }
-        }
-      }
-
+      // Additional fallback providers apply only to Chetak 1.2 (Chetak 1.1 is strictly Groq-only)
       // Priority 3: Silent Puter Claude Latest
-      if (!succeeded && PUTER_AUTH_TOKEN) {
+      if (!succeeded && isChetak12 && PUTER_AUTH_TOKEN) {
         for (const model of ["claude-sonnet-4-5", "claude-sonnet-4", "claude-3-7-sonnet"]) {
           const res = await pipeOpenAICompatible(
             "https://api.puter.com/puterai/openai/v1/chat/completions",
@@ -800,7 +670,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 4: Direct Anthropic Claude Latest
-      if (!succeeded && ANTHROPIC_API_KEY) {
+      if (!succeeded && isChetak12 && ANTHROPIC_API_KEY) {
         const res = await pipeAnthropicClaude(
           ANTHROPIC_API_KEY,
           formatted,
@@ -813,7 +683,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 5: Cerebras Free Tier (1M tokens/day, ~2000 tok/s)
-      if (!succeeded && CEREBRAS_API_KEY) {
+      if (!succeeded && isChetak12 && CEREBRAS_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.cerebras.ai/v1/chat/completions",
           CEREBRAS_API_KEY,
@@ -828,7 +698,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 6: SambaNova Free Tier (Llama 3.3 70B)
-      if (!succeeded && SAMBANOVA_API_KEY) {
+      if (!succeeded && isChetak12 && SAMBANOVA_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.sambanova.ai/v1/chat/completions",
           SAMBANOVA_API_KEY,
@@ -843,7 +713,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 7: OpenRouter Free Models (:free)
-      if (!succeeded && OPENROUTER_API_KEY) {
+      if (!succeeded && isChetak12 && OPENROUTER_API_KEY) {
         for (const orModel of ["meta-llama/llama-3.3-70b-instruct:free", "deepseek/deepseek-r1:free", "qwen/qwen-2.5-72b-instruct:free"]) {
           const res = await pipeOpenAICompatible(
             "https://openrouter.ai/api/v1/chat/completions",
@@ -860,7 +730,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 8: Mistral Free Experiment Tier
-      if (!succeeded && MISTRAL_API_KEY) {
+      if (!succeeded && isChetak12 && MISTRAL_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.mistral.ai/v1/chat/completions",
           MISTRAL_API_KEY,
@@ -875,7 +745,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 9: OpenAI GPT-4o
-      if (!succeeded && OPENAI_API_KEY) {
+      if (!succeeded && isChetak12 && OPENAI_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.openai.com/v1/chat/completions",
           OPENAI_API_KEY,
@@ -889,8 +759,8 @@ export async function POST(req: NextRequest) {
         if (res.ok) succeeded = true;
       }
 
-      // Priority 6: Local Sovereign Chetak GPU Engine (offline fallback)
-      if (!succeeded) {
+      // Local Sovereign Chetak GPU Engine (offline fallback for Chetak 1.2)
+      if (!succeeded && isChetak12) {
         succeeded = await pipeLocalChetakGpu(
           CHETAK_API_URL,
           CHETAK_API_KEY,
