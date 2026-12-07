@@ -58,6 +58,7 @@ import {
   getTokensInChunk,
   splitDocumentIntoChunks,
   countReadableWords,
+  stripDuplicateContinuationPreamble,
 } from "@/lib/chetakChunker";
 
 type ChatMode = "general" | "research" | "find_journal";
@@ -1294,6 +1295,7 @@ export default function ChetakChatInterface() {
             updateAssistantText(accumulated);
           }
 
+          const prefixBeforePart = accumulated;
           let partCompleted = false;
           let hitRateLimit = false;
 
@@ -1343,22 +1345,27 @@ export default function ChetakChatInterface() {
                 break;
               }
 
-              let partDeltaCount = 0;
+              let partRaw = "";
               await readSseStream(
                 contRes.body,
                 (delta) => {
-                  partDeltaCount += delta.length;
-                  accumulated += delta;
+                  partRaw += delta;
+                  const cleanedPart = stripDuplicateContinuationPreamble(partRaw);
+                  accumulated = prefixBeforePart + cleanedPart;
                   updateAssistantText(accumulated);
                 },
                 handleSseEvent
               );
 
-              if (partRateLimited && partDeltaCount === 0) {
+              if (partRateLimited && partRaw.trim().length === 0) {
                 hitRateLimit = true;
                 continue;
               }
 
+              if (partRaw.trim().length > 0) {
+                accumulated = prefixBeforePart + stripDuplicateContinuationPreamble(partRaw);
+                updateAssistantText(accumulated);
+              }
               partCompleted = true;
             } catch (contErr: unknown) {
               if (contErr instanceof Error && contErr.name === "AbortError") break;

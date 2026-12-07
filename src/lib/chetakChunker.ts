@@ -406,3 +406,45 @@ export function buildManuscriptPartPlan(params: {
 
   return parts;
 }
+
+/**
+ * Strips any repeated Paper Title, Author Names, Affiliations, Keywords, or Abstract
+ * that an LLM accidentally outputs at the start of continuation Parts 2..N.
+ */
+export function stripDuplicateContinuationPreamble(partMarkdown: string): string {
+  const trimmed = partMarkdown.replace(/^\s+/, "");
+  if (!trimmed) return "";
+
+  const lines = trimmed.split("\n");
+  const sectionHeadingRe =
+    /^#{1,3}\s+(?:\d+\.?\s+\S|Chapter\s+\d+|Nomenclature|Materials|Methodology|Mathematical|Results|Discussion|Conclusions?|Declarations|References|Appendix)/i;
+
+  let nonEmptySeen = 0;
+  let sectionLineIdx = -1;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const t = lines[idx].trim();
+    if (!t) continue;
+    nonEmptySeen++;
+    if (sectionHeadingRe.test(t)) {
+      sectionLineIdx = idx;
+      break;
+    }
+    if (nonEmptySeen >= 14) break;
+  }
+
+  if (sectionLineIdx <= 0) return trimmed;
+
+  const preamble = lines.slice(0, sectionLineIdx).join("\n");
+  const looksLikeRepeatedHeader =
+    preamble.length < 1500 &&
+    (/^#{1,3}\s+/m.test(preamble) ||
+      /\*\*.+\*\*/.test(preamble) ||
+      /\b(University|Institute|India|Department|Laboratory|Keywords|Abstract)\b/i.test(preamble) ||
+      /^---+$/m.test(preamble));
+
+  if (looksLikeRepeatedHeader) {
+    return lines.slice(sectionLineIdx).join("\n").replace(/^\s+/, "");
+  }
+
+  return trimmed;
+}

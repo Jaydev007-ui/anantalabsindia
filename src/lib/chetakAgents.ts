@@ -648,10 +648,27 @@ export function buildQ1SystemPrompt(
           ].join("\n")
         : "";
 
+    const continuationRules = [
+      part.partIndex > 1
+        ? [
+            `STRICT CONTINUATION RULE (PART ${part.partIndex} OF ${part.totalParts} — CRITICAL):`,
+            "- Part 1 ALREADY wrote the Paper Title (# Title), Author Names, Affiliations, Keywords, Abstract, and Nomenclature.",
+            "- NEVER repeat the Paper Title (# ...), Author Names, Affiliations, Keywords, Abstract, or any earlier section in this part!",
+            "- Start your VERY FIRST LINE directly with the Markdown section heading for this part (e.g., `## 2. ...`, `## 4. ...`, or `## 5. ...`).",
+          ].join("\n")
+        : "",
+      part.partIndex < part.totalParts
+        ? 'SEAMLESS FLOW RULE: Do NOT write meta-transitions like "This concludes Part X", "This analysis concludes...", or "The subsequent sections address..." — end the current technical section cleanly so the next section joins seamlessly.'
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
     return [
       "You are Chetak AI Research Paper Architect by Ananta Labs India.",
       `You are writing **Part ${part.partIndex} of ${part.totalParts}: ${part.title}** of a complete Springer-format scientific manuscript/thesis.`,
       part.instructions,
+      continuationRules,
       ZERO_FAKE_DATA_DIRECTIVE,
       ACADEMIC_HUMANIZER_DIRECTIVE,
       part.includeReferences
