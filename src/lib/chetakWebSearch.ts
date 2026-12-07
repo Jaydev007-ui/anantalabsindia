@@ -43,13 +43,16 @@ const STOP_WORDS = new Set([
   "find", "journals", "journal", "list", "all", "related", "topic", "words", "word", "long",
   "yes", "no", "pages", "page", "references", "refs", "diagrams", "graphs", "images", "thesis",
   "humanize", "springer", "ieee", "elsevier", "upload", "attached", "generate", "draft",
-  "experimental", "data", "study", "experimental", "review", "needed", "also", "want", "please",
+  "experimental", "data", "study", "review", "needed", "also", "want", "proper", "real", "actual",
+  "good", "best", "better", "full", "entire", "whole", "improve", "edit", "revise", "rewrite",
+  "help", "need", "based", "format", "section", "sections", "chapter", "chapters", "article",
+  "manuscript", "document", "file", "findings", "results", "tables", "figures", "create", "build",
 ]);
 
 function isJunkAcademicTitle(title: string): boolean {
   const clean = title.trim();
   if (clean.length < 15) return true;
-  return /\b(pdf\/epub|download|froggy|please see attached|full text pdf|edição completa|epub|ebook|dying,|pond\b)\b/i.test(
+  return /\b(pdf\/epub|pdf dumps?|exam dumps?|braindumps?|practice test|test bank|questions and answers|free download|download|froggy|please see attached|full text pdf|edição completa|epub|ebook|1z0-\d+|1d0-\d+|az-\d+|aws-\d+|dying,|pond\b)\b/i.test(
     clean
   );
 }
@@ -267,7 +270,7 @@ async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<Verif
 async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSource, "id">[]> {
   const url = `https://api.crossref.org/works?query=${encodeURIComponent(
     query
-  )}&rows=${limit}&select=title,author,published-print,published-online,container-title,DOI,URL,is-referenced-by-count,abstract`;
+  )}&filter=type:journal-article&rows=${limit}&select=title,author,published-print,published-online,container-title,DOI,URL,is-referenced-by-count,abstract`;
   const res = await fetchWithTimeout(url, 4500);
   if (!res) return [];
   try {
@@ -277,16 +280,11 @@ async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSo
     for (const item of items) {
       const title = Array.isArray(item?.title) ? String(item.title[0] || "").trim() : "";
       if (!title || isJunkAcademicTitle(title)) continue;
-      const authors = Array.isArray(item?.author)
-        ? item.author
-            .slice(0, 3)
-            .map((a: { given?: string; family?: string }) => [a?.given, a?.family].filter(Boolean).join(" "))
-            .filter(Boolean)
-            .join(", ")
+      const rawVenue = Array.isArray(item?.["container-title"])
+        ? String(item["container-title"][0] || "").trim()
         : "";
-      const venue = Array.isArray(item?.["container-title"])
-        ? String(item["container-title"][0] || "Peer-Reviewed Journal")
-        : "Peer-Reviewed Journal";
+      if (!rawVenue) continue;
+      const venue = rawVenue;
       const year =
         item?.["published-print"]?.["date-parts"]?.[0]?.[0] ||
         item?.["published-online"]?.["date-parts"]?.[0]?.[0] ||
@@ -398,10 +396,18 @@ export async function runAutoScientificWebSearch(
   journals: DiscoveredJournal[];
   conferences: DiscoveredJournal[];
 }> {
-  // If a manuscript/paper was uploaded (e.g. Find Journal mode), extract search keywords from its title + abstract!
+  // If a manuscript/paper/findings file was uploaded, extract search keywords from its clean title + abstract!
+  const cleanedDocContext = options?.documentContext
+    ? options.documentContext
+        .replace(/---\s*RESEARCH FINDINGS FILE[^-]+---/gi, " ")
+        .replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/gi, " ")
+        .replace(/[#*_`>|]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    : "";
   const seedText =
-    options?.documentContext && options.documentContext.trim().length > 40
-      ? `${options.documentContext.trim().slice(0, 900)} ${rawPrompt}`
+    cleanedDocContext.length > 40
+      ? `${cleanedDocContext.slice(0, 900)} ${rawPrompt}`
       : rawPrompt;
   const query = extractSearchQuery(seedText);
   if (!query) return { query: "", sources: [], journals: [], conferences: [] };
@@ -427,6 +433,7 @@ export async function runAutoScientificWebSearch(
   const deduped: VerifiedSource[] = [];
 
   for (const item of combined) {
+    if (isJunkAcademicTitle(item.title)) continue;
     const key = item.title.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 60);
     if (!key || seen.has(key)) continue;
     seen.add(key);

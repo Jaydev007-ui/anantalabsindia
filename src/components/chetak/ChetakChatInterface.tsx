@@ -780,7 +780,25 @@ export default function ChetakChatInterface() {
     };
 
     let accumulated = "";
+    let partRateLimited = false;
     try {
+      const waitWithAbort = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (controller.signal.aborted) {
+            resolve();
+            return;
+          }
+          const t = setTimeout(() => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            clearTimeout(t);
+            resolve();
+          };
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+        });
+
       const updateAssistantText = (nextText: string) => {
         setCanvasMsgId((currentCanvasMsg) => {
           if (currentCanvasMsg === assistantId) {
@@ -794,7 +812,7 @@ export default function ChetakChatInterface() {
               ? {
                   ...s,
                   messages: s.messages.map((m) =>
-                    m.id === assistantId ? { ...m, content: nextText } : m
+                    m.id === assistantId ? { ...m, content: nextText, error: false } : m
                   ),
                 }
               : s
@@ -1116,6 +1134,11 @@ export default function ChetakChatInterface() {
         }
 
         if (parsed?.chetak_event === "usage_limit") {
+          partRateLimited = true;
+          if (accumulated.trim().length > 0) {
+            // Preserve the drafted manuscript cleanly instead of turning it into an error box
+            return;
+          }
           const limitMsg =
             String(parsed?.message || "") ||
             "Chetak usage limit reached. Please wait a moment and try again.";
@@ -1223,51 +1246,94 @@ export default function ChetakChatInterface() {
             `Drafting Part ${part.partIndex} of ${part.totalParts}: ${part.title}...`
           );
 
+          // Cooldown between multi-part requests to avoid upstream burst rate limits
+          await waitWithAbort(1800);
+          if (controller.signal.aborted) break;
+
           if (accumulated.trim().length > 0 && !accumulated.endsWith("\n\n")) {
             accumulated += accumulated.endsWith("\n") ? "\n" : "\n\n";
             updateAssistantText(accumulated);
           }
 
-          try {
-            const contRes = await fetch("/api/chetak/chat", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              signal: controller.signal,
-              body: JSON.stringify({
-                messages: [...priorMessages, { role: "user", content: promptText }],
-                mode: effectiveMode,
-                model_tier: effectiveModelTier,
-                temperature: 0.25,
-                max_tokens: 16384,
-                stream: true,
-                grounding_context: effectiveGroundingText,
-                primary_topic: primaryTopicText,
-                verify_math: false,
-                humanize: humanizeEnabled,
-                skip_diagrams: Boolean(options?.skipDiagrams),
-                is_continuation: true,
-                part_info: part,
-                verified_sources: planSnapshot.sources,
-              }),
-            });
+          let partCompleted = false;
+          let hitRateLimit = false;
 
-            if (!contRes.ok || !contRes.body) {
-              accumulated += `\n\n> *[Note: Part ${part.partIndex} (${part.title}) could not finish due to temporary upstream load. Earlier sections are preserved above.]*\n\n`;
-              updateAssistantText(accumulated);
-              continue;
+          for (let attempt = 0; attempt < 2 && !partCompleted; attempt++) {
+            if (controller.signal.aborted) break;
+            if (attempt > 0) {
+              setCanvasProgressLabel(
+                `Waiting briefly before retrying Part ${part.partIndex} of ${part.totalParts}...`
+              );
+              await waitWithAbort(4500);
+              if (controller.signal.aborted) break;
+              setCanvasProgressLabel(
+                `Drafting Part ${part.partIndex} of ${part.totalParts}: ${part.title}...`
+              );
             }
 
-            await readSseStream(
-              contRes.body,
-              (delta) => {
-                accumulated += delta;
-                updateAssistantText(accumulated);
-              },
-              handleSseEvent
-            );
-          } catch (contErr: unknown) {
-            if (contErr instanceof Error && contErr.name === "AbortError") break;
-            accumulated += `\n\n> *[Note: Part ${part.partIndex} (${part.title}) was interrupted. Earlier sections are preserved above.]*\n\n`;
+            partRateLimited = false;
+            try {
+              const contRes = await fetch("/api/chetak/chat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                signal: controller.signal,
+                body: JSON.stringify({
+                  messages: [...priorMessages, { role: "user", content: promptText }],
+                  mode: effectiveMode,
+                  model_tier: effectiveModelTier,
+                  temperature: 0.25,
+                  max_tokens: 16384,
+                  stream: true,
+                  grounding_context: effectiveGroundingText,
+                  primary_topic: primaryTopicText,
+                  verify_math: false,
+                  humanize: humanizeEnabled,
+                  skip_diagrams: Boolean(options?.skipDiagrams),
+                  is_continuation: true,
+                  part_info: part,
+                  verified_sources: planSnapshot.sources,
+                }),
+              });
+
+              if (contRes.status === 429) {
+                hitRateLimit = true;
+                continue;
+              }
+
+              if (!contRes.ok || !contRes.body) {
+                break;
+              }
+
+              let partDeltaCount = 0;
+              await readSseStream(
+                contRes.body,
+                (delta) => {
+                  partDeltaCount += delta.length;
+                  accumulated += delta;
+                  updateAssistantText(accumulated);
+                },
+                handleSseEvent
+              );
+
+              if (partRateLimited && partDeltaCount === 0) {
+                hitRateLimit = true;
+                continue;
+              }
+
+              partCompleted = true;
+            } catch (contErr: unknown) {
+              if (contErr instanceof Error && contErr.name === "AbortError") break;
+              break;
+            }
+          }
+
+          if (!partCompleted && !controller.signal.aborted) {
+            if (hitRateLimit) {
+              accumulated += `\n\n> *[Remaining sections paused due to temporary rate limit. All sections drafted above are saved in Canvas.]*\n\n`;
+              updateAssistantText(accumulated);
+              break;
+            }
+            accumulated += `\n\n> *[Note: Part ${part.partIndex} (${part.title}) could not finish due to temporary upstream load. Earlier sections are preserved above.]*\n\n`;
             updateAssistantText(accumulated);
           }
         }
@@ -2160,7 +2226,7 @@ export default function ChetakChatInterface() {
                             </div>
                           )}
 
-                          {msg.error ? (
+                          {msg.error && msg.content.length < 400 ? (
                             <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm flex items-start gap-2.5">
                               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                               <div className="space-y-1">

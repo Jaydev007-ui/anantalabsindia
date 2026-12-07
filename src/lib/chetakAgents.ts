@@ -151,12 +151,25 @@ export function runPlannerAgent(
   skipDiagrams = false,
   options?: {
     primaryTopic?: string;
+    groundingContext?: string;
     partInfo?: ManuscriptPartSpec | null;
     editChunkInfo?: { chunkIndex: number; totalChunks: number; editInstruction: string } | null;
   }
 ): AgentPlan {
   const combinedText = fullConversationText || prompt;
-  const topicSeed = options?.primaryTopic?.trim() || combinedText;
+  const cleanGroundingPreview = options?.groundingContext
+    ? options.groundingContext
+        .replace(/---\s*RESEARCH FINDINGS FILE[^-]+---/gi, " ")
+        .replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/gi, " ")
+        .replace(/[#*_`>|]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 700)
+    : "";
+  const topicSeed = [cleanGroundingPreview, options?.primaryTopic?.trim(), prompt]
+    .filter(Boolean)
+    .join(" ")
+    .trim() || combinedText;
   const lower = prompt.toLowerCase();
   const requestedPages = detectRequestedPages(combinedText);
   const rawRequestedWords = detectRequestedWordCount(combinedText);
@@ -430,6 +443,7 @@ export async function runMultiAgentContextGathering(params: {
     Boolean(params.skipDiagrams),
     {
       primaryTopic: params.primaryTopicPrompt,
+      groundingContext: params.groundingContext,
       partInfo: params.partInfo,
       editChunkInfo: params.editChunkInfo,
     }
@@ -458,7 +472,7 @@ export async function runMultiAgentContextGathering(params: {
     const searchSeed = params.primaryTopicPrompt?.trim() || params.prompt;
     const searchRes = await runAutoScientificWebSearch(searchSeed, {
       includeConferences: plan.includeConferences,
-      documentContext: plan.taskType === "find_journal_conference" ? params.groundingContext : undefined,
+      documentContext: params.groundingContext?.trim() ? params.groundingContext : undefined,
       desiredRefCount: plan.requestedRefCount || undefined,
     });
     sources = searchRes.sources;
