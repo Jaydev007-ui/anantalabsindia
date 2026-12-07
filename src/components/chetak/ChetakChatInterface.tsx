@@ -1407,6 +1407,18 @@ export default function ChetakChatInterface() {
     }
   };
 
+  const openMessageInCanvas = (msg: MessageItem) => {
+    const headingMatch = msg.content.match(/^#{1,3}\s+(.+)$/m);
+    const derivedTitle = headingMatch?.[1]
+      ? headingMatch[1].replace(/[*_`]/g, "").trim().slice(0, 72)
+      : activeSession?.title || "Chetak Scientific Document";
+    setCanvasOpen(true);
+    setSidebarOpen(false);
+    setCanvasTitle(derivedTitle);
+    setCanvasMsgId(msg.id);
+    setCanvasContent(msg.content);
+  };
+
   const handleHumanizeContent = async (targetId: string, sourceText: string, updateCanvasOnly = false) => {
     if (!sourceText.trim() || humanizingId || isStreaming) return;
     setHumanizingId(targetId);
@@ -2153,17 +2165,35 @@ export default function ChetakChatInterface() {
                         </div>
                       ) : (
                         <div className="space-y-2">
-                          <div className="flex items-center gap-2 text-xs text-slate-400">
-                            <span className="font-semibold text-slate-200">Chetak AI</span>
-                            {msg.mode && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-mono uppercase text-sky-400">
-                                {msg.mode.replace("_", " & ")}
-                              </span>
-                            )}
-                            {msg.mathAudit && msg.mathAudit.total_equations_detected > 0 && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-                                SymPy Audited: {msg.mathAudit.mathematically_correct_count ?? msg.mathAudit.valid_syntax_count}/{msg.mathAudit.total_equations_detected} eqs
-                              </span>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-slate-200">Chetak AI</span>
+                              {msg.mode && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-mono uppercase text-sky-400">
+                                  {msg.mode.replace("_", " & ")}
+                                </span>
+                              )}
+                              {msg.mathAudit && msg.mathAudit.total_equations_detected > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                                  SymPy Audited: {msg.mathAudit.mathematically_correct_count ?? msg.mathAudit.valid_syntax_count}/{msg.mathAudit.total_equations_detected} eqs
+                                </span>
+                              )}
+                            </div>
+
+                            {msg.content && !(msg.error && msg.content.length < 400) && (
+                              <button
+                                type="button"
+                                onClick={() => openMessageInCanvas(msg)}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] border transition ${
+                                  canvasOpen && canvasMsgId === msg.id
+                                    ? "text-emerald-200 bg-emerald-500/20 border-emerald-400/50"
+                                    : "text-emerald-300 hover:text-white bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/25"
+                                }`}
+                                title="Open this output in Manuscript Canvas"
+                              >
+                                <PanelRightOpen className="w-3 h-3" />
+                                <span>{canvasOpen && canvasMsgId === msg.id ? "In Canvas" : "Open in Canvas"}</span>
+                              </button>
                             )}
                           </div>
 
@@ -2299,7 +2329,7 @@ export default function ChetakChatInterface() {
                           )}
 
                           {/* Per-Message Actions & Multi-Format Document Export */}
-                          {!msg.error && msg.content && (!isStreaming || idx < activeSession.messages.length - 1) && (
+                          {!(msg.error && msg.content.length < 400) && msg.content && (!isStreaming || idx < activeSession.messages.length - 1) && (
                             <div className="pt-1 flex flex-wrap items-center gap-1.5 relative">
                               <button
                                 type="button"
@@ -2341,18 +2371,16 @@ export default function ChetakChatInterface() {
 
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setCanvasOpen(true);
-                                  setSidebarOpen(false);
-                                  setCanvasTitle(activeSession.title || "Chetak Scientific Paper");
-                                  setCanvasMsgId(msg.id);
-                                  setCanvasContent(msg.content);
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-emerald-300 hover:text-white bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 transition"
+                                onClick={() => openMessageInCanvas(msg)}
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs border transition ${
+                                  canvasOpen && canvasMsgId === msg.id
+                                    ? "text-emerald-200 bg-emerald-500/20 border-emerald-400/50"
+                                    : "text-emerald-300 hover:text-white bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/25"
+                                }`}
                                 title="Open in interactive Manuscript Canvas"
                               >
                                 <PanelRightOpen className="w-3.5 h-3.5" />
-                                <span>Open in Canvas</span>
+                                <span>{canvasOpen && canvasMsgId === msg.id ? "In Canvas" : "Open in Canvas"}</span>
                               </button>
 
                               {/* Document Generator Dropdown */}
