@@ -357,16 +357,44 @@ export default function ChetakChatInterface() {
     setActiveSessionId(fresh.id);
   }, []);
 
-  // Persist sessions
+  // Debounced, quota-safe session persistence (never blocks streaming frames with heavy JSON serialization)
   useEffect(() => {
-    if (sessions.length > 0) {
+    if (sessions.length === 0 || isStreaming) return;
+    const timer = setTimeout(() => {
+      const saveSafely = (list: ChatSession[]) => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      };
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions.slice(0, 30)));
+        saveSafely(sessions.slice(0, 30));
       } catch {
-        // ignore quota errors
+        try {
+          saveSafely(sessions.slice(0, 10));
+        } catch {
+          try {
+            // Strip large inline base64 images from older inactive sessions so active manuscript saves reliably
+            const compacted = sessions.slice(0, 6).map((s, sIdx) =>
+              sIdx === 0
+                ? s
+                : {
+                    ...s,
+                    messages: s.messages.map((m) => ({
+                      ...m,
+                      content: m.content.replace(
+                        /!\[([^\]]*)\]\(data:image\/[^)]+\)/g,
+                        "[Embedded Image]"
+                      ),
+                    })),
+                  }
+            );
+            saveSafely(compacted);
+          } catch {
+            // ignore unrecoverable storage quota errors
+          }
+        }
       }
-    }
-  }, [sessions]);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [sessions, isStreaming]);
 
   // Check CHETAK v1.2 health
   const checkHealth = useCallback(async () => {
@@ -407,12 +435,16 @@ export default function ChetakChatInterface() {
   const handleNewChat = () => {
     if (isStreaming) {
       abortRef.current?.abort();
+      canvasWorkAbortRef.current?.abort();
+      setCanvasProgressLabel(null);
       setIsStreaming(false);
     }
     const fresh = createEmptySession(mode);
     setSessions((prev) => [fresh, ...prev]);
     setActiveSessionId(fresh.id);
     setAttachment(null);
+    setResearchFindings([]);
+    setOpenExportMenuId(null);
     setMobileSidebarOpen(false);
   };
 
@@ -656,7 +688,7 @@ export default function ChetakChatInterface() {
         : title;
     try {
       const renderedImages =
-        format === "docx" || format === "pdf" || format === "html"
+        format === "docx" || format === "pdf"
           ? await rasterizeMarkdownSvgsToPngs(content)
           : [];
 
@@ -843,6 +875,15 @@ export default function ChetakChatInterface() {
         setCanvasMsgId((currentCanvasMsg) => {
           if (currentCanvasMsg === assistantId) {
             setCanvasContent(nextText);
+            const hMatch = nextText.match(/^#\s+(.+)$/m);
+            const hTitle = hMatch?.[1]?.replace(/[*_`]/g, "").trim();
+            if (
+              hTitle &&
+              hTitle.length > 4 &&
+              !/^(abstract|introduction|keywords|references|nomenclature)$/i.test(hTitle)
+            ) {
+              setCanvasTitle(hTitle.slice(0, 72));
+            }
           }
           return currentCanvasMsg;
         });
@@ -1350,7 +1391,7 @@ export default function ChetakChatInterface() {
                 contRes.body,
                 (delta) => {
                   partRaw += delta;
-                  const cleanedPart = stripDuplicateContinuationPreamble(partRaw);
+                  const cleanedPart = stripDuplicateContinuationPreamble(partRaw, true);
                   accumulated = prefixBeforePart + cleanedPart;
                   updateAssistantText(accumulated);
                 },
@@ -1591,10 +1632,14 @@ export default function ChetakChatInterface() {
 
   const exportFullConversation = (format: ExportFormat) => {
     if (!activeSession || activeSession.messages.length === 0) return;
-    const compiled = activeSession.messages
-      .map((m) => `## ${m.role === "user" ? "Prompt" : "Response"}\n\n${m.content}`)
-      .join("\n\n---\n\n");
-    triggerDocumentExport(activeSession.title || "Conversation", compiled, format);
+    const assistantOutputs = activeSession.messages
+      .filter((m) => m.role === "assistant" && m.content.trim().length > 0 && !(m.error && m.content.length < 400))
+      .map((m) => m.content.trim());
+    const compiled =
+      assistantOutputs.length > 0
+        ? assistantOutputs.join("\n\n---\n\n")
+        : activeSession.messages.map((m) => m.content.trim()).join("\n\n---\n\n");
+    triggerDocumentExport(activeSession.title || "Scientific Manuscript", compiled, format);
   };
 
   const renderSidebarContent = () => (
@@ -2474,7 +2519,12 @@ export default function ChetakChatInterface() {
                                 </button>
 
                                 {openExportMenuId === msg.id && (
-                                  <div className="absolute left-0 bottom-10 z-30 w-56 max-w-[calc(100vw-2rem)] p-1.5 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl space-y-0.5">
+                                  <>
+                                    <div
+                                      className="fixed inset-0 z-20"
+                                      onClick={() => setOpenExportMenuId(null)}
+                                    />
+                                    <div className="absolute left-0 bottom-10 z-30 w-56 max-w-[calc(100vw-2rem)] p-1.5 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl space-y-0.5">
                                     {(
                                       [
                                         { fmt: "docx", label: "Word Document (.docx)", icon: FileText },
@@ -2509,7 +2559,8 @@ export default function ChetakChatInterface() {
                                         </button>
                                       );
                                     })}
-                                  </div>
+                                    </div>
+                                  </>
                                 )}
                               </div>
                             </div>

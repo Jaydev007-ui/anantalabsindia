@@ -206,14 +206,14 @@ export function runPlannerAgent(
       wantsReferences: false,
       wantsDiagrams: false,
       diagramRequiresUpgrade: false,
-      openCanvas: options.editChunkInfo.chunkIndex === 0,
+      openCanvas: options.editChunkInfo.chunkIndex <= 1,
       hasUserFindings: true,
       requestedPages,
       requestedWords: null,
       requestedIntroWords: null,
       requestedRefCount: null,
       searchQuery: "",
-      requiredSections: [`Editing Section ${options.editChunkInfo.chunkIndex + 1} of ${options.editChunkInfo.totalChunks}`],
+      requiredSections: [`Editing Section ${options.editChunkInfo.chunkIndex} of ${options.editChunkInfo.totalChunks}`],
     };
   }
 
@@ -497,7 +497,7 @@ export async function runMultiAgentContextGathering(params: {
         plan.taskType === "research_interview"
           ? "Clarifying requirements & requesting your real research findings"
           : plan.taskType === "document_edit_chunk"
-          ? `Editing section ${params.editChunkInfo ? params.editChunkInfo.chunkIndex + 1 : ""}`
+          ? `Editing section ${params.editChunkInfo ? params.editChunkInfo.chunkIndex : ""}`
           : plan.taskType === "paper_section_part"
           ? `Reusing ${sources.length} verified citations for Part ${params.partInfo?.partIndex}`
           : plan.taskType === "humanize_rewrite"
@@ -579,7 +579,7 @@ export function buildQ1SystemPrompt(
     const { chunkIndex, totalChunks, editInstruction } = options.editChunkInfo;
     return [
       "You are Chetak AI Manuscript Editor & Revisor by Ananta Labs India.",
-      `You are editing **Section Chunk ${chunkIndex + 1} of ${totalChunks}** of the user's uploaded full-length document inside \`<attached_user_document>\`.`,
+      `You are editing **Section Chunk ${chunkIndex} of ${totalChunks}** of the user's uploaded full-length document inside \`<attached_user_document>\`.`,
       `USER EDITING INSTRUCTION: "${editInstruction}"`,
       "STRICT FULL-LENGTH PRESERVATION RULES:",
       "- Return the COMPLETE edited version of THIS section chunk matching the full depth and page length of the original upload — NEVER summarize, condense, or delete content unless the user asked to trim it.",

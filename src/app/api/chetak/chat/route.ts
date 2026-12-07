@@ -193,9 +193,16 @@ async function pipeAnthropicClaude(
   if (!apiKey) return { ok: false };
   const sysMsg = formattedMessages.find((m) => m.role === "system")?.content || "";
   const convo = formattedMessages.filter((m) => m.role === "user" || m.role === "assistant");
+  const controller = new AbortController();
+  let gotFirstToken = false;
+  const firstTokenTimer = setTimeout(() => {
+    if (!gotFirstToken) controller.abort();
+  }, 26000);
+
   try {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
+      signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
         "x-api-key": apiKey,
@@ -211,6 +218,7 @@ async function pipeAnthropicClaude(
       }),
     });
     if (!res.ok || !res.body) {
+      clearTimeout(firstTokenTimer);
       return { ok: false, rateLimited: res.status === 429 || res.status === 402 };
     }
 
@@ -233,6 +241,10 @@ async function pipeAnthropicClaude(
           const ev = JSON.parse(raw);
           const text = ev?.delta?.text;
           if (typeof text === "string" && text.length > 0) {
+            if (!gotFirstToken) {
+              gotFirstToken = true;
+              clearTimeout(firstTokenTimer);
+            }
             emitted = true;
             onDelta(text);
           }
@@ -241,8 +253,10 @@ async function pipeAnthropicClaude(
         }
       }
     }
+    clearTimeout(firstTokenTimer);
     return { ok: emitted };
   } catch {
+    clearTimeout(firstTokenTimer);
     return { ok: false };
   }
 }

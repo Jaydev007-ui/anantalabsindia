@@ -285,6 +285,13 @@ async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSo
         : "";
       if (!rawVenue) continue;
       const venue = rawVenue;
+      const authors = Array.isArray(item?.author)
+        ? item.author
+            .slice(0, 3)
+            .map((a: { given?: string; family?: string }) => [a?.given, a?.family].filter(Boolean).join(" "))
+            .filter(Boolean)
+            .join(", ")
+        : "";
       const year =
         item?.["published-print"]?.["date-parts"]?.[0]?.[0] ||
         item?.["published-online"]?.["date-parts"]?.[0]?.[0] ||

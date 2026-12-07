@@ -333,7 +333,7 @@ function renderInline(text: string): React.ReactNode[] {
   });
 }
 
-export default function ChetakMarkdown({ content }: ChetakMarkdownProps) {
+const ChetakMarkdown = React.memo(function ChetakMarkdown({ content }: ChetakMarkdownProps) {
   const normalized = (content || "").replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const elements: React.ReactNode[] = [];
@@ -585,4 +585,6 @@ export default function ChetakMarkdown({ content }: ChetakMarkdownProps) {
       {elements}
     </div>
   );
-}
+});
+
+export default ChetakMarkdown;

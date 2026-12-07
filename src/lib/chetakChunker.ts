@@ -411,7 +411,10 @@ export function buildManuscriptPartPlan(params: {
  * Strips any repeated Paper Title, Author Names, Affiliations, Keywords, or Abstract
  * that an LLM accidentally outputs at the start of continuation Parts 2..N.
  */
-export function stripDuplicateContinuationPreamble(partMarkdown: string): string {
+export function stripDuplicateContinuationPreamble(
+  partMarkdown: string,
+  isStreamingChunk = false
+): string {
   const trimmed = partMarkdown.replace(/^\s+/, "");
   if (!trimmed) return "";
 
@@ -432,7 +435,19 @@ export function stripDuplicateContinuationPreamble(partMarkdown: string): string
     if (nonEmptySeen >= 14) break;
   }
 
-  if (sectionLineIdx <= 0) return trimmed;
+  if (sectionLineIdx === -1) {
+    // Hold back potential repeated title/author preamble briefly while streaming before the first section heading arrives
+    if (
+      isStreamingChunk &&
+      trimmed.length < 420 &&
+      (/^(?:#|\*\*|---)/.test(trimmed) || !trimmed.includes("\n"))
+    ) {
+      return "";
+    }
+    return trimmed;
+  }
+
+  if (sectionLineIdx === 0) return trimmed;
 
   const preamble = lines.slice(0, sectionLineIdx).join("\n");
   const looksLikeRepeatedHeader =
