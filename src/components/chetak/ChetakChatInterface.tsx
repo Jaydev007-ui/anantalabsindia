@@ -1781,12 +1781,17 @@ export default function ChetakChatInterface() {
       {/* Main Chat Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden">
         {/* Top Bar */}
-        <header className="h-14 shrink-0 px-2 sm:px-4 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-2 z-30">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <header
+          className={`h-14 shrink-0 px-3 sm:px-4 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-md z-30 gap-2 flex items-center justify-between ${
+            canvasOpen ? "" : "xl:grid xl:grid-cols-[1fr_auto_1fr]"
+          }`}
+        >
+          {/* Left Zone: Sidebar Controls + Logo + Model Switcher + Tutorial */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 xl:justify-self-start">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
-              className="md:hidden p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 active:bg-slate-700 transition shrink-0"
+              className="md:hidden h-8 w-8 flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 active:bg-slate-700 transition shrink-0"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
@@ -1795,7 +1800,7 @@ export default function ChetakChatInterface() {
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="hidden md:flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
+                className="hidden md:flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
                 title="Open sidebar"
               >
                 <PanelLeftOpen className="w-4 h-4" />
@@ -1813,7 +1818,7 @@ export default function ChetakChatInterface() {
               <button
                 type="button"
                 onClick={() => setModelMenuOpen((prev) => !prev)}
-                className="whitespace-nowrap flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900/95 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-[11px] sm:text-xs transition max-w-[145px] sm:max-w-none"
+                className="h-8 whitespace-nowrap flex items-center gap-1 sm:gap-1.5 px-2.5 rounded-lg bg-slate-900/95 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-[11px] sm:text-xs transition max-w-[140px] sm:max-w-none"
                 title="Switch Chetak AI Model"
               >
                 <span className="font-semibold text-white truncate">
@@ -1918,13 +1923,30 @@ export default function ChetakChatInterface() {
                 </>
               )}
             </div>
+
+            <span className="hidden sm:block w-px h-4 bg-slate-800 shrink-0" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setTutorialIsWelcome(false);
+                setTutorialOpen(true);
+              }}
+              className="h-8 whitespace-nowrap flex items-center gap-1.5 px-2.5 rounded-lg bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-500/35 text-xs font-medium text-emerald-200 transition shrink-0"
+              title="Watch Chetak AI Video Tutorial"
+            >
+              <PlayCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>
+                {canvasOpen ? "Tutorial" : "Chetak Tutorial"}
+              </span>
+            </button>
           </div>
 
-          {/* Mode Selector Pills (hidden inside header when Canvas is open so header never crowds/overlaps) */}
+          {/* Center Zone: Mode Selector Pills (mathematically centered when Canvas is closed) */}
           <div
             className={`${
               canvasOpen ? "hidden" : "hidden xl:flex"
-            } items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-slate-800 shrink-0`}
+            } h-9 items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-slate-800 shrink-0 xl:justify-self-center`}
           >
             {MODE_OPTIONS.map((opt) => {
               const Icon = opt.icon;
@@ -1934,7 +1956,7 @@ export default function ChetakChatInterface() {
                   key={opt.id}
                   type="button"
                   onClick={() => setMode(opt.id)}
-                  className={`whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  className={`h-7 whitespace-nowrap flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium transition ${
                     active
                       ? "bg-sky-500/20 text-sky-200 border border-sky-500/40 shadow-xs"
                       : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
@@ -1947,20 +1969,31 @@ export default function ChetakChatInterface() {
             })}
           </div>
 
-          {/* Right Actions: Chetak Tutorial + Canvas Toggle + Account / Sign In + Quick New Chat (mobile) + Export */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setTutorialIsWelcome(false);
-                setTutorialOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 transition"
-              title="Watch Chetak AI Video Tutorial"
-            >
-              <PlayCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>Chetak Tutorial</span>
-            </button>
+          {/* Right Zone: Quick Export Group + Canvas Toggle + Account / Sign In + Mobile New Chat */}
+          <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 xl:justify-self-end">
+            {activeSession && activeSession.messages.length > 0 && (
+              <div className="hidden 2xl:inline-flex items-center h-8 p-0.5 rounded-lg bg-slate-900/90 border border-slate-800 gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => exportFullConversation("docx")}
+                  className="h-7 flex items-center gap-1.5 px-2 rounded-md hover:bg-slate-800 text-xs text-slate-200 transition"
+                  title="Export entire conversation as Word (.docx)"
+                >
+                  <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>.docx</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportFullConversation("pdf")}
+                  className="h-7 flex items-center gap-1.5 px-2 rounded-md hover:bg-slate-800 text-xs text-slate-200 transition"
+                  title="Save entire conversation as PDF"
+                >
+                  <Printer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>PDF</span>
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1970,7 +2003,7 @@ export default function ChetakChatInterface() {
                   return next;
                 });
               }}
-              className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+              className={`h-8 flex items-center gap-1.5 px-2.5 rounded-lg border text-xs font-medium transition shrink-0 ${
                 canvasOpen
                   ? "bg-sky-500/20 border-sky-500/50 text-sky-200"
                   : "bg-slate-900 hover:bg-slate-800 border-slate-700/80 text-slate-300"
@@ -1980,23 +2013,28 @@ export default function ChetakChatInterface() {
               <PanelRightOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
               <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>Canvas</span>
             </button>
+
+            <span className="hidden sm:block w-px h-4 bg-slate-800 shrink-0" />
+
             <button
               type="button"
               onClick={() => setAuthModalMode(authUser ? "account" : "login")}
-              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/40 text-xs text-slate-200 transition"
+              className="h-8 flex items-center gap-2 px-2 sm:px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/40 text-xs text-slate-200 transition shrink-0"
               title={authUser ? `${authUser.name} — Account & Quota` : "Sign In / Google Login"}
             >
               {authUser ? (
                 <>
-                  <UserIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span className={`${canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"} max-w-[96px] truncate`}>
+                  <span className="w-5 h-5 rounded-full bg-sky-500/20 border border-sky-500/40 flex items-center justify-center text-[10px] font-bold text-sky-300 shrink-0">
+                    {authUser.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className={`${canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"} max-w-[105px] truncate font-medium`}>
                     {authUser.name}
                   </span>
-                  <span className="text-[10px] font-mono text-sky-300 whitespace-nowrap">
+                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-mono text-sky-300 whitespace-nowrap leading-none">
                     {authUsage?.unlimited || authUser.unlimited ? (
                       <>
                         <span className="sm:hidden">∞</span>
-                        <span className="hidden sm:inline">{canvasOpen ? "∞" : "∞ Unlimited"}</span>
+                        <span className="hidden sm:inline">∞</span>
                       </>
                     ) : (
                       `${authUsage?.used ?? 0}/${authUsage?.limit ?? authUser.dailyLimit}`
@@ -2010,37 +2048,16 @@ export default function ChetakChatInterface() {
                 </>
               )}
             </button>
+
             <button
               type="button"
               onClick={handleNewChat}
-              className="md:hidden p-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 transition shrink-0"
+              className="md:hidden h-8 w-8 flex items-center justify-center rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 transition shrink-0"
               title="New Chat"
               aria-label="New Chat"
             >
               <Plus className="w-4 h-4" />
             </button>
-            {activeSession && activeSession.messages.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => exportFullConversation("docx")}
-                  className="hidden md:flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
-                  title="Export entire conversation as Word (.docx)"
-                >
-                  <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>Export .docx</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => exportFullConversation("pdf")}
-                  className="hidden md:flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition"
-                  title="Save entire conversation as PDF"
-                >
-                  <Printer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className={canvasOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>PDF</span>
-                </button>
-              </>
-            )}
           </div>
         </header>
 
