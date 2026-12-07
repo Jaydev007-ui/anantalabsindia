@@ -633,6 +633,26 @@ export default function ChetakChatInterface() {
   const triggerDocumentExport = async (title: string, content: string, format: ExportFormat) => {
     setExportingFormat(format);
     setOpenExportMenuId(null);
+    const headingMatch = content.match(/^#{1,2}\s+(.+)$/m);
+    const extractedTitle = headingMatch?.[1]
+      ? headingMatch[1].replace(/[*_`]/g, "").replace(/\$[^$]*\$/g, "").trim()
+      : "";
+    const isGenericHeading = /^(abstract|introduction|keywords|references|nomenclature|conclusions?)$/i.test(
+      extractedTitle
+    );
+    const isPromptTitle =
+      !title ||
+      title.includes("?") ||
+      title.endsWith("…") ||
+      /^(use this|make\s|write\s|draft\s|give\s|please\s|can you|help\s|explain\s|analyze\s|create\s|edit\s|revise\s|humanize\s)/i.test(
+        title.trim()
+      );
+    const resolvedTitle =
+      extractedTitle && !isGenericHeading
+        ? extractedTitle.slice(0, 140)
+        : isPromptTitle
+        ? "Scientific_Manuscript"
+        : title;
     try {
       const renderedImages =
         format === "docx" || format === "pdf" || format === "html"
@@ -644,7 +664,7 @@ export default function ChetakChatInterface() {
         const res = await fetch("/api/chetak/export", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title, content, format: "html", renderedImages }),
+          body: JSON.stringify({ title: resolvedTitle, content, format: "html", renderedImages }),
         });
         const html = await res.text();
         const win = window.open("", "_blank", "width=900,height=750");
@@ -663,13 +683,13 @@ export default function ChetakChatInterface() {
       const res = await fetch("/api/chetak/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, content, format, renderedImages }),
+        body: JSON.stringify({ title: resolvedTitle, content, format, renderedImages }),
       });
 
       if (!res.ok) throw new Error("Export failed");
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
-      const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 60) || "Document";
+      const safeName = resolvedTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 60) || "Scientific_Manuscript";
       const a = document.createElement("a");
       a.href = url;
       a.download = `${safeName}.${format}`;

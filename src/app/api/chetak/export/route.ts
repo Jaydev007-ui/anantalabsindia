@@ -202,6 +202,52 @@ function renderInlineRunsXml(text: string, forceBold = false): string {
     .join("");
 }
 
+const GENERIC_HEADING_RE =
+  /^(abstract|introduction|keywords|nomenclature|abbreviations|methodology|materials and methods|results|results and discussion|discussion|conclusions?|references|acknowledg(e)?ments|declarations?|appendix|overview|summary|prompt|response)$/i;
+
+const PROMPT_LIKE_TITLE_RE =
+  /^(use this|make\s|write\s|draft\s|give\s|please\s|can you|could you|help\s|explain\s|analyze\s|analyse\s|create\s|edit\s|revise\s|rewrite\s|humanize\s|keep\s|generate\s|summarize\s|find\s)/i;
+
+function extractCleanDocumentTitle(
+  rawTitle: string,
+  markdown: string
+): { title: string; hasMarkdownTitle: boolean } {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let checkedNonEmpty = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    checkedNonEmpty++;
+    const match = trimmed.match(/^#{1,2}\s+(.+)$/);
+    if (match?.[1]) {
+      const cleanedHeading = match[1]
+        .replace(/[*_`]/g, "")
+        .replace(/\$[^$]*\$/g, "")
+        .trim();
+      if (cleanedHeading && !GENERIC_HEADING_RE.test(cleanedHeading)) {
+        return { title: cleanedHeading.slice(0, 140), hasMarkdownTitle: true };
+      }
+    }
+    if (checkedNonEmpty >= 15) break;
+  }
+
+  const hasMarkdownTitle = /^#{1,3}\s+\S/m.test(markdown);
+  const cleanRaw = rawTitle.replace(/\s+/g, " ").trim();
+  const isPromptLike =
+    !cleanRaw ||
+    cleanRaw === "Conversation" ||
+    cleanRaw === "Chetak_Document" ||
+    cleanRaw.includes("?") ||
+    cleanRaw.endsWith("…") ||
+    cleanRaw.endsWith("...") ||
+    PROMPT_LIKE_TITLE_RE.test(cleanRaw);
+
+  return {
+    title: isPromptLike ? "Scientific Manuscript" : cleanRaw.slice(0, 140),
+    hasMarkdownTitle,
+  };
+}
+
 function buildDocxBuffer(
   title: string,
   markdown: string,
@@ -212,10 +258,13 @@ function buildDocxBuffer(
   const embeddedMedia: Array<{ rId: string; filename: string; ext: "png" | "jpeg" | "gif" | "webp" | "svg"; data: Buffer }> = [];
   let svgBlockIndex = 0;
 
-  // Title banner (clean, watermark-free)
-  bodyBlocks.push(
-    `<w:p><w:pPr><w:pStyle w:val="Title"/><w:spacing w:after="240"/></w:pPr><w:r><w:t>${escapeXml(title)}</w:t></w:r></w:p>`
-  );
+  // Only emit a separate Title banner if the document doesn't already start with Markdown headings
+  const hasDocHeading = /^#{1,3}\s+\S/m.test(markdown);
+  if (!hasDocHeading && title && title !== "Scientific Manuscript") {
+    bodyBlocks.push(
+      `<w:p><w:pPr><w:pStyle w:val="Title"/><w:spacing w:after="240"/></w:pPr><w:r><w:t>${escapeXml(title)}</w:t></w:r></w:p>`
+    );
+  }
 
   let i = 0;
   let inCode = false;
@@ -615,6 +664,11 @@ function buildLatexSource(title: string, markdown: string): string {
   }
   if (inList) out.push("\\end{itemize}");
 
+  const includeLatexTitle =
+    Boolean(title) &&
+    title !== "Scientific Manuscript" &&
+    !/^#\s+/m.test(markdown.trimStart().slice(0, 200));
+
   return `\\documentclass[11pt,a4paper]{article}
 \\usepackage[margin=1in]{geometry}
 \\usepackage{amsmath,amssymb,bm}
@@ -622,14 +676,8 @@ function buildLatexSource(title: string, markdown: string): string {
 \\usepackage{booktabs}
 \\usepackage{hyperref}
 
-\\title{${escTexPreservingMath(title)}}
-\\author{}
-\\date{\\today}
-
-\\begin{document}
-\\maketitle
-
-${out.join("\n")}
+${includeLatexTitle ? `\\title{${escTexPreservingMath(title)}}\n\\author{}\n\\date{}\n\n` : ""}\\begin{document}
+${includeLatexTitle ? "\\maketitle\n\n" : ""}${out.join("\n")}
 
 \\end{document}
 `;
@@ -870,11 +918,10 @@ function buildPrintHtml(
 <title>${escHtml(title)}</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" crossorigin="anonymous"/>
 <style>
+  @page { margin: 16mm; }
   body { font-family: 'Segoe UI', 'Georgia', system-ui, sans-serif; color: #0f172a; max-width: 840px; margin: 36px auto; padding: 0 28px; line-height: 1.7; font-size: 15px; }
-  header { border-bottom: 2px solid #0284c7; padding-bottom: 14px; margin-bottom: 28px; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
-  header h1 { margin: 0; font-size: 24px; color: #0f172a; }
-  header span { font-size: 12px; color: #64748b; white-space: nowrap; }
   h1, h2, h3, h4 { color: #0f172a; margin-top: 1.4em; margin-bottom: 0.5em; }
+  h1:first-of-type { margin-top: 0; }
   h2 { border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; font-size: 19px; color: #0369a1; }
   h3 { font-size: 16px; color: #1e293b; }
   .eq-block { margin: 16px 0; padding: 14px 18px; background: #f8fafc; border-left: 3px solid #0284c7; border-radius: 6px; overflow-x: auto; text-align: center; }
@@ -893,9 +940,6 @@ function buildPrintHtml(
 </style>
 </head>
 <body>
-  <header>
-    <h1>${escHtml(title)}</h1>
-  </header>
   <main>${renderedBody}</main>
 </body>
 </html>`;
@@ -904,8 +948,11 @@ function buildPrintHtml(
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const title = String(body?.title || "Document").trim().slice(0, 140);
     const content = String(body?.content || "");
+    const { title, hasMarkdownTitle } = extractCleanDocumentTitle(
+      String(body?.title || ""),
+      content
+    );
     const format = (body?.format || "docx") as ExportFormat;
     const renderedImages: RenderedExportImage[] = Array.isArray(body?.renderedImages)
       ? body.renderedImages
@@ -986,9 +1033,11 @@ export async function POST(req: NextRequest) {
         figIdx++;
         return `[Figure ${figIdx}]`;
       });
-      const plain = `${title}\n${"=".repeat(60)}\n\n${convertMarkdownMathToUnicode(
-        cleanedForTxt.replace(/\*\*/g, "")
-      )}`;
+      const bodyText = convertMarkdownMathToUnicode(cleanedForTxt.replace(/\*\*/g, ""));
+      const plain =
+        hasMarkdownTitle || title === "Scientific Manuscript"
+          ? bodyText
+          : `${title}\n${"=".repeat(60)}\n\n${bodyText}`;
       return new NextResponse(plain, {
         status: 200,
         headers: {
