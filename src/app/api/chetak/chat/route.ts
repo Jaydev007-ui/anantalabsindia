@@ -636,18 +636,24 @@ export async function POST(req: NextRequest) {
       // Chetak 1.1: Groq ONLY (also serves as failover if Chetak 1.2 NVIDIA is unavailable)
       if (!succeeded && GROQ_API_KEY) {
         const groqModels = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
-        for (const groqModel of groqModels) {
-          const res = await pipeOpenAICompatible(
-            "https://api.groq.com/openai/v1/chat/completions",
-            GROQ_API_KEY,
-            groqModel,
-            compactFormatted,
-            Math.min(effectiveMaxTokens, 32768),
-            temperature,
-            collectDelta
-          );
-          if (res.rateLimited) anyRateLimited = true;
-          if (res.ok) { succeeded = true; break; }
+        for (let pass = 0; pass < 2 && !succeeded; pass++) {
+          if (pass > 0) {
+            // Brief backoff for cold-start / transient upstream 5xx before retrying Groq once
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+          for (const groqModel of groqModels) {
+            const res = await pipeOpenAICompatible(
+              "https://api.groq.com/openai/v1/chat/completions",
+              GROQ_API_KEY,
+              groqModel,
+              compactFormatted,
+              Math.min(effectiveMaxTokens, 32768),
+              temperature,
+              collectDelta
+            );
+            if (res.rateLimited) anyRateLimited = true;
+            if (res.ok) { succeeded = true; break; }
+          }
         }
       }
 

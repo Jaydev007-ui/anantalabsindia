@@ -408,8 +408,9 @@ export function buildManuscriptPartPlan(params: {
 }
 
 /**
- * Strips any repeated Paper Title, Author Names, Affiliations, Keywords, or Abstract
- * that an LLM accidentally outputs at the start of continuation Parts 2..N.
+ * Strips any repeated Paper Title, Author Names, Affiliations, Keywords, Abstract,
+ * Nomenclature, or Section 1 / I. Introduction that an LLM accidentally outputs
+ * at the start of continuation Parts 2..N.
  */
 export function stripDuplicateContinuationPreamble(
   partMarkdown: string,
@@ -419,8 +420,9 @@ export function stripDuplicateContinuationPreamble(
   if (!trimmed) return "";
 
   const lines = trimmed.split("\n");
-  const sectionHeadingRe =
-    /^#{1,3}\s+(?:\d+\.?\s+\S|Chapter\s+\d+|Nomenclature|Materials|Methodology|Mathematical|Results|Discussion|Conclusions?|Declarations|References|Appendix)/i;
+  // Match ONLY Section 2+ / Chapter 2+ / body & closing headings (NEVER Abstract, Nomenclature, or 1. / I. Introduction)
+  const bodySectionHeadingRe =
+    /^(?:#{1,3}\s+|\*\*\s*)(?:[2-9]\.?\s+\S|(?:II|III|IV|V|VI|VII|VIII|IX|X)\.?\s+\S|Chapter\s+[2-9]|Materials\b|Methodology\b|Methods\b|Mathematical\b|Results\b|Discussion\b|Conclusions?\b|Declarations?\b|References\b|Appendix\b)/i;
 
   let nonEmptySeen = 0;
   let sectionLineIdx = -1;
@@ -428,19 +430,20 @@ export function stripDuplicateContinuationPreamble(
     const t = lines[idx].trim();
     if (!t) continue;
     nonEmptySeen++;
-    if (sectionHeadingRe.test(t)) {
+    if (bodySectionHeadingRe.test(t)) {
       sectionLineIdx = idx;
       break;
     }
-    if (nonEmptySeen >= 14) break;
+    if (nonEmptySeen >= 120) break;
   }
 
   if (sectionLineIdx === -1) {
-    // Hold back potential repeated title/author preamble briefly while streaming before the first section heading arrives
+    // While streaming, hold back text if it clearly starts with a repeated Title/Abstract/Section 1
     if (
       isStreamingChunk &&
-      trimmed.length < 420 &&
-      (/^(?:#|\*\*|---)/.test(trimmed) || !trimmed.includes("\n"))
+      trimmed.length < 2200 &&
+      (/^(?:#{1,3}\s+(?:Abstract|Nomenclature|1\.?\s+Introduction|I\.?\s+Introduction)|\*\*Abstract|---)/i.test(trimmed) ||
+        (trimmed.length < 420 && (/^(?:#|\*\*|---)/.test(trimmed) || !trimmed.includes("\n"))))
     ) {
       return "";
     }
@@ -451,10 +454,11 @@ export function stripDuplicateContinuationPreamble(
 
   const preamble = lines.slice(0, sectionLineIdx).join("\n");
   const looksLikeRepeatedHeader =
-    preamble.length < 1500 &&
+    preamble.length < 10000 &&
     (/^#{1,3}\s+/m.test(preamble) ||
       /\*\*.+\*\*/.test(preamble) ||
-      /\b(University|Institute|India|Department|Laboratory|Keywords|Abstract)\b/i.test(preamble) ||
+      /\b(University|Institute|India|Department|Laboratory|Keywords|Abstract|Nomenclature|Introduction)\b/i.test(preamble) ||
+      /^(?:I\.|1\.)\s+Introduction\b/im.test(preamble) ||
       /^---+$/m.test(preamble));
 
   if (looksLikeRepeatedHeader) {

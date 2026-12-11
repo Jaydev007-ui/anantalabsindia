@@ -1067,7 +1067,8 @@ export default function ChetakChatInterface() {
       }
 
       // Standard SSE + Multi-Part Full Paper Path (1 to 100 pages)
-      const response = await fetch("/api/chetak/chat", {
+      // Auto-retry once on cold-start 5xx gateway errors so first-load requests never fail unnecessarily
+      let response = await fetch("/api/chetak/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
@@ -1085,6 +1086,30 @@ export default function ChetakChatInterface() {
           skip_diagrams: Boolean(options?.skipDiagrams),
         }),
       });
+
+      if (response.status >= 500 && response.status < 600 && !controller.signal.aborted) {
+        await waitWithAbort(2000);
+        if (!controller.signal.aborted) {
+          response = await fetch("/api/chetak/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              messages: [...priorMessages, { role: "user", content: promptText }],
+              mode: effectiveMode,
+              model_tier: effectiveModelTier,
+              temperature: effectiveMode === "research" ? 0.25 : 0.35,
+              max_tokens: 16384,
+              stream: true,
+              grounding_context: effectiveGroundingText,
+              primary_topic: primaryTopicText,
+              verify_math: true,
+              humanize: humanizeEnabled,
+              skip_diagrams: Boolean(options?.skipDiagrams),
+            }),
+          });
+        }
+      }
 
       if (!response.ok || !response.body) {
         const errJson = await response.json().catch(() => ({}));
@@ -1360,12 +1385,35 @@ export default function ChetakChatInterface() {
 
             partRateLimited = false;
             try {
+              // Provide the LLM with the headings already written + tail context so it continues
+              // cleanly from the exact next section instead of repeating Title/Abstract/Introduction.
+              const alreadyDraftedHeadings = prefixBeforePart
+                .split("\n")
+                .map((l) => l.trim())
+                .filter((l) => /^#{1,3}\s+/.test(l))
+                .slice(0, 20)
+                .join("\n");
+              const draftedTail = prefixBeforePart.slice(-600).trim();
+              const continuationContext = [
+                "ALREADY DRAFTED SECTIONS (DO NOT REPEAT ANY OF THESE):",
+                alreadyDraftedHeadings || "(Title, Abstract, Nomenclature, and 1. Introduction already written)",
+                draftedTail ? `\n[End of previous section]\n...${draftedTail}` : "",
+              ]
+                .filter(Boolean)
+                .join("\n");
+              const continuationUserPrompt = `Continue the manuscript on "${primaryTopicText || promptText.slice(0, 140)}" by writing ONLY Part ${part.partIndex} of ${part.totalParts}: ${part.title}. Do NOT repeat the Paper Title, Authors, Keywords, Abstract, Nomenclature, or Section 1 Introduction. Begin your VERY FIRST LINE directly with the Markdown heading for ${part.title}.`;
+
               const contRes = await fetch("/api/chetak/chat", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 signal: controller.signal,
                 body: JSON.stringify({
-                  messages: [...priorMessages, { role: "user", content: promptText }],
+                  messages: [
+                    ...priorMessages,
+                    { role: "user", content: promptText },
+                    { role: "assistant", content: continuationContext },
+                    { role: "user", content: continuationUserPrompt },
+                  ],
                   mode: effectiveMode,
                   model_tier: effectiveModelTier,
                   temperature: 0.25,
