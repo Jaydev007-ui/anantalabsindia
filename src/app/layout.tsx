@@ -64,6 +64,9 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "https://anantalabsindia.org",
   },
+  verification: {
+    google: "pjGOOqyHWs-L-j8NwB54FuUXFsQQf0VWmG5DRXy5qcQ",
+  },
   icons: {
     icon: [
       { url: "/favicon.ico?v=2" },
