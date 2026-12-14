@@ -1,0 +1,14 @@
+{
+  "active_version": "v1.0.0",
+  "active_val_combined_f1": 1.0,
+  "versions": [
+    {
+      "version": "v1.0.0",
+      "trained_at_utc": "2026-12-14T14:08:57.720140+00:00",
+      "val_combined_macro_f1": 1.0,
+      "test_domain_accuracy": 1.0,
+      "test_task_accuracy": 1.0,
+      "promoted": true
+    }
+  ]
+}

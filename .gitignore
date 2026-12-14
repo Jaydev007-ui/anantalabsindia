@@ -52,6 +52,7 @@ __pycache__/
 *.pyc
 .admin_data/
 .chetak_data/
+chetak_neural_engine/feedback_store/*.jsonl
 
 # typescript
 *.tsbuildinfo

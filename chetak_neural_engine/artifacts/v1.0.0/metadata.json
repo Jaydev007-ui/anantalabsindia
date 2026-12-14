@@ -1,0 +1,281 @@
+{
+  "version": "v1.0.0",
+  "trained_at_utc": "2026-12-14T14:08:57.720140+00:00",
+  "promoted_to_active": true,
+  "training_duration_s": 237.4,
+  "mlp_train_time_s": 46.97,
+  "device_used": "cuda",
+  "architecture": {
+    "type": "Dual-Head Multi-Layer Perceptron (ChetakScientificMLP)",
+    "input_dim": 256,
+    "hidden_dims": [
+      256,
+      128,
+      64
+    ],
+    "activation": "ReLU",
+    "normalization": "BatchNorm1d",
+    "dropouts": [
+      0.25,
+      0.2,
+      0.15
+    ],
+    "num_domains": 14,
+    "num_tasks": 12,
+    "domain_classes": [
+      "Artificial intelligence and machine learning",
+      "Biology and life sciences",
+      "Chemistry",
+      "Civil engineering",
+      "Computer science",
+      "Electrical and electronics engineering",
+      "Experimental design and scientific review",
+      "Hypothesis generation",
+      "Literature review and paper analysis",
+      "Mathematics and mathematical reasoning",
+      "Mechanical engineering",
+      "Physics and applied sciences",
+      "Research gap identification",
+      "Research methodology"
+    ],
+    "task_classes": [
+      "ai_ml_reasoning",
+      "biology_derivation",
+      "chemistry_derivation",
+      "cs_systems_analysis",
+      "engineering_calculation",
+      "experimental_design",
+      "hypothesis_generation",
+      "literature_review",
+      "mathematics_reasoning",
+      "physics_derivation",
+      "research_gap_discovery",
+      "research_methodology"
+    ],
+    "total_parameters": 109530,
+    "trainable_parameters": 109530
+  },
+  "dataset": {
+    "source": "CHETAK-v1.2-Scientific-50K-Verified (train_50k / val_50k / test_50k)",
+    "train_samples": 45000,
+    "val_samples": 2500,
+    "test_samples": 2500,
+    "disjoint_benchmark_samples": 200,
+    "approved_feedback_samples_included": 0
+  },
+  "evaluation": {
+    "validation": {
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    "test": {
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    "disjoint_benchmark_200": {
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    "latency_active_device": {
+      "mean_ms": 17.398,
+      "p50_ms": 16.593,
+      "p95_ms": 22.011,
+      "device": "cuda"
+    },
+    "latency_cpu": {
+      "mean_ms": 17.882,
+      "p50_ms": 17.979,
+      "p95_ms": 18.518,
+      "device": "cpu"
+    }
+  },
+  "baselines": {
+    "logistic_regression": {
+      "train_time_s": 32.65,
+      "test_domain_accuracy": 1.0,
+      "test_domain_macro_f1": 1.0,
+      "test_task_accuracy": 1.0,
+      "test_task_macro_f1": 1.0
+    },
+    "linear_svc": {
+      "train_time_s": 94.61,
+      "test_domain_accuracy": 1.0,
+      "test_domain_macro_f1": 1.0,
+      "test_task_accuracy": 1.0,
+      "test_task_macro_f1": 1.0
+    }
+  },
+  "training_history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.7518,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.0264,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.0111,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.0061,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.0067,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.0068,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.0061,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.0038,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.0036,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.0019,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 11,
+      "train_loss": 0.0013,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 12,
+      "train_loss": 0.0011,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 13,
+      "train_loss": 0.001,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 14,
+      "train_loss": 0.001,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 15,
+      "train_loss": 0.0009,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 16,
+      "train_loss": 0.001,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 17,
+      "train_loss": 0.0009,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    },
+    {
+      "epoch": 18,
+      "train_loss": 0.0009,
+      "domain_accuracy": 1.0,
+      "domain_macro_f1": 1.0,
+      "task_accuracy": 1.0,
+      "task_macro_f1": 1.0,
+      "combined_macro_f1": 1.0
+    }
+  ]
+}

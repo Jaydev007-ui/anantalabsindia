@@ -202,6 +202,8 @@ export default function ChetakChatInterface() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [health, setHealth] = useState<HealthStatus>({ online: false });
+  const [neuralActive, setNeuralActive] = useState<boolean>(false);
+  const [neuralVersion, setNeuralVersion] = useState<string>("");
   const [checkingHealth, setCheckingHealth] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [openExportMenuId, setOpenExportMenuId] = useState<string | null>(null);
@@ -400,11 +402,23 @@ export default function ChetakChatInterface() {
   const checkHealth = useCallback(async () => {
     setCheckingHealth(true);
     try {
-      const res = await fetch("/api/chetak/health", { cache: "no-store" });
+      const [res, neuralRes] = await Promise.all([
+        fetch("/api/chetak/health", { cache: "no-store" }),
+        fetch("/api/chetak/neural/status", { cache: "no-store" }).catch(() => null),
+      ]);
       const data = await res.json();
       setHealth(data);
+      if (neuralRes && neuralRes.ok) {
+        const nData = await neuralRes.json().catch(() => ({}));
+        setNeuralActive(Boolean(nData?.active));
+        setNeuralVersion(typeof nData?.model_version === "string" ? nData.model_version : "");
+      } else {
+        setNeuralActive(false);
+        setNeuralVersion("");
+      }
     } catch {
       setHealth({ online: false, detail: "Unable to reach health endpoint." });
+      setNeuralActive(false);
     } finally {
       setCheckingHealth(false);
     }
@@ -1862,6 +1876,17 @@ export default function ChetakChatInterface() {
               <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? "animate-spin" : ""}`} />
             </button>
           </div>
+          {neuralActive && (
+            <div className="mt-1.5 pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px]">
+              <span className="flex items-center gap-1.5 text-emerald-300 font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />
+                Neural Intelligence: Active
+              </span>
+              {neuralVersion && (
+                <span className="font-mono text-slate-400">{neuralVersion}</span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 text-xs">

@@ -10,6 +10,11 @@ import { buildManuscriptPartPlan, ManuscriptPartSpec } from "@/lib/chetakChunker
 import { getAuthenticatedUser, readSignedUsageCookie, setSignedUsageCookie } from "@/lib/chetakAuth";
 import { getDailyUsageCount, getTodayUtcDate, incrementDailyUsageCount, isUnlimitedEmail } from "@/lib/chetakDb";
 import { getEffectivePlanId, getNextWindowResetIso, getPlanConfig, getUsageWindowKey } from "@/lib/chetakPlans";
+import {
+  formatNeuralCoordinationContext,
+  predictWithNeuralEngine,
+  shouldInvokeNeural,
+} from "@/lib/chetakNeural";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -565,10 +570,31 @@ export async function POST(req: NextRequest) {
 
       const effectiveEvidence =
         evidenceBlock || (precomputedSources?.length ? formatSourcesForPrompt(precomputedSources) : "");
-      const sysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist, Boolean(humanize), {
+
+      // Hybrid Neural-LLM Coordination: invoke PyTorch MLP when helpful; silently fall back to LLM if offline
+      let neuralGuidanceBlock = "";
+      if (shouldInvokeNeural(String(lastUserPrompt), isContinuation)) {
+        const neuralPred = await predictWithNeuralEngine(String(lastUserPrompt), mode, 1600);
+        if (neuralPred) {
+          neuralGuidanceBlock = formatNeuralCoordinationContext(neuralPred);
+          onStep({
+            id: "neural_engine",
+            agent: "Chetak Neural Intelligence",
+            status: "done",
+            detail: `${neuralPred.predicted_domain} • ${neuralPred.predicted_task} (${(
+              neuralPred.domain_confidence * 100
+            ).toFixed(0)}%, ${neuralPred.latency_ms}ms)`,
+          });
+        }
+      }
+
+      const baseSysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist, Boolean(humanize), {
         partInfo: activePartInfo,
         editChunkInfo: typedEditChunk,
       });
+      const sysPrompt = neuralGuidanceBlock
+        ? `${baseSysPrompt}\n\n<neural_intelligence_analysis>\n${neuralGuidanceBlock}\n</neural_intelligence_analysis>`
+        : baseSysPrompt;
       const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", effectiveEvidence);
       const groundingText = String(grounding_context || "");
       // Compact payload for small-window free providers (keeps head + tail of the attached document)
