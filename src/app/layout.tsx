@@ -65,7 +65,10 @@ export const metadata: Metadata = {
     canonical: "https://anantalabsindia.org",
   },
   verification: {
-    google: "pjGOOqyHWs-L-j8NwB54FuUXFsQQf0VWmG5DRXy5qcQ",
+    google: [
+      "pjGOOqyHWs-L-j8NwB54FuUXFsQQf0VWmG5DRXy5qcQ",
+      "mDc8M88NAqg3U6x7oVEyXgzD5olTnzSpFdMbWGcp2BE",
+    ],
   },
   icons: {
     icon: [
@@ -145,6 +148,19 @@ export default function RootLayout({
         <link rel="icon" href="/favicon.png?v=2" type="image/png" />
         <link rel="shortcut icon" href="/favicon.ico?v=2" />
         <link rel="apple-touch-icon" href="/apple-icon.png?v=2" />
+        {process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID && (
+          <>
+            <script
+              async
+              src={`https://www.googletagmanager.com/gtag/js?id=${process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID}`}
+            />
+            <script
+              dangerouslySetInnerHTML={{
+                __html: `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID}');`,
+              }}
+            />
+          </>
+        )}
       </head>
       <body className="min-h-screen bg-background text-foreground font-sans antialiased overflow-x-hidden selection:bg-primary/20 selection:text-foreground">
         <script
