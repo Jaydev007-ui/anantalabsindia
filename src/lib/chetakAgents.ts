@@ -652,9 +652,10 @@ export function buildQ1SystemPrompt(
       part.partIndex > 1
         ? [
             `STRICT CONTINUATION RULE (PART ${part.partIndex} OF ${part.totalParts} — CRITICAL):`,
-            "- Part 1 ALREADY wrote the Paper Title (# Title), Author Names, Affiliations, Keywords, Abstract, and Nomenclature.",
-            "- NEVER repeat the Paper Title (# ...), Author Names, Affiliations, Keywords, Abstract, or any earlier section in this part!",
-            "- Start your VERY FIRST LINE directly with the Markdown section heading for this part (e.g., `## 2. ...`, `## 4. ...`, or `## 5. ...`).",
+            "- Earlier parts ALREADY wrote the Paper Title, Author Names, Affiliations, Keywords, Abstract, Nomenclature, Section 1 (Introduction), and any preceding sections.",
+            "- NEVER repeat the Paper Title (# ...), Author Names, Affiliations, Keywords, Abstract, Nomenclature, Section 1 / I. Introduction, or any already-written section!",
+            "- Start your VERY FIRST LINE directly with the exact Markdown section heading for this part (e.g., `## 2. Materials and Methods`, `## 4. Results and Discussion`, or `## 5. Conclusions`).",
+            "- DRAFTING ACCURACY RULE: Preserve exact quantitative measurements, equations, material names, and SI units from the user's document; never repeat the same reference entry more than once.",
           ].join("\n")
         : "",
       part.partIndex < part.totalParts

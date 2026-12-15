@@ -1415,7 +1415,7 @@ export default function ChetakChatInterface() {
               ]
                 .filter(Boolean)
                 .join("\n");
-              const continuationUserPrompt = `Continue the manuscript on "${primaryTopicText || promptText.slice(0, 140)}" by writing ONLY Part ${part.partIndex} of ${part.totalParts}: ${part.title}. Do NOT repeat the Paper Title, Authors, Keywords, Abstract, Nomenclature, or Section 1 Introduction. Begin your VERY FIRST LINE directly with the Markdown heading for ${part.title}.`;
+              const continuationUserPrompt = `Write ONLY Part ${part.partIndex} of ${part.totalParts}: ${part.title} for the manuscript on "${primaryTopicText || promptText.slice(0, 140)}". STRICT RULES: (1) Do NOT repeat Title, Authors, Keywords, Abstract, Nomenclature, Section 1 / I. Introduction, or ANY already-drafted section listed above. (2) Start your VERY FIRST LINE immediately with the Markdown heading for ${part.title}. (3) Preserve all exact numbers, equations, and SI units from the attached findings without altering them.`;
 
               const contRes = await fetch("/api/chetak/chat", {
                 method: "POST",
@@ -1423,8 +1423,7 @@ export default function ChetakChatInterface() {
                 signal: controller.signal,
                 body: JSON.stringify({
                   messages: [
-                    ...priorMessages,
-                    { role: "user", content: promptText },
+                    { role: "user", content: `Research manuscript topic: ${primaryTopicText || promptText.slice(0, 280)}` },
                     { role: "assistant", content: continuationContext },
                     { role: "user", content: continuationUserPrompt },
                   ],
@@ -1458,7 +1457,12 @@ export default function ChetakChatInterface() {
                 contRes.body,
                 (delta) => {
                   partRaw += delta;
-                  const cleanedPart = stripDuplicateContinuationPreamble(partRaw, true);
+                  const cleanedPart = stripDuplicateContinuationPreamble(
+                    partRaw,
+                    true,
+                    prefixBeforePart,
+                    part.partIndex
+                  );
                   accumulated = prefixBeforePart + cleanedPart;
                   updateAssistantText(accumulated);
                 },
@@ -1470,11 +1474,24 @@ export default function ChetakChatInterface() {
                 continue;
               }
 
-              if (partRaw.trim().length > 0) {
-                accumulated = prefixBeforePart + stripDuplicateContinuationPreamble(partRaw);
+              const finalCleanedPart = stripDuplicateContinuationPreamble(
+                partRaw,
+                false,
+                prefixBeforePart,
+                part.partIndex
+              );
+              if (finalCleanedPart.trim().length > 0) {
+                accumulated = prefixBeforePart + finalCleanedPart;
                 updateAssistantText(accumulated);
+                partCompleted = true;
+              } else if (partRaw.trim().length > 0 && attempt < retryDelaysMs.length) {
+                // Model only echoed already-written sections; retry cleanly to obtain the requested new section
+                accumulated = prefixBeforePart;
+                updateAssistantText(accumulated);
+                continue;
+              } else {
+                partCompleted = true;
               }
-              partCompleted = true;
             } catch (contErr: unknown) {
               if (contErr instanceof Error && contErr.name === "AbortError") break;
               break;

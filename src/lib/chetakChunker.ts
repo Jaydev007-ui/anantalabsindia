@@ -407,63 +407,155 @@ export function buildManuscriptPartPlan(params: {
   return parts;
 }
 
+function normalizeSectionKey(headingLine: string): string {
+  const cleaned = headingLine
+    .trim()
+    .replace(/^#{1,4}\s*/, "")
+    .replace(/^\*{1,2}|\*{1,2}$/g, "")
+    .trim();
+
+  // Map Roman numerals at start (I., II., III., IV., V., VI.) to canonical numbers
+  const romanMap: Record<string, string> = {
+    I: "1",
+    II: "2",
+    III: "3",
+    IV: "4",
+    V: "5",
+    VI: "6",
+  };
+  const romanMatch = cleaned.match(/^(I|II|III|IV|V|VI)\.?\s+(.+)$/i);
+  const normalized = romanMatch
+    ? `${romanMap[romanMatch[1].toUpperCase()] || romanMatch[1]}. ${romanMatch[2]}`
+    : cleaned;
+
+  const lower = normalized.toLowerCase();
+  if (/\babstract\b/.test(lower)) return "sec:abstract";
+  if (/\bnomenclature\b|\babbreviations\b/.test(lower)) return "sec:nomenclature";
+  if (/^(?:1\.?\s*)?introduction\b|\bchapter\s*1\b/.test(lower)) return "sec:1:introduction";
+  if (/^(?:2\.?\s*)?(?:materials|methods|methodology)\b|\bmaterials\s+and\s+methods\b/.test(lower)) return "sec:2:methods";
+  if (/^(?:3\.?\s*)?(?:mathematical|theoretical|modelling|modeling)\b/.test(lower)) return "sec:3:modelling";
+  if (/^(?:4\.?\s*)?(?:results|discussion)\b/.test(lower)) return "sec:4:results";
+  if (/^(?:5\.?\s*)?conclusions?\b/.test(lower)) return "sec:5:conclusions";
+  if (/\bdeclarations?\b/.test(lower)) return "sec:declarations";
+  if (/\breferences?\b|\bbibliography\b/.test(lower)) return "sec:references";
+
+  const numMatch = lower.match(/^(\d+)\.\s+([a-z]+)/);
+  if (numMatch) return `sec:${numMatch[1]}:${numMatch[2]}`;
+  return `sec:${lower.replace(/[^a-z0-9]+/g, "_").slice(0, 40)}`;
+}
+
+const MAJOR_HEADING_LINE_RE =
+  /^(?:#{1,3}\s+\S|\*\*\s*(?:Abstract|Nomenclature|(?:\d+|I|II|III|IV|V|VI)\.?\s+[A-Z]).*\*\*|(?:I|II|III|IV|V|VI)\.\s+[A-Z][A-Z\s]{2,}|[1-6]\.\s+[A-Z][A-Z\s]{2,})/;
+
+/**
+ * Removes duplicate reference lines (e.g. when an LLM loops the same citation repeatedly).
+ */
+export function deduplicateReferenceLines(markdown: string): string {
+  const lines = markdown.split("\n");
+  const seenRefs = new Set<string>();
+  const out: string[] = [];
+  for (const line of lines) {
+    const m = line.trim().match(/^(?:\[\d+\]|\d+\.)\s+(.{20,})$/);
+    if (m) {
+      const fingerprint = m[1].toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      if (seenRefs.has(fingerprint)) continue;
+      seenRefs.add(fingerprint);
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 /**
  * Strips any repeated Paper Title, Author Names, Affiliations, Keywords, Abstract,
- * Nomenclature, or Section 1 / I. Introduction that an LLM accidentally outputs
- * at the start of continuation Parts 2..N.
+ * Nomenclature, Section 1 / I. Introduction, or ANY section already drafted in earlier parts.
  */
 export function stripDuplicateContinuationPreamble(
   partMarkdown: string,
-  isStreamingChunk = false
+  isStreamingChunk = false,
+  existingMarkdown = "",
+  expectedPartIndex = 2
 ): string {
   const trimmed = partMarkdown.replace(/^\s+/, "");
   if (!trimmed) return "";
 
+  // Collect canonical keys of all major sections already present in previous parts
+  const existingKeys = new Set<string>();
+  if (expectedPartIndex > 1) {
+    existingKeys.add("sec:abstract");
+    existingKeys.add("sec:nomenclature");
+    existingKeys.add("sec:1:introduction");
+  }
+  if (existingMarkdown) {
+    for (const ln of existingMarkdown.split("\n")) {
+      if (MAJOR_HEADING_LINE_RE.test(ln.trim())) {
+        existingKeys.add(normalizeSectionKey(ln));
+      }
+    }
+  }
+
+  // Split incoming part into sections by major headings
   const lines = trimmed.split("\n");
-  // Match ONLY Section 2+ / Chapter 2+ / body & closing headings (NEVER Abstract, Nomenclature, or 1. / I. Introduction)
-  const bodySectionHeadingRe =
-    /^(?:#{1,3}\s+|\*\*\s*)(?:[2-9]\.?\s+\S|(?:II|III|IV|V|VI|VII|VIII|IX|X)\.?\s+\S|Chapter\s+[2-9]|Materials\b|Methodology\b|Methods\b|Mathematical\b|Results\b|Discussion\b|Conclusions?\b|Declarations?\b|References\b|Appendix\b)/i;
+  const sections: { heading: string; key: string | null; lines: string[] }[] = [];
+  let current: { heading: string; key: string | null; lines: string[] } = {
+    heading: "",
+    key: null,
+    lines: [],
+  };
 
-  let nonEmptySeen = 0;
-  let sectionLineIdx = -1;
-  for (let idx = 0; idx < lines.length; idx++) {
-    const t = lines[idx].trim();
-    if (!t) continue;
-    nonEmptySeen++;
-    if (bodySectionHeadingRe.test(t)) {
-      sectionLineIdx = idx;
-      break;
+  for (const line of lines) {
+    const t = line.trim();
+    if (MAJOR_HEADING_LINE_RE.test(t)) {
+      if (current.lines.length > 0 || current.heading) {
+        sections.push(current);
+      }
+      current = { heading: t, key: normalizeSectionKey(t), lines: [line] };
+    } else {
+      current.lines.push(line);
     }
-    if (nonEmptySeen >= 120) break;
+  }
+  if (current.lines.length > 0 || current.heading) {
+    sections.push(current);
   }
 
-  if (sectionLineIdx === -1) {
-    // While streaming, hold back text if it clearly starts with a repeated Title/Abstract/Section 1
-    if (
-      isStreamingChunk &&
-      trimmed.length < 2200 &&
-      (/^(?:#{1,3}\s+(?:Abstract|Nomenclature|1\.?\s+Introduction|I\.?\s+Introduction)|\*\*Abstract|---)/i.test(trimmed) ||
-        (trimmed.length < 420 && (/^(?:#|\*\*|---)/.test(trimmed) || !trimmed.includes("\n"))))
-    ) {
-      return "";
+  // Filter out repeated preamble (before first valid new section) and any section whose key already exists
+  const kept: string[] = [];
+  let foundValidNewSection = false;
+  const seenInThisPart = new Set<string>();
+
+  for (const sec of sections) {
+    const bodyText = sec.lines.join("\n").trim();
+    if (!bodyText) continue;
+
+    if (!sec.key) {
+      // Unheaded leading text before any heading
+      const looksLikeFrontMatter =
+        /^#{1,3}\s+/m.test(bodyText) ||
+        /\b(University|Institute|Keywords|Abstract|Nomenclature|Introduction)\b/i.test(bodyText) ||
+        /^---+$/m.test(bodyText);
+      if (looksLikeFrontMatter) continue;
+      if (isStreamingChunk && !foundValidNewSection && bodyText.length < 420 && (/^(?:#|\*\*|---)/.test(bodyText) || !bodyText.includes("\n"))) {
+        continue;
+      }
+      kept.push(bodyText);
+      continue;
     }
-    return trimmed;
+
+    if (existingKeys.has(sec.key) || seenInThisPart.has(sec.key)) {
+      // Drop duplicate section (e.g., repeated Abstract, Nomenclature, 1. Introduction, I. INTRODUCTION, or prior section)
+      continue;
+    }
+
+    // Also drop bare H1 paper title repeated at start of continuation part
+    if (!foundValidNewSection && /^#\s+/.test(sec.heading) && !/^#\s+[2-9]\./.test(sec.heading)) {
+      continue;
+    }
+
+    foundValidNewSection = true;
+    seenInThisPart.add(sec.key);
+    kept.push(bodyText);
   }
 
-  if (sectionLineIdx === 0) return trimmed;
-
-  const preamble = lines.slice(0, sectionLineIdx).join("\n");
-  const looksLikeRepeatedHeader =
-    preamble.length < 10000 &&
-    (/^#{1,3}\s+/m.test(preamble) ||
-      /\*\*.+\*\*/.test(preamble) ||
-      /\b(University|Institute|India|Department|Laboratory|Keywords|Abstract|Nomenclature|Introduction)\b/i.test(preamble) ||
-      /^(?:I\.|1\.)\s+Introduction\b/im.test(preamble) ||
-      /^---+$/m.test(preamble));
-
-  if (looksLikeRepeatedHeader) {
-    return lines.slice(sectionLineIdx).join("\n").replace(/^\s+/, "");
-  }
-
-  return trimmed;
+  const joined = kept.join("\n\n").replace(/^\s+/, "");
+  return isStreamingChunk ? joined : deduplicateReferenceLines(joined);
 }
