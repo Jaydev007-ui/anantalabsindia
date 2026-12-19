@@ -387,6 +387,78 @@ async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<stri
   return null;
 }
 
+const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function imageMimeFromUpload(fileName: string, declaredType: string): string | null {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".heic")) return "image/heic";
+  if (lower.endsWith(".heif")) return "image/heif";
+  if (/^image\/(png|jpeg|webp|gif|heic|heif)$/i.test(declaredType)) return declaredType.toLowerCase();
+  return null;
+}
+
+/**
+ * Multimodal image reader using Gemini vision: OCR of all visible text, equations in LaTeX,
+ * tables in Markdown, and a precise scientific description of figures / graphs / diagrams.
+ */
+async function extractImageWithGemini(buf: Buffer, mime: string, fileName: string): Promise<string | null> {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  if (!apiKey) return null;
+
+  const models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
+  for (const model of models) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45000);
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { inline_data: { mime_type: mime, data: buf.toString("base64") } },
+                  {
+                    text: `You are reading an image uploaded by a researcher ("${fileName}"). Produce a faithful, complete textual representation of it:\n1. **Transcribed Text:** every piece of visible text exactly as written (handwritten or printed).\n2. **Equations:** all mathematical expressions in clean LaTeX ($...$ / $$...$$).\n3. **Tables / Data:** any tables or data points as Markdown tables with exact numbers and units.\n4. **Figure Description:** if it is a graph, chart, diagram, schematic, photo, or screenshot, describe it precisely (type, axes, labels, units, legends, trends, key values, components and connections).\nNever invent values that are not visible. Output ONLY this structured content.`,
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              maxOutputTokens: 8192,
+              temperature: 0.0,
+              thinkingConfig: { thinkingBudget: 0 },
+            },
+          }),
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts;
+      if (Array.isArray(parts)) {
+        const text = parts
+          .filter((p: { thought?: boolean; text?: string }) => !p?.thought && typeof p?.text === "string")
+          .map((p: { text: string }) => p.text)
+          .join("\n")
+          .trim();
+        if (text.length > 10) return text;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
@@ -399,6 +471,34 @@ export async function POST(req: NextRequest) {
     const lower = fileName.toLowerCase();
     const arrayBuf = await file.arrayBuffer();
     const buf = Buffer.from(arrayBuf);
+
+    const imageMime = imageMimeFromUpload(fileName, file.type || "");
+    if (imageMime) {
+      if (buf.length > MAX_UPLOAD_IMAGE_BYTES) {
+        return NextResponse.json({ error: "Image is too large. Please upload an image under 10 MB." }, { status: 413 });
+      }
+      const analysis = await extractImageWithGemini(buf, imageMime, fileName);
+      if (!analysis) {
+        return NextResponse.json(
+          { error: "Could not analyze this image right now. Please try again or upload a PDF / .docx instead." },
+          { status: 422 }
+        );
+      }
+      const text = `**[Uploaded Image — ${fileName}]**\n\n${analysis}`.slice(0, MAX_EXTRACTED_CHARS);
+      const wordCount = text.split(/\s+/).filter(Boolean).length;
+      // Only browser-renderable formats are returned for inline preview / Canvas embedding
+      const previewable = /^image\/(png|jpeg|webp|gif)$/.test(imageMime) && buf.length <= MAX_SINGLE_IMAGE_BYTES;
+      return NextResponse.json({
+        name: fileName,
+        text,
+        pages: 1,
+        charCount: text.length,
+        wordCount,
+        imageCount: 1,
+        isImage: true,
+        imageDataUri: previewable ? `data:${imageMime};base64,${buf.toString("base64")}` : undefined,
+      });
+    }
 
     if (lower.endsWith(".pdf")) {
       if (CHETAK_API_URL.includes("127.0.0.1") || CHETAK_API_URL.includes("localhost")) {

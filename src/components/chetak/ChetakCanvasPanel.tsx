@@ -85,7 +85,7 @@ export default function ChetakCanvasPanel({
       <input
         ref={canvasFileRef}
         type="file"
-        accept=".pdf,.docx,.txt,.md,.tex,.csv,.json"
+        accept=".pdf,.docx,.txt,.md,.tex,.csv,.json,.png,.jpg,.jpeg,.webp,.gif,image/*"
         onChange={handleFilePick}
         className="hidden"
       />

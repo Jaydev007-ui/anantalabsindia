@@ -196,7 +196,7 @@ export default function ChetakChatInterface() {
   const [modelTier, setModelTier] = useState<ChetakModelTier>("chetak-1.1");
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [input, setInput] = useState("");
-  const [attachment, setAttachment] = useState<{ name: string; content: string; meta?: string } | null>(null);
+  const [attachment, setAttachment] = useState<{ name: string; content: string; meta?: string; preview?: string } | null>(null);
   const [extractingFile, setExtractingFile] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -495,11 +495,16 @@ export default function ChetakChatInterface() {
         alert(data.error || "Could not extract text from this file.");
         return;
       }
-      const metaLabel = data.pages ? `${data.pages} pages` : `${Math.round((data.charCount || data.text.length) / 100) / 10}k chars`;
+      const metaLabel = data.isImage
+        ? "image"
+        : data.pages
+          ? `${data.pages} pages`
+          : `${Math.round((data.charCount || data.text.length) / 100) / 10}k chars`;
       setAttachment({
         name: data.name || file.name,
         content: data.text,
         meta: metaLabel,
+        preview: typeof data.imageDataUri === "string" ? data.imageDataUri : undefined,
       });
     } catch {
       alert("Failed to read uploaded file.");
@@ -566,7 +571,11 @@ export default function ChetakChatInterface() {
       const cleanTitle = String(data.name || file.name).replace(/\.[^.]+$/, "") || "Uploaded Manuscript";
       setCanvasTitle(cleanTitle);
       setCanvasMsgId(null);
-      setCanvasContent(String(data.text));
+      const canvasBody =
+        data.isImage && typeof data.imageDataUri === "string"
+          ? `![${cleanTitle}](${data.imageDataUri})\n\n${String(data.text)}`
+          : String(data.text);
+      setCanvasContent(canvasBody);
     } catch {
       alert("Failed to upload and parse document into Canvas.");
     } finally {
@@ -2684,7 +2693,16 @@ export default function ChetakChatInterface() {
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 {attachment && (
                   <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-xs text-sky-200 max-w-full">
-                    <Paperclip className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    {attachment.preview ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={attachment.preview}
+                        alt={attachment.name}
+                        className="w-8 h-8 rounded-md object-cover border border-sky-500/40 shrink-0"
+                      />
+                    ) : (
+                      <Paperclip className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    )}
                     <span className="font-mono truncate max-w-[180px] sm:max-w-[260px]">{attachment.name}</span>
                     {attachment.meta && <span className="text-sky-300/80 text-[10px]">({attachment.meta})</span>}
                     <button
@@ -2721,14 +2739,14 @@ export default function ChetakChatInterface() {
                 ref={findingsInputRef}
                 type="file"
                 multiple
-                accept=".pdf,.docx,.csv,.tsv,.txt,.md,.json,.tex"
+                accept=".pdf,.docx,.csv,.tsv,.txt,.md,.json,.tex,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,image/*"
                 onChange={handleResearchFindingsUpload}
                 className="hidden"
               />
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.docx,.txt,.md,.csv,.json,.py,.ts,.tsx,.js,.tex,.html,.xml,.log"
+                accept=".pdf,.docx,.txt,.md,.csv,.json,.py,.ts,.tsx,.js,.tex,.html,.xml,.log,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,image/*"
                 onChange={handleFileChange}
                 className="hidden"
               />
@@ -2737,7 +2755,7 @@ export default function ChetakChatInterface() {
                 onClick={() => fileInputRef.current?.click()}
                 disabled={extractingFile}
                 className="inline-flex items-center gap-1.5 px-2.5 py-2.5 rounded-xl text-slate-300 hover:text-sky-300 bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 transition shrink-0 disabled:opacity-50 text-xs font-medium"
-                title="Upload PDF, Word (.docx), LaTeX, or research paper"
+                title="Upload PDF, Word (.docx), LaTeX, research paper, or image (PNG / JPG / WEBP)"
               >
                 <Paperclip className={`w-4 h-4 text-sky-400 ${extractingFile ? "animate-pulse" : ""}`} />
                 <span className={canvasOpen ? "hidden" : "hidden sm:inline"}>{extractingFile ? "Reading…" : "Upload"}</span>
