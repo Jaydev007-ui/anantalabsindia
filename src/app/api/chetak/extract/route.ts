@@ -401,9 +401,71 @@ function imageMimeFromUpload(fileName: string, declaredType: string): string | n
   return null;
 }
 
+const IMAGE_ANALYSIS_PROMPT = (fileName: string) =>
+  `You are reading an image uploaded by a researcher ("${fileName}"). Produce a faithful, complete textual representation of it:\n1. **Transcribed Text:** every piece of visible text exactly as written (handwritten or printed).\n2. **Equations:** all mathematical expressions in clean LaTeX ($...$ / $$...$$).\n3. **Tables / Data:** any tables or data points as Markdown tables with exact numbers and units.\n4. **Figure Description:** if it is a graph, chart, diagram, schematic, photo, or screenshot, describe it precisely (type, axes, labels, units, legends, trends, key values, components and connections).\nNever invent values that are not visible. Output ONLY this structured content.`;
+
 /**
- * Multimodal image reader using Gemini vision: OCR of all visible text, equations in LaTeX,
- * tables in Markdown, and a precise scientific description of figures / graphs / diagrams.
+ * Primary image reader: NVIDIA NIM vision-language model (Nemotron VL) via the
+ * OpenAI-compatible chat completions endpoint with an inline base64 data URI.
+ */
+async function extractImageWithNvidia(buf: Buffer, mime: string, fileName: string): Promise<string | null> {
+  const apiKey = (process.env.NVIDIA_API_KEY || "").trim();
+  if (!apiKey) return null;
+
+  const dataUri = `data:${mime};base64,${buf.toString("base64")}`;
+  const models = ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"];
+  const attempts = models.flatMap((m) => [m, m]); // one retry per model for transient 429/5xx
+  for (let i = 0; i < attempts.length; i++) {
+    const model = attempts[i];
+    if (i > 0) await new Promise((r) => setTimeout(r, 1200));
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 50000);
+      const res = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: IMAGE_ANALYSIS_PROMPT(fileName) },
+                { type: "image_url", image_url: { url: dataUri } },
+              ],
+            },
+          ],
+          max_tokens: 8192,
+          temperature: 0.0,
+          stream: false,
+          chat_template_kwargs: { enable_thinking: false },
+        }),
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        const transient = res.status === 429 || res.status >= 500;
+        if (!transient && attempts[i + 1] === model) i++; // don't retry permanent errors
+        continue;
+      }
+      const data = await res.json();
+      const text = String(data?.choices?.[0]?.message?.content || "")
+        .replace(/<think>[\s\S]*?<\/think>/gi, "")
+        .trim();
+      if (text.length > 10) return text;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fallback image reader using Gemini vision (only if GEMINI_API_KEY / GOOGLE_API_KEY is configured).
  */
 async function extractImageWithGemini(buf: Buffer, mime: string, fileName: string): Promise<string | null> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
@@ -427,7 +489,7 @@ async function extractImageWithGemini(buf: Buffer, mime: string, fileName: strin
                 parts: [
                   { inline_data: { mime_type: mime, data: buf.toString("base64") } },
                   {
-                    text: `You are reading an image uploaded by a researcher ("${fileName}"). Produce a faithful, complete textual representation of it:\n1. **Transcribed Text:** every piece of visible text exactly as written (handwritten or printed).\n2. **Equations:** all mathematical expressions in clean LaTeX ($...$ / $$...$$).\n3. **Tables / Data:** any tables or data points as Markdown tables with exact numbers and units.\n4. **Figure Description:** if it is a graph, chart, diagram, schematic, photo, or screenshot, describe it precisely (type, axes, labels, units, legends, trends, key values, components and connections).\nNever invent values that are not visible. Output ONLY this structured content.`,
+                    text: IMAGE_ANALYSIS_PROMPT(fileName),
                   },
                 ],
               },
@@ -477,11 +539,13 @@ export async function POST(req: NextRequest) {
       if (buf.length > MAX_UPLOAD_IMAGE_BYTES) {
         return NextResponse.json({ error: "Image is too large. Please upload an image under 10 MB." }, { status: 413 });
       }
-      const analysis = await extractImageWithGemini(buf, imageMime, fileName);
+      const analysis =
+        (await extractImageWithNvidia(buf, imageMime, fileName)) ||
+        (await extractImageWithGemini(buf, imageMime, fileName));
       if (!analysis) {
         return NextResponse.json(
-          { error: "Could not analyze this image right now. Please try again or upload a PDF / .docx instead." },
-          { status: 422 }
+          { error: "Image analysis is temporarily unavailable. Please try again in a minute, or upload a PDF / .docx instead." },
+          { status: 503 }
         );
       }
       const text = `**[Uploaded Image — ${fileName}]**\n\n${analysis}`.slice(0, MAX_EXTRACTED_CHARS);
