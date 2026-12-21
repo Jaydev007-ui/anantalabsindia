@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import zlib from "zlib";
+import { getAuthenticatedUser } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -522,6 +523,17 @@ async function extractImageWithGemini(buf: Buffer, mime: string, fileName: strin
 }
 
 export async function POST(req: NextRequest) {
+  const authUser = await getAuthenticatedUser(req);
+  if (!authUser) {
+    return NextResponse.json(
+      {
+        code: "AUTH_REQUIRED",
+        error: "Please sign in to your Chetak account to upload and analyze files.",
+        requiresAuth: true,
+      },
+      { status: 401 }
+    );
+  }
   try {
     const formData = await req.formData();
     const file = formData.get("file");

@@ -232,7 +232,9 @@ export default function ChetakChatInterface() {
     assistantMsgId: string;
   } | null>(null);
   const [authUser, setAuthUser] = useState<ChetakPublicUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [authUsage, setAuthUsage] = useState<ChetakUsageInfo | null>(null);
+  const autoPromptedLoginRef = useRef(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<"login" | "register" | "account" | null>(null);
   const [pricingModalOpen, setPricingModalOpen] = useState(false);
@@ -326,8 +328,23 @@ export default function ChetakChatInterface() {
       }
     } catch {
       // ignore transient auth check errors
+    } finally {
+      setAuthChecked(true);
     }
   }, []);
+
+  // Enforce login-first experience on initial visit when unauthenticated
+  useEffect(() => {
+    if (!authChecked) return;
+    if (!authUser) {
+      if (!autoPromptedLoginRef.current) {
+        autoPromptedLoginRef.current = true;
+        setAuthModalMode("login");
+      }
+    } else {
+      autoPromptedLoginRef.current = false;
+    }
+  }, [authChecked, authUser]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -525,6 +542,11 @@ export default function ChetakChatInterface() {
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!authUser) {
+      e.target.value = "";
+      setAuthModalMode("login");
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
     setExtractingFile(true);
@@ -560,6 +582,11 @@ export default function ChetakChatInterface() {
   };
 
   const handleResearchFindingsUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!authUser) {
+      e.target.value = "";
+      setAuthModalMode("login");
+      return;
+    }
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
     setExtractingFindings(true);
@@ -816,6 +843,10 @@ export default function ChetakChatInterface() {
       dropMsgIds?: string[];
     }
   ) => {
+    if (!authUser) {
+      setAuthModalMode("login");
+      return;
+    }
     const rawPromptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
     const hasAttachedFiles =
       Boolean(options?.retryAttachmentText || attachment) || researchFindings.length > 0;
@@ -1172,6 +1203,25 @@ export default function ChetakChatInterface() {
 
       if (!response.ok || !response.body) {
         const errJson = await response.json().catch(() => ({}));
+        if (response.status === 401 || errJson?.code === "AUTH_REQUIRED") {
+          if (savedInputBeforeSend !== null) setInput(savedInputBeforeSend);
+          if (savedAttachmentBeforeSend) setAttachment(savedAttachmentBeforeSend);
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === currentSessionId
+                ? {
+                    ...s,
+                    messages: s.messages.filter(
+                      (m) => m.id !== userMessage.id && m.id !== assistantId
+                    ),
+                  }
+                : s
+            )
+          );
+          setAuthModalMode("login");
+          setIsStreaming(false);
+          return;
+        }
         if (response.status === 403 || errJson?.code === "PLAN_UPGRADE_REQUIRED") {
           if (savedInputBeforeSend !== null) setInput(savedInputBeforeSend);
           if (savedAttachmentBeforeSend) setAttachment(savedAttachmentBeforeSend);
@@ -2806,6 +2856,24 @@ export default function ChetakChatInterface() {
           }`}
         >
           <div className="max-w-3xl mx-auto">
+            {authChecked && !authUser && (
+              <div className="mb-2 px-3.5 py-2.5 rounded-xl bg-sky-500/12 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-100">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Lock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="leading-snug">
+                    <strong>Sign in required</strong> — Log in to activate your Chetak plan credits
+                    (Free: 20/day • Pro: 100/3 hrs • Ultra: 220/1.5 hrs).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalMode("login")}
+                  className="px-3 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs shrink-0 transition"
+                >
+                  Sign In / Google
+                </button>
+              </div>
+            )}
             {(attachment || researchFindings.length > 0) && (
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 {attachment && (

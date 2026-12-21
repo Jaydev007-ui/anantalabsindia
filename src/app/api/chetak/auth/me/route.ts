@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUserUsageSummary, hasPersistentChetakDb } from "@/lib/chetakDb";
 import { getAuthenticatedUser, readSignedUsageCookie, setSessionCookie, toPublicUser } from "@/lib/chetakAuth";
-import { getGuestDailyLimit } from "@/lib/chetakPlans";
 
 export const dynamic = "force-dynamic";
 
@@ -14,10 +13,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         authenticated: false,
+        requiresLogin: true,
         user: null,
         usage: null,
         googleEnabled,
-        guestLimit: getGuestDailyLimit(),
       },
       { status: 200, headers: { "Cache-Control": "no-store, private" } }
     );

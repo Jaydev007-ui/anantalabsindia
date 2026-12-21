@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getAuthenticatedUser } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -6,6 +7,17 @@ const CHETAK_API_URL = (process.env.CHETAK_API_URL || "http://127.0.0.1:8000").r
 const CHETAK_API_KEY = process.env.ANANTA_API_KEY || "";
 
 export async function POST(req: NextRequest) {
+  const authUser = await getAuthenticatedUser(req);
+  if (!authUser) {
+    return NextResponse.json(
+      {
+        code: "AUTH_REQUIRED",
+        error: "Please sign in to your Chetak account to continue.",
+        requiresAuth: true,
+      },
+      { status: 401 }
+    );
+  }
   try {
     const body = await req.json();
     const text = String(body?.text || "").slice(0, 8000);

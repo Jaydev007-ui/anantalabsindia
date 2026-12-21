@@ -18,7 +18,6 @@ import {
 } from "@/lib/chetakDb";
 import {
   getEffectivePlanId,
-  getGuestDailyLimit,
   getNextWindowResetIso,
   getPlanConfig,
   getUsageWindowKey,
@@ -531,17 +530,25 @@ export async function POST(req: NextRequest) {
 
     const isContinuation = Boolean(is_continuation);
 
-    // Per-account plan & rolling credit window enforcement
+    // Mandatory login first: usage limits apply strictly according to the user's plan
     const authUser = await getAuthenticatedUser(req);
-    const clientIp =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip") ||
-      "local-guest";
-    const accountKey = authUser ? `user:${authUser.id}` : `guest:${clientIp}`;
-    const isUnlimitedAccount = Boolean(authUser && isUnlimitedEmail(authUser.email));
-    const effectivePlan = authUser ? getEffectivePlanId(authUser.plan, authUser.planExpiresAt) : "free";
-    const planCfg = getPlanConfig(effectivePlan, authUser?.planExpiresAt);
-    const canUseChetak12 = isUnlimitedAccount || (Boolean(authUser) && planCfg.allowsChetak12);
+    if (!authUser) {
+      return NextResponse.json(
+        {
+          code: "AUTH_REQUIRED",
+          error:
+            "Please sign in to your Chetak account to use Chetak AI. Credits are granted strictly according to your plan (Free: 20/day, Pro: 100/3 hrs, Ultra: 220/1.5 hrs).",
+          requiresAuth: true,
+        },
+        { status: 401 }
+      );
+    }
+
+    const accountKey = `user:${authUser.id}`;
+    const isUnlimitedAccount = isUnlimitedEmail(authUser.email);
+    const effectivePlan = getEffectivePlanId(authUser.plan, authUser.planExpiresAt);
+    const planCfg = getPlanConfig(effectivePlan, authUser.planExpiresAt);
+    const canUseChetak12 = isUnlimitedAccount || planCfg.allowsChetak12;
 
     // Enforce Chetak 1.2 model access (Pro ₹149 & Ultra ₹199 plans)
     const requestingChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
@@ -551,16 +558,15 @@ export async function POST(req: NextRequest) {
           code: "PLAN_UPGRADE_REQUIRED",
           error:
             "Chetak 1.2 (Low / Medium / High) is unlocked on Pro (₹149 — 100 credits / 3 hrs) and Ultra (₹199 — 220 credits / 1.5 hrs) plans.",
-          requiresAuth: !authUser,
+          requiresAuth: false,
           plan: effectivePlan,
         },
         { status: 403 }
       );
     }
 
-    const guestLimit = getGuestDailyLimit();
-    const accountCreditLimit = isUnlimitedAccount ? 999999 : authUser ? planCfg.credits : guestLimit;
-    const windowMinutes = authUser ? planCfg.windowMinutes : 24 * 60;
+    const accountCreditLimit = isUnlimitedAccount ? 999999 : planCfg.credits;
+    const windowMinutes = planCfg.windowMinutes;
     const usageWindowKey = getUsageWindowKey(windowMinutes);
     const todayUtc = getTodayUtcDate();
     const persistentDb = hasPersistentChetakDb();
@@ -569,14 +575,12 @@ export async function POST(req: NextRequest) {
     const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
     const currentUsed = persistentDb ? dbUsed : Math.max(dbUsed, cookieUsed);
     if (!isContinuation && !isUnlimitedAccount && currentUsed >= accountCreditLimit) {
-      const limitMsg = authUser
-        ? `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade to Pro (₹149 — 100 credits / 3 hrs) or Ultra (₹199 — 220 credits / 1.5 hrs) for higher credits and faster renewal.`
-        : `Guest credit limit reached (${currentUsed}/${accountCreditLimit}). Sign in for 20 Free credits/day, or upgrade to Pro (₹149) / Ultra (₹199).`;
+      const limitMsg = `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade to Pro (₹149 — 100 credits / 3 hrs) or Ultra (₹199 — 220 credits / 1.5 hrs) for higher credits and faster renewal.`;
       return NextResponse.json(
         {
           code: "USAGE_LIMIT_REACHED",
           error: limitMsg,
-          requiresAuth: !authUser,
+          requiresAuth: false,
           used: currentUsed,
           limit: accountCreditLimit,
           plan: effectivePlan,
