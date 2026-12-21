@@ -32,6 +32,7 @@ import {
   generateLocal05BDraft,
   shouldInvokeLocal05B,
 } from "@/lib/chetakLocal05B";
+import { composeZeroApiGoAnswer } from "@/lib/chetakGoWebEngine";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
@@ -442,6 +443,132 @@ async function pipeAnthropicClaude(
   }
 }
 
+function isLocalhostUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "::1"
+    );
+  } catch {
+    return /127\.0\.0\.1|localhost/i.test(url);
+  }
+}
+
+async function pipeSovereignChetakGo(params: {
+  sovereignUrl: string;
+  apiKey?: string;
+  modelName?: string;
+  messages: Msg[];
+  sysPrompt: string;
+  webContext: string;
+  groundingContext: string;
+  temperature: number;
+  maxTokens: number;
+  onDelta: (text: string) => void;
+}): Promise<boolean> {
+  const baseUrl = (params.sovereignUrl || "").trim().replace(/\/$/, "");
+  if (!baseUrl) return false;
+  if (process.env.VERCEL === "1" && isLocalhostUrl(baseUrl)) {
+    return false;
+  }
+
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (params.apiKey && params.apiKey.trim()) {
+    const cleanKey = params.apiKey.trim();
+    headers["X-API-Key"] = cleanKey;
+    headers["Authorization"] = `Bearer ${cleanKey}`;
+  }
+
+  const combinedContext = [
+    params.groundingContext.trim() ? params.groundingContext.trim().slice(0, 3500) : "",
+    params.webContext.trim() ? `Live Open-Internet Context:\n${params.webContext.trim().slice(0, 3200)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const localMessages: Msg[] = [
+    { role: "system", content: params.sysPrompt.slice(0, 2600) },
+    ...params.messages.filter((m) => m.role === "user" || m.role === "assistant").slice(-8),
+  ];
+
+  const controller = new AbortController();
+  let gotFirstToken = false;
+  const firstTokenTimer = setTimeout(() => {
+    if (!gotFirstToken) controller.abort();
+  }, 18000);
+  const totalTimer = setTimeout(() => controller.abort(), 75000);
+  const thinkFilter = createThinkTagFilter(params.onDelta);
+
+  try {
+    const upstream = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: (params.modelName || "chetak-go").trim(),
+        messages: localMessages,
+        mode: "go",
+        temperature: params.temperature,
+        max_tokens: Math.min(params.maxTokens, 1024),
+        stream: true,
+        grounding_context: combinedContext || undefined,
+        verify_math: false,
+      }),
+    });
+    if (!upstream.ok || !upstream.body) {
+      clearTimeout(firstTokenTimer);
+      clearTimeout(totalTimer);
+      return false;
+    }
+
+    const reader = upstream.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let emitted = false;
+
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return;
+      const raw = trimmed.slice(5).trim();
+      if (!raw || raw === "[DONE]") return;
+      try {
+        const parsed = JSON.parse(raw);
+        const delta = parsed?.choices?.[0]?.delta?.content;
+        if (typeof delta === "string" && delta.length > 0) {
+          if (!gotFirstToken) {
+            gotFirstToken = true;
+            clearTimeout(firstTokenTimer);
+          }
+          emitted = true;
+          thinkFilter.push(delta);
+        }
+      } catch {
+        // ignore partial JSON
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) processLine(line);
+    }
+    if (buf.trim()) processLine(buf);
+    thinkFilter.flush();
+    clearTimeout(firstTokenTimer);
+    clearTimeout(totalTimer);
+    return emitted;
+  } catch {
+    clearTimeout(firstTokenTimer);
+    clearTimeout(totalTimer);
+    return false;
+  }
+}
+
 async function pipeLocalChetakGpu(
   apiUrl: string,
   apiKey: string,
@@ -523,6 +650,9 @@ async function pipeLocalChetakGpu(
 export async function POST(req: NextRequest) {
   const CHETAK_API_URL = (process.env.CHETAK_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
   const CHETAK_API_KEY = (process.env.ANANTA_API_KEY || "").trim();
+  const CHETAK_GO_SOVEREIGN_URL = (process.env.CHETAK_GO_SOVEREIGN_URL || CHETAK_API_URL).replace(/\/$/, "");
+  const CHETAK_GO_SOVEREIGN_KEY = (process.env.CHETAK_GO_SOVEREIGN_KEY || CHETAK_API_KEY).trim();
+  const CHETAK_GO_MODEL_NAME = (process.env.CHETAK_GO_MODEL_NAME || "chetak-go").trim();
   const PUTER_AUTH_TOKEN = (process.env.PUTER_AUTH_TOKEN || "").trim();
   const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
   const GROQ_API_KEY = (process.env.GROQ_API_KEY || "").trim();
@@ -661,7 +791,19 @@ export async function POST(req: NextRequest) {
       onRequestResearchData: () => void,
       onManuscriptPlan: (parts: ManuscriptPartSpec[], sources: VerifiedSource[], title: string) => void
     ): Promise<{ text: string; usageLimitReached: boolean; diagramGateTriggered?: boolean }> => {
-      const { plan, sources, journals, conferences, evidenceBlock, mathChecklist, goGuidanceBlock } =
+      const {
+        plan,
+        sources,
+        journals,
+        conferences,
+        evidenceBlock,
+        mathChecklist,
+        goGuidanceBlock,
+        goWebContext,
+        goRankedFacts,
+        goMathResult,
+        goProfile,
+      } =
         await runMultiAgentContextGathering({
           prompt: String(lastUserPrompt),
           primaryTopicPrompt: firstUserPrompt || String(lastUserPrompt),
@@ -823,6 +965,12 @@ export async function POST(req: NextRequest) {
       const sysPrompt = [
         baseSysPrompt,
         chetak12ConciseDirective,
+        isChetakGo && goWebContext
+          ? `<live_open_internet_context>\n${goWebContext}\n</live_open_internet_context>`
+          : "",
+        isChetakGo && goMathResult
+          ? `<verified_calculation>\nExpression: ${goMathResult.expression}\nExact Result: ${goMathResult.result}\nSteps: ${goMathResult.steps}\n</verified_calculation>`
+          : "",
         neuralGuidanceBlock
           ? `<neural_intelligence_analysis>\n${neuralGuidanceBlock}\n</neural_intelligence_analysis>`
           : "",
@@ -916,8 +1064,9 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Chetak 1.1 & Chetak GO: Groq primary (also serves as failover if Chetak 1.2 NVIDIA is unavailable)
-      if (!succeeded && GROQ_API_KEY) {
+      // Chetak 1.1: Groq ONLY (also serves as failover if Chetak 1.2 NVIDIA is unavailable).
+      // Chetak GO is 100% zero-third-party-API and NEVER calls Groq or NVIDIA.
+      if (!succeeded && !isChetakGo && GROQ_API_KEY) {
         const isDeepTask =
           plan.taskType === "math_derivation" ||
           plan.taskType === "full_scientific_paper" ||
@@ -970,32 +1119,39 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Chetak GO automatic failover: fast cloud backup if primary pool is unavailable
-      if (!succeeded && isChetakGo && NVIDIA_API_KEY) {
-        const goFallbackModels = [
-          "nvidia/nemotron-3.5-lightning-30b-a3b",
-          "nvidia/nemotron-3.5-super-vl-120b-a12b",
-        ];
-        const goMaxTokens = isLongFormRequest
-          ? Math.min(effectiveMaxTokens, 16384)
-          : Math.min(effectiveMaxTokens, 4096);
-        for (const nvModel of goFallbackModels) {
-          const res = await pipeOpenAICompatible(
-            "https://integrate.api.nvidia.com/v1/chat/completions",
-            NVIDIA_API_KEY,
-            nvModel,
-            formatted,
-            goMaxTokens,
-            effectiveTemperature,
-            collectDelta,
-            {
-              extraBody: { chat_template_kwargs: { enable_thinking: false } },
-              firstTokenMs: 12000,
-              firstVisibleMs: 15000,
-            }
-          );
-          if (res.rateLimited) anyRateLimited = true;
-          if (res.ok) { succeeded = true; break; }
+      // Chetak GO (Option 2 — 100% Zero Third-Party APIs):
+      // 1. Sovereign Chetak 0.5B / 3B Model (via CHETAK_GO_SOVEREIGN_URL or CHETAK_API_URL)
+      // 2. Clean Zero-API Open-Internet Composer fallback if sovereign server is offline
+      let goUsedSovereignModel = false;
+      if (!succeeded && isChetakGo) {
+        goUsedSovereignModel = await pipeSovereignChetakGo({
+          sovereignUrl: CHETAK_GO_SOVEREIGN_URL,
+          apiKey: CHETAK_GO_SOVEREIGN_KEY,
+          modelName: CHETAK_GO_MODEL_NAME,
+          messages,
+          sysPrompt,
+          webContext: goWebContext || "",
+          groundingContext: grounding_context || "",
+          temperature: effectiveTemperature,
+          maxTokens: effectiveMaxTokens,
+          onDelta: collectDelta,
+        });
+        if (goUsedSovereignModel) {
+          succeeded = true;
+        } else {
+          const composed = composeZeroApiGoAnswer({
+            prompt: String(lastUserPrompt),
+            profile: goProfile,
+            rankedFacts: goRankedFacts || [],
+            mathResult: goMathResult || null,
+            groundingContext: String(grounding_context || ""),
+          });
+          // Stream cleanly in natural chunks so the UI feels smooth
+          const chunkSize = 48;
+          for (let i = 0; i < composed.length; i += chunkSize) {
+            collectDelta(composed.slice(i, i + chunkSize));
+          }
+          succeeded = true;
         }
       }
 
@@ -1149,9 +1305,9 @@ export async function POST(req: NextRequest) {
         if (isChetakGo) {
           onStep({
             id: "go_responder",
-            agent: "Chetak GO Response Agent",
+            agent: "Chetak GO Sovereign Synthesizer",
             status: "skipped",
-            detail: "AI engines busy — retry shortly",
+            detail: "Sovereign engine busy — retry shortly",
           });
         } else {
           onStep({
@@ -1168,9 +1324,11 @@ export async function POST(req: NextRequest) {
       if (isChetakGo) {
         onStep({
           id: "go_responder",
-          agent: "Chetak GO Response Agent",
+          agent: "Chetak GO Sovereign Synthesizer",
           status: "done",
-          detail: succeeded ? "Response ready" : "Inference engine unavailable",
+          detail: goUsedSovereignModel
+            ? "Synthesized by Chetak Sovereign Model"
+            : "Synthesized via 4-Agent Open-Internet Engine",
         });
       } else {
         onStep({

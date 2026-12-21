@@ -19,6 +19,14 @@ import {
   WORDS_PER_PAGE,
   detectRequestedPages,
 } from "./chetakChunker";
+import {
+  GoMathResult,
+  GoWebSnippet,
+  buildOpenWebQuery,
+  fetchOpenInternetForGo,
+  shouldFetchOpenInternetForGo,
+  tryDeterministicMath,
+} from "./chetakGoWebEngine";
 
 export interface AgentStepEvent {
   id: string;
@@ -600,8 +608,13 @@ export async function runMultiAgentContextGathering(params: {
   evidenceBlock: string;
   mathChecklist: string;
   goGuidanceBlock?: string;
+  goWebContext?: string;
+  goRankedFacts?: GoWebSnippet[];
+  goMathResult?: GoMathResult | null;
+  goProfile?: ChetakGoIntentProfile;
 }> {
-  // Chetak GO: Dedicated 4-Agent Pipeline (strictly excludes Literature & Web Agent)
+  // Chetak GO: Dedicated Zero-Third-Party-API 4-Agent Pipeline
+  // (1. Intent & Query Agent -> 2. Open Internet Fetch Agent -> 3. Fact Ranker & Verification Agent -> 4. Sovereign Synthesizer)
   if (params.modelTier === "chetak-go") {
     const plan = runPlannerAgent(
       params.prompt,
@@ -624,45 +637,90 @@ export async function runMultiAgentContextGathering(params: {
       params.hasAttachment,
       params.fullConversationText || params.prompt
     );
-    const reasoning = runChetakGoReasoningAgent(profile, params.hasAttachment);
-    const quality = runChetakGoQualityAgent(profile, Boolean(params.humanize));
+    const mathResult = tryDeterministicMath(params.prompt);
+    const needsInternet = shouldFetchOpenInternetForGo(
+      params.prompt,
+      params.hasAttachment,
+      profile,
+      mathResult
+    );
+    const searchQuery = needsInternet ? buildOpenWebQuery(params.prompt) : "";
 
-    // Agent 1: Intent & Context Agent
+    // Agent 1: Intent & Query Agent
     params.onStep?.({
       id: "go_intent",
-      agent: "Intent & Context Agent",
+      agent: "Intent & Query Agent",
       status: "done",
       detail: `${profile.intentCategory} • ${profile.responseStyle}`,
     });
-    // Agent 2: Reasoning & Structure Agent
+
+    // Agent 2: Open Internet Fetch Agent (key-free DuckDuckGo, Wikipedia, StackOverflow, Open Web)
+    let webRes = {
+      query: searchQuery,
+      rawCount: 0,
+      rankedFacts: [] as GoWebSnippet[],
+      compactContext: "",
+      sourcesUsed: [] as string[],
+    };
+    if (needsInternet && searchQuery) {
+      params.onStep?.({
+        id: "go_web_fetch",
+        agent: "Open Internet Fetch Agent",
+        status: "running",
+        detail: `Searching open internet for "${searchQuery.slice(0, 48)}"…`,
+      });
+      webRes = await fetchOpenInternetForGo(params.prompt, {
+        isCoding: profile.isCoding,
+        maxChars: 3000,
+      });
+      params.onStep?.({
+        id: "go_web_fetch",
+        agent: "Open Internet Fetch Agent",
+        status: "done",
+        detail:
+          webRes.rawCount > 0
+            ? `Fetched ${webRes.rawCount} live web facts (${webRes.sourcesUsed.join(", ")})`
+            : "Using built-in Chetak knowledge",
+      });
+    } else {
+      params.onStep?.({
+        id: "go_web_fetch",
+        agent: "Open Internet Fetch Agent",
+        status: "done",
+        detail: "Direct local reasoning (no web lookup needed)",
+      });
+    }
+
+    // Agent 3: Fact Ranker & Verification Agent
+    const reasoning = runChetakGoReasoningAgent(profile, params.hasAttachment);
+    const quality = runChetakGoQualityAgent(profile, Boolean(params.humanize));
     params.onStep?.({
-      id: "go_reasoning",
-      agent: "Reasoning & Structure Agent",
+      id: "go_verify",
+      agent: "Fact Ranker & Verification Agent",
       status: "done",
-      detail: reasoning.summary,
-    });
-    // Agent 3: Clarity & Accuracy Agent
-    params.onStep?.({
-      id: "go_quality",
-      agent: "Clarity & Accuracy Agent",
-      status: "done",
-      detail: quality.summary,
-    });
-    // Agent 4: Chetak GO Response Agent (starting)
-    params.onStep?.({
-      id: "go_responder",
-      agent: "Chetak GO Response Agent",
-      status: "running",
-      detail: "Generating clear, helpful response…",
+      detail: mathResult
+        ? "Deterministic math verified + clarity armed"
+        : webRes.rankedFacts.length > 0
+        ? `Ranked ${webRes.rankedFacts.length} facts + ${quality.summary}`
+        : quality.summary,
     });
 
-    const mathChecklist = plan.needsMathAudit
-      ? [
-          "QUANTITATIVE ACCURACY CHECK:",
-          "- Double-check every arithmetic operation, sign, derivative, unit conversion, and percentage.",
-          "- Format equations cleanly in KaTeX (`$` inline, `$$` display) and highlight the final result.",
-        ].join("\n")
-      : "";
+    // Agent 4: Chetak GO Sovereign Synthesizer (starting)
+    params.onStep?.({
+      id: "go_responder",
+      agent: "Chetak GO Sovereign Synthesizer",
+      status: "running",
+      detail: "Synthesizing answer with Chetak GO Sovereign Engine…",
+    });
+
+    const mathChecklist =
+      plan.needsMathAudit || mathResult
+        ? [
+            "QUANTITATIVE ACCURACY CHECK:",
+            "- Double-check every arithmetic operation, sign, derivative, unit conversion, and percentage.",
+            "- Format equations cleanly in KaTeX (`$` inline, `$$` display) and highlight the final result.",
+          ].join("\n")
+        : "";
 
     const goGuidanceBlock = [reasoning.blueprint, quality.guardrails].filter(Boolean).join("\n\n");
     return {
@@ -673,6 +731,10 @@ export async function runMultiAgentContextGathering(params: {
       evidenceBlock: "",
       mathChecklist,
       goGuidanceBlock,
+      goWebContext: webRes.compactContext,
+      goRankedFacts: webRes.rankedFacts,
+      goMathResult: mathResult,
+      goProfile: profile,
     };
   }
 
@@ -860,7 +922,7 @@ export function buildQ1SystemPrompt(
       "1. Warm, clear, human, and direct. Do NOT force rigid academic paper templates or Nomenclature tables onto casual or everyday questions.",
       "2. Format naturally for readability: short crisp paragraphs, bullet points or numbered steps, Markdown tables when comparing or organizing options, fenced code blocks for code, and KaTeX (`$` / `$$`) only when math or equations genuinely help.",
       "3. STRICT NO-REFERENCES RULE: NEVER append a 'References', 'Sources', 'Further Reading', or 'Bibliography' section, and NEVER output citation tags (`[1]`, `[S1]`, `[S2]`), DOIs, or unsolicited academic paper citations.",
-      "4. When an `<attached_user_document>` is provided, answer strictly from the uploaded document without inventing unstated facts or numbers; preserve any `[[CHETAK_FIGURE_N]]` tokens verbatim if present.",
+      "4. When `<live_open_internet_context>` is provided, ground factual details naturally in those verified excerpts; when `<verified_calculation>` is provided, use its exact numeric result. When an `<attached_user_document>` is provided, answer strictly from the uploaded document without inventing unstated facts or numbers; preserve any `[[CHETAK_FIGURE_N]]` tokens verbatim if present.",
       "5. Never mention any underlying third-party API, model name, or provider; you are Chetak GO by Ananta Labs India.",
       `6. ${goWordDirective}`,
       options?.goGuidanceBlock ? `\n${options.goGuidanceBlock}` : "",

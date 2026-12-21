@@ -136,7 +136,7 @@ class ChatCompletionRequest(BaseModel):
     temperature: Optional[float] = Field(default=0.35, ge=0.0, le=2.0)
     max_tokens: Optional[int] = Field(default=1024, ge=1, le=2048)
     stream: Optional[bool] = False
-    mode: Optional[Literal["general", "research", "document", "math_code"]] = "general"
+    mode: Optional[Literal["general", "research", "document", "math_code", "go"]] = "general"
     grounding_context: Optional[str] = Field(default=None, max_length=24000)
     verify_math: Optional[bool] = True
 
@@ -507,6 +507,12 @@ def extract_paper_equations_and_metrics(text: str) -> Dict[str, List[str]]:
     return {"equations": equations, "metrics": metrics}
 
 MODE_SYSTEM_PROMPTS = {
+    "go": (
+        "You are Chetak GO, a friendly, fast, all-purpose everyday AI assistant created by Ananta Labs India. "
+        "Answer everyday, practical, writing, coding, math, science, and general questions clearly and naturally. "
+        "Use provided Live Open-Internet Context faithfully when present. "
+        "Do NOT force academic paper templates and NEVER append a References section or citation tags."
+    ),
     "general": (
         "You are Chetak 1.1, a fast, rigorous scientific and multidisciplinary AI system created by Ananta Labs India. "
         "Provide clear, scientifically accurate, well-structured answers grounded in first principles."
@@ -536,7 +542,9 @@ MODE_SYSTEM_PROMPTS = {
 def build_multiturn_chatml_prompt(messages: List[ChatMessage], mode: str, grounding_context: str = "") -> str:
     """Build a full multi-turn Qwen ChatML prompt preserving conversation history and attached document context."""
     custom_sys = next((m.content for m in messages if m.role == "system"), None)
-    if grounding_context and grounding_context.strip():
+    if mode == "go":
+        sys_prompt = custom_sys or MODE_SYSTEM_PROMPTS["go"]
+    elif grounding_context and grounding_context.strip():
         sys_prompt = (
             "You are Chetak 1.1, a principal scientific research analyst by Ananta Labs India. "
             "Analyze ONLY the attached research document in clear, accurate third-person scientific prose. "
@@ -559,18 +567,22 @@ def build_multiturn_chatml_prompt(messages: List[ChatMessage], mode: str, ground
     for idx, msg in enumerate(convo):
         content = msg.content.strip()
         if idx == len(convo) - 1 and msg.role == "user" and grounding_context and grounding_context.strip():
-            doc_slice = grounding_context.strip()[:9000]
-            extracted = extract_paper_equations_and_metrics(doc_slice)
-            brief_lines: List[str] = []
-            if extracted["equations"]:
-                brief_lines.append("Detected Equations in Document:\n- " + "\n- ".join(extracted["equations"]))
-            if extracted["metrics"]:
-                brief_lines.append("Detected Quantitative Figures in Document: " + ", ".join(extracted["metrics"]))
-            brief_block = ("\n\n" + "\n".join(brief_lines)) if brief_lines else ""
-            content = (
-                f"Attached Research Document:\n{doc_slice}{brief_block}\n\n"
-                f"User Request:\n{content}"
-            )
+            if mode == "go":
+                doc_slice = grounding_context.strip()[:4500]
+                content = f"Live Open-Internet Context:\n{doc_slice}\n\nUser Request:\n{content}"
+            else:
+                doc_slice = grounding_context.strip()[:9000]
+                extracted = extract_paper_equations_and_metrics(doc_slice)
+                brief_lines: List[str] = []
+                if extracted["equations"]:
+                    brief_lines.append("Detected Equations in Document:\n- " + "\n- ".join(extracted["equations"]))
+                if extracted["metrics"]:
+                    brief_lines.append("Detected Quantitative Figures in Document: " + ", ".join(extracted["metrics"]))
+                brief_block = ("\n\n" + "\n".join(brief_lines)) if brief_lines else ""
+                content = (
+                    f"Attached Research Document:\n{doc_slice}{brief_block}\n\n"
+                    f"User Request:\n{content}"
+                )
         prompt += f"<|im_start|>{msg.role}\n{content}<|im_end|>\n"
     prompt += "<|im_start|>assistant\n"
     return prompt
@@ -629,7 +641,7 @@ async def chat_completions(req: ChatCompletionRequest):
                     "id": f"chatcmpl-chetak-{int(time.time()*1000)}",
                     "object": "chat.completion.chunk",
                     "created": int(time.time()),
-                    "model": "chetak-1.1",
+                    "model": req.model or "chetak-1.1",
                     "choices": [{
                         "index": 0,
                         "delta": {"content": new_text},
