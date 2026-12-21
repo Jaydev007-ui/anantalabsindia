@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getUserUsageSummary } from "@/lib/chetakDb";
+import { getUserUsageSummary, hasPersistentChetakDb } from "@/lib/chetakDb";
 import { getAuthenticatedUser, readSignedUsageCookie, setSessionCookie, toPublicUser } from "@/lib/chetakAuth";
+import { getGuestDailyLimit } from "@/lib/chetakPlans";
 
 export const dynamic = "force-dynamic";
 
@@ -16,15 +17,15 @@ export async function GET(req: NextRequest) {
         user: null,
         usage: null,
         googleEnabled,
-        guestLimit: Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "15")),
+        guestLimit: getGuestDailyLimit(),
       },
-      { status: 200 }
+      { status: 200, headers: { "Cache-Control": "no-store, private" } }
     );
   }
 
   const dbUsage = await getUserUsageSummary(user);
   const cookieCount = readSignedUsageCookie(req, `user:${user.id}`, dbUsage.windowKey);
-  const used = Math.max(dbUsage.used, cookieCount);
+  const used = hasPersistentChetakDb() ? dbUsage.used : Math.max(dbUsage.used, cookieCount);
   const limit = dbUsage.limit;
 
   const res = NextResponse.json(
@@ -39,11 +40,9 @@ export async function GET(req: NextRequest) {
       },
       googleEnabled,
     },
-    { status: 200 }
+    { status: 200, headers: { "Cache-Control": "no-store, private" } }
   );
-  // Keep the signed session cookie synced with any Razorpay-verified Pro/Ultra plan
-  if (user.plan && user.plan !== "free") {
-    setSessionCookie(res, user);
-  }
+  // Sliding 30-day session refresh + seamless migration to shared parent-domain cookie
+  setSessionCookie(res, user, req);
   return res;
 }

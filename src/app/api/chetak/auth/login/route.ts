@@ -31,8 +31,11 @@ export async function POST(req: NextRequest) {
     }
 
     const usage = await getUserUsageSummary(user);
-    const res = NextResponse.json({ user: toPublicUser(user), usage }, { status: 200 });
-    setSessionCookie(res, user);
+    const res = NextResponse.json(
+      { user: toPublicUser(user), usage },
+      { status: 200, headers: { "Cache-Control": "no-store, private" } }
+    );
+    setSessionCookie(res, user, req);
     return res;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Login failed";

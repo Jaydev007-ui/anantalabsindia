@@ -44,8 +44,11 @@ export async function POST(req: NextRequest) {
     });
 
     const usage = await getUserUsageSummary(user);
-    const res = NextResponse.json({ user: toPublicUser(user), usage }, { status: 201 });
-    setSessionCookie(res, user);
+    const res = NextResponse.json(
+      { user: toPublicUser(user), usage },
+      { status: 201, headers: { "Cache-Control": "no-store, private" } }
+    );
+    setSessionCookie(res, user, req);
     return res;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Registration failed";

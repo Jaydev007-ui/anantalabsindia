@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
+import { getCookieOptions, resolveSafeReturnUrl } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,9 @@ export async function GET(req: NextRequest) {
   const redirectUri =
     (process.env.GOOGLE_REDIRECT_URI || "").trim() || `${origin}/api/chetak/auth/google/callback`;
 
+  const requestedReturn = req.nextUrl.searchParams.get("next") || req.headers.get("referer");
+  const safeReturnUrl = resolveSafeReturnUrl(requestedReturn, req, "/chetak");
+
   const state = crypto.randomBytes(16).toString("hex");
   const googleAuthUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   googleAuthUrl.searchParams.set("client_id", clientId);
@@ -27,12 +31,8 @@ export async function GET(req: NextRequest) {
   googleAuthUrl.searchParams.set("state", state);
 
   const res = NextResponse.redirect(googleAuthUrl);
-  res.cookies.set("chetak_oauth_state", state, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 60 * 10,
-  });
+  const opts = getCookieOptions(req, 60 * 10);
+  res.cookies.set("chetak_oauth_state", state, opts);
+  res.cookies.set("chetak_oauth_return", safeReturnUrl, opts);
   return res;
 }

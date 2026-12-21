@@ -70,7 +70,19 @@ const BUILTIN_UNLIMITED_EMAILS = [
   "akash.shukla24301@paruluniversity.ac.in",
   "sanjeevyadav@yahoo.com",
   "parmarvinit201@gmail.com",
+  "hetal.bhaidasna@paruluniversity.ac.in",
 ];
+
+export function hasPersistentChetakDb(): boolean {
+  const hasMysqlUrl = Boolean(process.env.TIDB_URL?.trim() || process.env.MYSQL_URL?.trim());
+  const hasMysqlFields = Boolean(
+    (process.env.TIDB_HOST || process.env.MYSQL_HOST)?.trim() &&
+      (process.env.TIDB_USER || process.env.MYSQL_USER)?.trim() &&
+      (process.env.TIDB_PASSWORD || process.env.MYSQL_PASSWORD)?.trim()
+  );
+  const hasMongo = Boolean(process.env.MONGODB_URI?.trim());
+  return hasMysqlUrl || hasMysqlFields || hasMongo;
+}
 
 export function isUnlimitedEmail(email?: string | null): boolean {
   if (!email) return false;

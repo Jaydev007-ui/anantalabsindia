@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { findUserByEmail, upsertUser } from "@/lib/chetakDb";
-import { setSessionCookie } from "@/lib/chetakAuth";
+import { clearCookieEverywhere, resolveSafeReturnUrl, setSessionCookie } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -9,10 +9,23 @@ export async function GET(req: NextRequest) {
   const origin = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || req.nextUrl.origin;
   const code = req.nextUrl.searchParams.get("code");
   const state = req.nextUrl.searchParams.get("state");
-  const savedState = req.cookies.get("chetak_oauth_state")?.value;
+  const savedStates = req.cookies.getAll("chetak_oauth_state").map((c) => c.value);
 
-  if (!code || !state || !savedState || state !== savedState) {
-    return NextResponse.redirect(new URL("/chetak?auth_error=google_state_invalid", origin));
+  const returnCandidate = req.cookies.get("chetak_oauth_return")?.value;
+  const safeReturnBase = resolveSafeReturnUrl(returnCandidate, req, "/chetak");
+  const buildReturnUrl = (params: Record<string, string>) => {
+    const target = new URL(safeReturnBase);
+    for (const [k, v] of Object.entries(params)) {
+      target.searchParams.set(k, v);
+    }
+    return target;
+  };
+
+  if (!code || !state || savedStates.length === 0 || !savedStates.includes(state)) {
+    const errRes = NextResponse.redirect(buildReturnUrl({ auth_error: "google_state_invalid" }));
+    clearCookieEverywhere(errRes, "chetak_oauth_state", req);
+    clearCookieEverywhere(errRes, "chetak_oauth_return", req);
+    return errRes;
   }
 
   const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
@@ -35,13 +48,13 @@ export async function GET(req: NextRequest) {
     });
 
     if (!tokenRes.ok) {
-      return NextResponse.redirect(new URL("/chetak?auth_error=google_token_failed", origin));
+      return NextResponse.redirect(buildReturnUrl({ auth_error: "google_token_failed" }));
     }
 
     const tokenJson = await tokenRes.json();
     const accessToken = String(tokenJson?.access_token || "");
     if (!accessToken) {
-      return NextResponse.redirect(new URL("/chetak?auth_error=google_no_token", origin));
+      return NextResponse.redirect(buildReturnUrl({ auth_error: "google_no_token" }));
     }
 
     // 2. Fetch verified user profile from Google
@@ -49,7 +62,7 @@ export async function GET(req: NextRequest) {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!profileRes.ok) {
-      return NextResponse.redirect(new URL("/chetak?auth_error=google_profile_failed", origin));
+      return NextResponse.redirect(buildReturnUrl({ auth_error: "google_profile_failed" }));
     }
 
     const profile = await profileRes.json();
@@ -59,7 +72,7 @@ export async function GET(req: NextRequest) {
     const googleId = profile?.sub ? String(profile.sub) : null;
 
     if (!email) {
-      return NextResponse.redirect(new URL("/chetak?auth_error=google_no_email", origin));
+      return NextResponse.redirect(buildReturnUrl({ auth_error: "google_no_email" }));
     }
 
     // 3. Upsert user in unlimited Chetak DB with their own personal usage quota
@@ -84,11 +97,12 @@ export async function GET(req: NextRequest) {
       updatedAt: now,
     });
 
-    const res = NextResponse.redirect(new URL("/chetak?auth=google_ok", origin));
-    res.cookies.delete("chetak_oauth_state");
-    setSessionCookie(res, user);
+    const res = NextResponse.redirect(buildReturnUrl({ auth: "google_ok" }));
+    clearCookieEverywhere(res, "chetak_oauth_state", req);
+    clearCookieEverywhere(res, "chetak_oauth_return", req);
+    setSessionCookie(res, user, req);
     return res;
   } catch {
-    return NextResponse.redirect(new URL("/chetak?auth_error=google_callback_error", origin));
+    return NextResponse.redirect(buildReturnUrl({ auth_error: "google_callback_error" }));
   }
 }

@@ -101,7 +101,7 @@ export async function POST(req: NextRequest) {
 
     // Refresh HMAC-signed session cookie so the upgraded plan activates immediately across all routes
     if (upgradedUser) {
-      setSessionCookie(response, upgradedUser);
+      setSessionCookie(response, upgradedUser, req);
     }
 
     return response;

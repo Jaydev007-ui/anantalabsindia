@@ -48,10 +48,6 @@ import ChetakCanvasPanel from "./ChetakCanvasPanel";
 import ChetakPricingModal from "./ChetakPricingModal";
 import ChetakTutorialModal from "./ChetakTutorialModal";
 import {
-  ensureSilentSynthesisRuntime,
-  streamChetakScientificRefinement,
-} from "@/lib/chetakSynthesis";
-import {
   ManuscriptPartSpec,
   stripImagesForLlm,
   restoreImagesFromLlm,
@@ -235,6 +231,7 @@ export default function ChetakChatInterface() {
   const [uploadingCanvasFile, setUploadingCanvasFile] = useState(false);
   const [researchFindings, setResearchFindings] = useState<Array<{ name: string; content: string; pages: number }>>([]);
   const [extractingFindings, setExtractingFindings] = useState(false);
+  const [isChetakSubdomain, setIsChetakSubdomain] = useState(false);
   const [viewportBox, setViewportBox] = useState<{ height: string; top: number }>({
     height: "100dvh",
     top: 0,
@@ -296,7 +293,10 @@ export default function ChetakChatInterface() {
 
   const refreshAuthStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/chetak/auth/me", { cache: "no-store" });
+      const res = await fetch("/api/chetak/auth/me", {
+        cache: "no-store",
+        credentials: "include",
+      });
       if (!res.ok) return;
       const data = await res.json();
       setGoogleEnabled(Boolean(data?.googleEnabled));
@@ -313,7 +313,36 @@ export default function ChetakChatInterface() {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      setIsChetakSubdomain(window.location.hostname === "chetak.anantalabsindia.org");
+      const params = new URLSearchParams(window.location.search);
+      const authStatus = params.get("auth");
+      const authError = params.get("auth_error");
+      if (authStatus === "google_ok" || authError) {
+        if (authError) {
+          alert(`Google Sign-In failed (${authError.replace(/_/g, " ")}). Please try again.`);
+        }
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    }
     refreshAuthStatus();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refreshAuthStatus();
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === "chetak_auth_sync") refreshAuthStatus();
+    };
+    window.addEventListener("pageshow", refreshAuthStatus);
+    window.addEventListener("focus", refreshAuthStatus);
+    window.addEventListener("storage", handleStorage);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("pageshow", refreshAuthStatus);
+      window.removeEventListener("focus", refreshAuthStatus);
+      window.removeEventListener("storage", handleStorage);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [refreshAuthStatus]);
 
   // Show welcome tutorial video popup once for every newly logged-in user
@@ -426,7 +455,6 @@ export default function ChetakChatInterface() {
 
   useEffect(() => {
     checkHealth();
-    ensureSilentSynthesisRuntime();
     const timer = setInterval(checkHealth, 30000);
     return () => clearInterval(timer);
   }, [checkHealth]);
@@ -771,8 +799,16 @@ export default function ChetakChatInterface() {
       dropMsgIds?: string[];
     }
   ) => {
-    const promptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
+    const rawPromptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
+    const hasAttachedFiles =
+      Boolean(options?.retryAttachmentText || attachment) || researchFindings.length > 0;
+    const promptText =
+      rawPromptText || (hasAttachedFiles ? "Analyze the uploaded file in detail." : "");
     if (!promptText || isStreaming || !activeSession) return;
+
+    const savedInputBeforeSend = overridePrompt === undefined ? input : null;
+    const savedAttachmentBeforeSend =
+      options?.retryAttachmentText === undefined ? attachment : null;
 
     const effectiveMode = overrideMode || mode;
     if (overrideMode) setMode(overrideMode);
@@ -961,26 +997,6 @@ export default function ChetakChatInterface() {
         }
       };
 
-      // Skip browser-only synthesis for Research AI & Find Journal so the server 4-Agent pipeline, Springer format & Canvas run
-      const refined =
-        effectiveMode !== "research" && effectiveMode !== "find_journal"
-          ? await streamChetakScientificRefinement({
-              messages: [...priorMessages, { role: "user", content: promptText }],
-              mode: effectiveMode as "general" | "research" | "document" | "math_code",
-              groundingContext: effectiveGroundingText,
-              signal: controller.signal,
-              onChunk: (nextAcc) => {
-                accumulated = nextAcc;
-                updateAssistantText(nextAcc);
-              },
-            })
-          : { ok: false, text: "" };
-
-      if (refined.ok && refined.text.trim().length > 0) {
-        await verifyWithLocalSymPy(refined.text);
-        return;
-      }
-
       if (controller.signal.aborted) {
         return;
       }
@@ -1015,6 +1031,7 @@ export default function ChetakChatInterface() {
           const chunkRes = await fetch("/api/chetak/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            credentials: "include",
             signal: controller.signal,
             body: JSON.stringify({
               messages: [{ role: "user", content: chunks[c] }],
@@ -1094,6 +1111,7 @@ export default function ChetakChatInterface() {
       let response = await fetch("/api/chetak/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         signal: controller.signal,
         body: JSON.stringify({
           messages: [...priorMessages, { role: "user", content: promptText }],
@@ -1116,6 +1134,7 @@ export default function ChetakChatInterface() {
           response = await fetch("/api/chetak/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            credentials: "include",
             signal: controller.signal,
             body: JSON.stringify({
               messages: [...priorMessages, { role: "user", content: promptText }],
@@ -1137,6 +1156,8 @@ export default function ChetakChatInterface() {
       if (!response.ok || !response.body) {
         const errJson = await response.json().catch(() => ({}));
         if (response.status === 403 || errJson?.code === "PLAN_UPGRADE_REQUIRED") {
+          if (savedInputBeforeSend !== null) setInput(savedInputBeforeSend);
+          if (savedAttachmentBeforeSend) setAttachment(savedAttachmentBeforeSend);
           const upgradeMsg =
             errJson?.error ||
             "Chetak 1.2 requires a Pro (₹149) or Ultra (₹199) plan. Upgrade to unlock Chetak 1.2.";
@@ -1157,6 +1178,8 @@ export default function ChetakChatInterface() {
           return;
         }
         if (response.status === 429 || errJson?.code === "USAGE_LIMIT_REACHED") {
+          if (savedInputBeforeSend !== null) setInput(savedInputBeforeSend);
+          if (savedAttachmentBeforeSend) setAttachment(savedAttachmentBeforeSend);
           const limitMsg = errJson?.error || "Chetak usage limit reached. Please wait a moment and try again.";
           setUsageLimitModal(limitMsg);
           setSessions((prev) =>
@@ -1429,6 +1452,7 @@ export default function ChetakChatInterface() {
               const contRes = await fetch("/api/chetak/chat", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
+                credentials: "include",
                 signal: controller.signal,
                 body: JSON.stringify({
                   messages: [
@@ -1610,9 +1634,14 @@ export default function ChetakChatInterface() {
       const chunks = splitDocumentIntoChunks(strippedText, 1400);
       const totalChunks = chunks.length;
       const humanizedParts: string[] = [];
+      let succeededChunks = 0;
+      let hitLimitOrAborted = false;
 
       for (let i = 0; i < totalChunks; i++) {
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted) {
+          hitLimitOrAborted = true;
+          break;
+        }
         const chunkText = chunks[i];
         const expectedTokens = getTokensInChunk(chunkText);
 
@@ -1627,10 +1656,12 @@ export default function ChetakChatInterface() {
         const res = await fetch("/api/chetak/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "include",
           signal: controller.signal,
           body: JSON.stringify({
             messages: [{ role: "user", content: chunkText }],
             mode: "research",
+            model_tier: modelTier,
             stream: false,
             max_tokens: 16384,
             humanize: true,
@@ -1647,6 +1678,7 @@ export default function ChetakChatInterface() {
         });
 
         if (res.status === 429) {
+          hitLimitOrAborted = true;
           const err = await res.json().catch(() => ({}));
           setUsageLimitModal(err?.error || "Chetak usage limit reached. Please wait a moment and try again.");
           break;
@@ -1657,6 +1689,7 @@ export default function ChetakChatInterface() {
         }
         const data = await res.json();
         const rawRewritten = String(data?.choices?.[0]?.message?.content || "").trim();
+        if (rawRewritten) succeededChunks += 1;
         const restored = restoreImagesFromLlm(rawRewritten || chunkText, imageMap, expectedTokens);
         humanizedParts.push(restored);
 
@@ -1670,6 +1703,10 @@ export default function ChetakChatInterface() {
         }
       }
 
+      if (succeededChunks === 0 && !hitLimitOrAborted) {
+        alert("Humanizer is temporarily unavailable right now. Your original text is unchanged — please try again shortly.");
+        return;
+      }
       if (humanizedParts.length === 0) return;
       const finalDoc = [
         ...humanizedParts,
@@ -1711,16 +1748,8 @@ export default function ChetakChatInterface() {
     if (!prevUser || prevUser.role !== "user") return;
     const promptToRetry = prevUser.content;
     const modeToRetry = prevUser.mode || mode;
-
-    // Trim messages before retrying
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === activeSession.id
-          ? { ...s, messages: s.messages.slice(0, assistantMsgIndex - 1) }
-          : s
-      )
-    );
-    setTimeout(() => sendMessage(promptToRetry, modeToRetry), 50);
+    const dropMsgIds = activeSession.messages.slice(assistantMsgIndex - 1).map((m) => m.id);
+    sendMessage(promptToRetry, modeToRetry, { dropMsgIds });
   };
 
   const exportFullConversation = (format: ExportFormat) => {
@@ -1916,13 +1945,23 @@ export default function ChetakChatInterface() {
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 text-xs">
-          <Link
-            href="/"
-            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Main Site
-          </Link>
+          {isChetakSubdomain ? (
+            <a
+              href="https://anantalabsindia.org/"
+              className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Main Site
+            </a>
+          ) : (
+            <Link
+              href="/"
+              className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Main Site
+            </Link>
+          )}
           <Link
             href="/research"
             className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
@@ -2817,7 +2856,7 @@ export default function ChetakChatInterface() {
                 <button
                   type="button"
                   onClick={() => sendMessage()}
-                  disabled={!input.trim()}
+                  disabled={!input.trim() && !attachment && researchFindings.length === 0}
                   className="p-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 font-semibold transition shrink-0 shadow-sm"
                   title="Send message"
                 >

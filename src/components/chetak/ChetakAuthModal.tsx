@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { X, Mail, Lock, User, LogOut, AlertCircle } from "lucide-react";
 
 export interface ChetakPublicUser {
@@ -61,6 +61,16 @@ export default function ChetakAuthModal({
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [googleHref, setGoogleHref] = useState("/api/chetak/auth/google");
+
+  useEffect(() => {
+    if (!open) return;
+    setTab(initialMode === "register" ? "register" : "login");
+    setError(null);
+    if (typeof window !== "undefined") {
+      setGoogleHref(`/api/chetak/auth/google?next=${encodeURIComponent(window.location.href)}`);
+    }
+  }, [open, initialMode]);
 
   if (!open) return null;
 
@@ -75,6 +85,7 @@ export default function ChetakAuthModal({
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(tab === "register" ? { name, email, password } : { email, password }),
       });
       const data = await res.json();
@@ -82,6 +93,9 @@ export default function ChetakAuthModal({
         setError(data?.error || "Authentication failed.");
         return;
       }
+      try {
+        localStorage.setItem("chetak_auth_sync", String(Date.now()));
+      } catch {}
       onAuthSuccess(data.user, data.usage);
       onClose();
     } catch {
@@ -94,7 +108,13 @@ export default function ChetakAuthModal({
   const handleLogoutClick = async () => {
     setLoading(true);
     try {
-      await fetch("/api/chetak/auth/logout", { method: "POST" });
+      await fetch("/api/chetak/auth/logout", {
+        method: "POST",
+        credentials: "include",
+      });
+      try {
+        localStorage.setItem("chetak_auth_sync", String(Date.now()));
+      } catch {}
       onLogout();
       onClose();
     } finally {
@@ -245,7 +265,7 @@ export default function ChetakAuthModal({
 
               {/* Continue with Google OAuth Button */}
               <a
-                href="/api/chetak/auth/google"
+                href={googleHref}
                 className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm flex items-center justify-center gap-2.5 transition shadow-sm"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24">

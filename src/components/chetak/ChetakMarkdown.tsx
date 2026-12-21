@@ -231,14 +231,81 @@ const EPISTEMIC_STYLES: Record<string, string> = {
   "[AI-INFERRED RESEARCH OPPORTUNITY]": "bg-violet-500/15 text-violet-300 border-violet-500/30",
 };
 
+function looksLikeCurrencyOrProse(inner: string): boolean {
+  const s = inner.trim();
+  if (!s) return true;
+  if (/^\s|\s$/.test(inner)) return true;
+  const hasMathSyntax = /[\\^_=+\-*/{}()<>|]/.test(s);
+  if (hasMathSyntax) return false;
+  // Plain currency amount like "2,500 USD", "100 or 200", "50 to 100"
+  if (/^\d[\d,.\s]*(?:USD|INR|EUR|GBP|CAD|AUD|billion|million|thousand|crore|lakh|per\b|\bor\b|\bto\b|\band\b|\bfor\b)?/i.test(s) && /[a-zA-Z]{2,}/.test(s)) {
+    return true;
+  }
+  // Multiple plain words with no math operators
+  if (s.split(/\s+/).length >= 3 && /^[A-Za-z0-9,.;:'"\s%]+$/.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+function splitMarkdownTableRow(row: string): string[] {
+  const trimmed = row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  const cells: string[] = [];
+  let buf = "";
+  let inMath = false;
+  let inCode = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    const next = trimmed[i + 1];
+    if (ch === "\\" && next === "|") {
+      buf += "|";
+      i++;
+      continue;
+    }
+    if (ch === "`" && !inMath) {
+      inCode = !inCode;
+      buf += ch;
+      continue;
+    }
+    if (ch === "$" && !inCode) {
+      inMath = !inMath;
+      buf += ch;
+      continue;
+    }
+    if (ch === "|" && !inMath && !inCode) {
+      cells.push(buf.trim());
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  cells.push(buf.trim());
+  return cells;
+}
+
 function renderInline(text: string): React.ReactNode[] {
-  // Tokenize inline math \(...\), $...$, epistemic tags, **bold**, `code`, *italic*, and clickable https:// URLs
+  // Tokenize inline math \(...\), $...$, markdown links [label](url), epistemic tags, **bold**, `code`, *italic*, and bare https:// URLs
   const pattern =
-    /(\\\([\s\S]+?\\\)|(?<!\$)\$(?!\$)[^$\n]+?(?<!\$)\$(?!\$)|\[(?:VERIFIED FACT|THEORETICAL INTERPRETATION|EXPLORATORY HYPOTHESIS|REPORTED LITERATURE GAP|AI-INFERRED RESEARCH OPPORTUNITY)\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|https?:\/\/[^\s<>)]+)/g;
+    /(\\\([\s\S]+?\\\)|(?<!\$)\$(?!\$|\s)[^$\n]*?(?<!\$|\s)\$(?!\$)|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\[(?:VERIFIED FACT|THEORETICAL INTERPRETATION|EXPLORATORY HYPOTHESIS|REPORTED LITERATURE GAP|AI-INFERRED RESEARCH OPPORTUNITY)\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|https?:\/\/[^\s<>)]+)/g;
 
   const parts = text.split(pattern);
   return parts.map((part, idx) => {
     if (!part) return null;
+
+    const mdLinkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (mdLinkMatch) {
+      return (
+        <a
+          key={idx}
+          href={mdLinkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-sky-400 hover:text-sky-300 underline decoration-sky-500/40 underline-offset-2 break-words transition"
+        >
+          {mdLinkMatch[1]}
+        </a>
+      );
+    }
 
     if (/^https?:\/\//.test(part)) {
       const cleanUrl = part.replace(/[.,;]+$/, "");
@@ -280,11 +347,15 @@ function renderInline(text: string): React.ReactNode[] {
     }
 
     if (part.startsWith("$") && part.endsWith("$") && part.length > 2) {
+      const inner = part.slice(1, -1);
+      if (looksLikeCurrencyOrProse(inner)) {
+        return <React.Fragment key={idx}>{part}</React.Fragment>;
+      }
       return (
         <span
           key={idx}
           className="inline-block align-middle mx-0.5"
-          dangerouslySetInnerHTML={{ __html: renderKatex(part.slice(1, -1), false) }}
+          dangerouslySetInnerHTML={{ __html: renderKatex(inner, false) }}
         />
       );
     }
@@ -362,41 +433,68 @@ const ChetakMarkdown = React.memo(function ChetakMarkdown({ content }: ChetakMar
       continue;
     }
 
-    // Block math $$...$$ or \[...\]
+    // Block math $$...$$ or \[...\] (with optional trailing equation number like (2) or (3a))
     if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
       const isBracket = trimmed.startsWith("\\[");
       const closeDelim = isBracket ? "\\]" : "$$";
       const openLen = 2;
 
-      if (trimmed.endsWith(closeDelim) && trimmed.length > 4) {
-        const tex = trimmed.slice(openLen, -closeDelim.length);
+      const singleMatch = isBracket
+        ? trimmed.match(/^\\\[(.+?)\\\]\s*(\(\d+(?:\.\d+)?[a-z]?\))?$/)
+        : trimmed.match(/^\$\$(.+?)\$\$\s*(\(\d+(?:\.\d+)?[a-z]?\))?$/);
+
+      if (singleMatch) {
+        const tex = singleMatch[1];
+        const eqNum = singleMatch[2];
         elements.push(
           <div
             key={`math-${i}`}
-            className="my-3 py-2.5 px-4 rounded-xl bg-slate-900/70 border border-slate-800 overflow-x-auto text-center text-sky-100"
-            dangerouslySetInnerHTML={{ __html: renderKatex(tex, true) }}
-          />
+            className="my-3 py-2.5 px-4 rounded-xl bg-slate-900/70 border border-slate-800 overflow-x-auto flex items-center gap-3 text-sky-100"
+          >
+            <div
+              className="flex-1 text-center min-w-0"
+              dangerouslySetInnerHTML={{ __html: renderKatex(tex, true) }}
+            />
+            {eqNum && (
+              <span className="shrink-0 font-mono text-xs text-slate-400">{eqNum}</span>
+            )}
+          </div>
         );
         i++;
         continue;
       }
 
       const mathLines: string[] = [trimmed.slice(openLen)];
+      let eqNum: string | undefined;
       i++;
-      while (i < lines.length && !lines[i].trim().includes(closeDelim)) {
+      while (i < lines.length) {
+        const curTrim = lines[i].trim();
+        const closeIdx = curTrim.indexOf(closeDelim);
+        if (closeIdx !== -1) {
+          const beforeClose = curTrim.slice(0, closeIdx);
+          const afterClose = curTrim.slice(closeIdx + closeDelim.length).trim();
+          if (beforeClose) mathLines.push(beforeClose);
+          const numMatch = afterClose.match(/^\(\d+(?:\.\d+)?[a-z]?\)$/);
+          if (numMatch) eqNum = numMatch[0];
+          i++;
+          break;
+        }
         mathLines.push(lines[i]);
-        i++;
-      }
-      if (i < lines.length) {
-        mathLines.push(lines[i].trim().replace(closeDelim, ""));
         i++;
       }
       elements.push(
         <div
           key={`mathblk-${i}`}
-          className="my-3 py-2.5 px-4 rounded-xl bg-slate-900/70 border border-slate-800 overflow-x-auto text-center text-sky-100"
-          dangerouslySetInnerHTML={{ __html: renderKatex(mathLines.join("\n"), true) }}
-        />
+          className="my-3 py-2.5 px-4 rounded-xl bg-slate-900/70 border border-slate-800 overflow-x-auto flex items-center gap-3 text-sky-100"
+        >
+          <div
+            className="flex-1 text-center min-w-0"
+            dangerouslySetInnerHTML={{ __html: renderKatex(mathLines.join("\n"), true) }}
+          />
+          {eqNum && (
+            <span className="shrink-0 font-mono text-xs text-slate-400">{eqNum}</span>
+          )}
+        </div>
       );
       continue;
     }
@@ -408,16 +506,8 @@ const ChetakMarkdown = React.memo(function ChetakMarkdown({ content }: ChetakMar
         tableLines.push(lines[i].trim());
         i++;
       }
-      const headers = tableLines[0]
-        .replace(/^\||\|$/g, "")
-        .split("|")
-        .map((c) => c.trim());
-      const bodyRows = tableLines.slice(2).map((row) =>
-        row
-          .replace(/^\||\|$/g, "")
-          .split("|")
-          .map((c) => c.trim())
-      );
+      const headers = splitMarkdownTableRow(tableLines[0]);
+      const bodyRows = tableLines.slice(2).map((row) => splitMarkdownTableRow(row));
 
       elements.push(
         <div key={`tbl-${i}`} className="my-4 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50">
@@ -555,13 +645,14 @@ const ChetakMarkdown = React.memo(function ChetakMarkdown({ content }: ChetakMar
     }
 
     if (/^\d+\.\s+/.test(trimmed)) {
+      const startNum = parseInt(trimmed.match(/^(\d+)\.\s+/)?.[1] || "1", 10);
       const listItems: string[] = [];
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
         listItems.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
         i++;
       }
       elements.push(
-        <ol key={`ol-${i}`} className="my-2.5 space-y-1.5 list-decimal pl-5 text-slate-200">
+        <ol key={`ol-${i}`} start={startNum} className="my-2.5 space-y-1.5 list-decimal pl-5 text-slate-200">
           {listItems.map((li, lIdx) => (
             <li key={lIdx} className="leading-relaxed">
               {renderInline(li)}

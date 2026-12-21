@@ -4,12 +4,25 @@ import {
   buildQ1SystemPrompt,
   formatVerifiedReferencesMarkdown,
   runMultiAgentContextGathering,
+  runPlannerAgent,
 } from "@/lib/chetakAgents";
 import { VerifiedSource, formatSourcesForPrompt } from "@/lib/chetakWebSearch";
 import { buildManuscriptPartPlan, ManuscriptPartSpec } from "@/lib/chetakChunker";
 import { getAuthenticatedUser, readSignedUsageCookie, setSignedUsageCookie } from "@/lib/chetakAuth";
-import { getDailyUsageCount, getTodayUtcDate, incrementDailyUsageCount, isUnlimitedEmail } from "@/lib/chetakDb";
-import { getEffectivePlanId, getNextWindowResetIso, getPlanConfig, getUsageWindowKey } from "@/lib/chetakPlans";
+import {
+  getDailyUsageCount,
+  getTodayUtcDate,
+  hasPersistentChetakDb,
+  incrementDailyUsageCount,
+  isUnlimitedEmail,
+} from "@/lib/chetakDb";
+import {
+  getEffectivePlanId,
+  getGuestDailyLimit,
+  getNextWindowResetIso,
+  getPlanConfig,
+  getUsageWindowKey,
+} from "@/lib/chetakPlans";
 import {
   formatNeuralCoordinationContext,
   predictWithNeuralEngine,
@@ -83,7 +96,110 @@ function sseManuscriptPlanEvent(
   })}\n\n`;
 }
 
-type PipeResult = { ok: boolean; rateLimited?: boolean };
+type PipeResult = { ok: boolean; rateLimited?: boolean; payloadTooLarge?: boolean };
+
+/**
+ * Stateful streaming filter that strips `<think>...</think>` blocks even when
+ * split across arbitrary SSE chunk boundaries, while passing normal text through immediately.
+ */
+function createThinkTagFilter(onCleanDelta: (text: string) => void) {
+  const OPEN_TAG = "<think>";
+  const CLOSE_TAG = "</think>";
+  let buffer = "";
+  let inThink = false;
+
+  const findPartialSuffixLen = (str: string, tag: string): number => {
+    const maxLen = Math.min(str.length, tag.length - 1);
+    for (let len = maxLen; len > 0; len--) {
+      if (tag.startsWith(str.slice(-len))) return len;
+    }
+    return 0;
+  };
+
+  return {
+    push(chunk: string) {
+      if (!chunk) return;
+      buffer += chunk;
+      while (buffer.length > 0) {
+        if (inThink) {
+          const closeIdx = buffer.indexOf(CLOSE_TAG);
+          if (closeIdx === -1) {
+            const keep = findPartialSuffixLen(buffer, CLOSE_TAG);
+            buffer = keep > 0 ? buffer.slice(-keep) : "";
+            return;
+          }
+          buffer = buffer.slice(closeIdx + CLOSE_TAG.length);
+          inThink = false;
+        } else {
+          const openIdx = buffer.indexOf(OPEN_TAG);
+          if (openIdx === -1) {
+            const keep = findPartialSuffixLen(buffer, OPEN_TAG);
+            const emitLen = buffer.length - keep;
+            if (emitLen > 0) {
+              onCleanDelta(buffer.slice(0, emitLen));
+              buffer = buffer.slice(emitLen);
+            }
+            return;
+          }
+          if (openIdx > 0) {
+            onCleanDelta(buffer.slice(0, openIdx));
+          }
+          buffer = buffer.slice(openIdx + OPEN_TAG.length);
+          inThink = true;
+        }
+      }
+    },
+    flush() {
+      if (!inThink && buffer.length > 0) {
+        onCleanDelta(buffer);
+      }
+      buffer = "";
+      inThink = false;
+    },
+  };
+}
+
+function buildCompactMessages(
+  messages: Msg[],
+  sysPrompt: string,
+  groundingText: string,
+  evidenceText: string,
+  maxTurns: number,
+  maxGrounding: number,
+  maxEvidence: number
+): Msg[] {
+  const formatted: Msg[] = [{ role: "system", content: sysPrompt }];
+  const recent = messages.slice(-maxTurns);
+  const compactGrounding =
+    groundingText.length > maxGrounding
+      ? `${groundingText.slice(0, Math.floor(maxGrounding * 0.75))}\n\n[...middle of document condensed for this engine...]\n\n${groundingText.slice(-Math.floor(maxGrounding * 0.25))}`
+      : groundingText;
+  const compactEvidence = evidenceText.slice(0, maxEvidence);
+
+  recent.forEach((m, idx) => {
+    let content = String(m.content || "").trim();
+    if (m.role === "assistant" && content.length > 2500) {
+      content = `${content.slice(0, 1700)}\n\n[...truncated for context budget...]\n\n${content.slice(-600)}`;
+    }
+    if (idx === recent.length - 1 && m.role === "user") {
+      const extras: string[] = [];
+      if (compactGrounding.trim()) {
+        extras.push(`<attached_user_document>\n${compactGrounding.trim()}\n</attached_user_document>`);
+      }
+      if (compactEvidence.trim()) {
+        extras.push(
+          `<live_web_and_literature_evidence>\n${compactEvidence.trim()}\n</live_web_and_literature_evidence>\nUse the verified sources above to ground your answer at Q1 peer-reviewed journal depth and cite them inline as [S1], [S2], etc.`
+        );
+      }
+      if (extras.length > 0) {
+        content = `${content}\n\n${extras.join("\n\n")}`;
+      }
+    }
+    formatted.push({ role: m.role, content });
+  });
+
+  return formatted;
+}
 
 function buildFinalMessages(
   messages: Msg[],
@@ -130,6 +246,13 @@ async function pipeOpenAICompatible(
   if (!apiKey) return { ok: false };
   const controller = new AbortController();
   let gotFirstToken = false;
+  let emitted = false;
+  const thinkFilter = createThinkTagFilter((cleanText) => {
+    if (cleanText.length > 0) {
+      emitted = true;
+      onDelta(cleanText);
+    }
+  });
   const firstTokenTimer = setTimeout(() => {
     if (!gotFirstToken) controller.abort();
   }, options?.firstTokenMs ?? 26000);
@@ -153,13 +276,18 @@ async function pipeOpenAICompatible(
     });
     if (!res.ok || !res.body) {
       clearTimeout(firstTokenTimer);
-      return { ok: false, rateLimited: res.status === 429 || res.status === 402 };
+      const errSnippet = await res.text().catch(() => "");
+      console.warn("[Chetak Upstream]", model, res.status, errSnippet.slice(0, 200));
+      return {
+        ok: false,
+        rateLimited: res.status === 429 || res.status === 402,
+        payloadTooLarge: res.status === 413,
+      };
     }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
-    let emitted = false;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -186,19 +314,20 @@ async function pipeOpenAICompatible(
               gotFirstToken = true;
               clearTimeout(firstTokenTimer);
             }
-            emitted = true;
-            onDelta(delta);
+            thinkFilter.push(delta);
           }
         } catch {
           // ignore partial frame
         }
       }
     }
+    thinkFilter.flush();
     clearTimeout(firstTokenTimer);
     return { ok: emitted };
   } catch {
+    thinkFilter.flush();
     clearTimeout(firstTokenTimer);
-    return { ok: false };
+    return { ok: emitted, rateLimited: false };
   }
 }
 
@@ -424,15 +553,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const guestLimit = Math.max(1, Number(process.env.CHETAK_GUEST_DAILY_LIMIT || "10"));
+    const guestLimit = getGuestDailyLimit();
     const accountCreditLimit = isUnlimitedAccount ? 999999 : authUser ? planCfg.credits : guestLimit;
     const windowMinutes = authUser ? planCfg.windowMinutes : 24 * 60;
     const usageWindowKey = getUsageWindowKey(windowMinutes);
     const todayUtc = getTodayUtcDate();
+    const persistentDb = hasPersistentChetakDb();
 
     const dbUsed = await getDailyUsageCount(accountKey, usageWindowKey);
     const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
-    const currentUsed = Math.max(dbUsed, cookieUsed);
+    const currentUsed = persistentDb ? dbUsed : Math.max(dbUsed, cookieUsed);
     if (!isContinuation && !isUnlimitedAccount && currentUsed >= accountCreditLimit) {
       const limitMsg = authUser
         ? `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade to Pro (₹149 — 100 credits / 3 hrs) or Ultra (₹199 — 220 credits / 1.5 hrs) for higher credits and faster renewal.`
@@ -597,16 +727,25 @@ export async function POST(req: NextRequest) {
         : baseSysPrompt;
       const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", effectiveEvidence);
       const groundingText = String(grounding_context || "");
-      // Compact payload for small-window free providers (keeps head + tail of the attached document)
-      const compactFormatted =
-        groundingText.length > COMPACT_GROUNDING_CHARS
-          ? buildFinalMessages(
-              messages,
-              sysPrompt,
-              `${groundingText.slice(0, Math.floor(COMPACT_GROUNDING_CHARS * 0.75))}\n\n[...middle of document condensed for this engine...]\n\n${groundingText.slice(-Math.floor(COMPACT_GROUNDING_CHARS * 0.25))}`,
-              effectiveEvidence.slice(0, 6000)
-            )
-          : formatted;
+      // Compact payload for small-window free providers (keeps head + tail of attached document & trims long history)
+      const compactFormatted = buildCompactMessages(
+        messages,
+        sysPrompt,
+        groundingText,
+        effectiveEvidence,
+        14,
+        COMPACT_GROUNDING_CHARS,
+        6000
+      );
+      const ultraCompactFormatted = buildCompactMessages(
+        messages,
+        sysPrompt,
+        groundingText,
+        effectiveEvidence,
+        4,
+        5000,
+        2500
+      );
 
       let fullOutput = "";
       const collectDelta = (chunk: string) => {
@@ -661,22 +800,52 @@ export async function POST(req: NextRequest) {
 
       // Chetak 1.1: Groq ONLY (also serves as failover if Chetak 1.2 NVIDIA is unavailable)
       if (!succeeded && GROQ_API_KEY) {
-        const groqModels = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+        const isDeepTask =
+          plan.taskType === "math_derivation" ||
+          plan.taskType === "full_scientific_paper" ||
+          plan.taskType === "paper_section_part";
+        const groqSpecs: Array<{
+          id: string;
+          maxTokens: number;
+          reasoningEffort?: "low" | "medium";
+        }> = [
+          { id: "openai/gpt-oss-120b", maxTokens: 16384, reasoningEffort: isDeepTask ? "medium" : "low" },
+          { id: "qwen/qwen3.8-27b", maxTokens: 16384 },
+          { id: "openai/gpt-oss-20b", maxTokens: 16384, reasoningEffort: "low" },
+        ];
         for (let pass = 0; pass < 2 && !succeeded; pass++) {
           if (pass > 0) {
             // Brief backoff for cold-start / transient upstream 5xx before retrying Groq once
             await new Promise((r) => setTimeout(r, 1200));
           }
-          for (const groqModel of groqModels) {
-            const res = await pipeOpenAICompatible(
+          for (const spec of groqSpecs) {
+            const modelMaxTokens = Math.min(effectiveMaxTokens, spec.maxTokens);
+            const extraBody = spec.reasoningEffort
+              ? { reasoning_effort: spec.reasoningEffort }
+              : undefined;
+            let res = await pipeOpenAICompatible(
               "https://api.groq.com/openai/v1/chat/completions",
               GROQ_API_KEY,
-              groqModel,
+              spec.id,
               compactFormatted,
-              Math.min(effectiveMaxTokens, 32768),
+              modelMaxTokens,
               temperature,
-              collectDelta
+              collectDelta,
+              { extraBody }
             );
+            // If Groq rejects with HTTP 413 (TPM/payload too large), immediately retry with ultra-compact payload
+            if (!res.ok && res.payloadTooLarge) {
+              res = await pipeOpenAICompatible(
+                "https://api.groq.com/openai/v1/chat/completions",
+                GROQ_API_KEY,
+                spec.id,
+                ultraCompactFormatted,
+                Math.min(modelMaxTokens, 8192),
+                temperature,
+                collectDelta,
+                { extraBody }
+              );
+            }
             if (res.rateLimited) anyRateLimited = true;
             if (res.ok) { succeeded = true; break; }
           }
@@ -919,11 +1088,28 @@ export async function POST(req: NextRequest) {
         open_canvas: Boolean(openedCanvasTitle),
         usage: usagePayload,
       });
-      if (!isContinuation) {
-        setSignedUsageCookie(resJson, accountKey, usageWindowKey, nextUsed);
+      if (!isContinuation && !isUnlimitedAccount && !persistentDb) {
+        setSignedUsageCookie(resJson, accountKey, usageWindowKey, nextUsed, req);
       }
       return resJson;
     }
+
+    const precheckPlan = runPlannerAgent(
+      String(lastUserPrompt),
+      mode,
+      hasAttachment,
+      turnCount,
+      Boolean(is_humanize_request),
+      fullConversationText,
+      String(model_tier || "chetak-1.1"),
+      Boolean(skip_diagrams),
+      {
+        primaryTopic: firstUserPrompt || String(lastUserPrompt),
+        groundingContext: String(grounding_context || ""),
+        partInfo: typedPartInfo,
+        editChunkInfo: typedEditChunk,
+      }
+    );
 
     const encoder = new TextEncoder();
     const sseStream = new ReadableStream<Uint8Array>({
@@ -970,8 +1156,8 @@ export async function POST(req: NextRequest) {
         Connection: "keep-alive",
       },
     });
-    if (!isContinuation) {
-      setSignedUsageCookie(sseRes, accountKey, usageWindowKey, nextUsed);
+    if (!isContinuation && !persistentDb && !isUnlimitedAccount && !precheckPlan.diagramRequiresUpgrade) {
+      setSignedUsageCookie(sseRes, accountKey, usageWindowKey, nextUsed, req);
     }
     return sseRes;
   } catch (err: unknown) {

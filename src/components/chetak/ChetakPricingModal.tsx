@@ -91,6 +91,7 @@ export default function ChetakPricingModal({
       const orderRes = await fetch("/api/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ plan: planId, currency: "INR" }),
       });
       const orderData = await orderRes.json().catch(() => ({}));
@@ -141,6 +142,7 @@ export default function ChetakPricingModal({
             const verifyRes = await fetch("/api/verify-payment", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
+              credentials: "include",
               body: JSON.stringify({
                 razorpay_order_id: paymentResponse.razorpay_order_id,
                 razorpay_payment_id: paymentResponse.razorpay_payment_id,

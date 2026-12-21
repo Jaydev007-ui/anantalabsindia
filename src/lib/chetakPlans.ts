@@ -115,6 +115,14 @@ export function getUsageWindowKey(windowMinutes: number, nowMs = Date.now()): st
   return `w${safeMin}:${bucket}`;
 }
 
+export const DEFAULT_GUEST_DAILY_LIMIT = 10;
+
+export function getGuestDailyLimit(): number {
+  const raw = Number(process.env.CHETAK_GUEST_DAILY_LIMIT || DEFAULT_GUEST_DAILY_LIMIT);
+  if (!Number.isFinite(raw) || raw < 1) return DEFAULT_GUEST_DAILY_LIMIT;
+  return Math.max(1, Math.floor(raw));
+}
+
 export function getNextWindowResetIso(windowMinutes: number, nowMs = Date.now()): string {
   const safeMin = Math.max(1, Math.round(windowMinutes));
   const windowMs = safeMin * 60 * 1000;

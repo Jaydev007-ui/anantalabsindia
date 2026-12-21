@@ -195,6 +195,32 @@ export function runPlannerAgent(
     domain = "Pure & Applied Mathematics";
   }
 
+  // Dedicated Humanizer rewrite task (must run before editChunkInfo check so Humanize isn't hijacked)
+  if (isHumanizeRequest) {
+    return {
+      domain,
+      taskType: "humanize_rewrite",
+      needsWebSearch: false,
+      includeConferences: false,
+      needsMathAudit: false,
+      wantsReferences: false,
+      wantsDiagrams: false,
+      diagramRequiresUpgrade: false,
+      openCanvas: false,
+      hasUserFindings: true,
+      requestedPages: null,
+      requestedWords,
+      requestedIntroWords,
+      requestedRefCount,
+      searchQuery: "",
+      requiredSections: [
+        options?.editChunkInfo
+          ? `Humanizing Section Chunk ${options.editChunkInfo.chunkIndex} of ${options.editChunkInfo.totalChunks}`
+          : "Humanized Publication-Grade Rewrite",
+      ],
+    };
+  }
+
   // Dedicated Full-Document Chunk Editing Mode (e.g. 30–100 page paper edits)
   if (options?.editChunkInfo) {
     return {
@@ -236,28 +262,6 @@ export function runPlannerAgent(
       requestedRefCount: requestedRefCount || 20,
       searchQuery: extractSearchQuery(topicSeed),
       requiredSections: [options.partInfo.title],
-    };
-  }
-
-  // Dedicated Humanizer rewrite task
-  if (isHumanizeRequest) {
-    return {
-      domain,
-      taskType: "humanize_rewrite",
-      needsWebSearch: false,
-      includeConferences: false,
-      needsMathAudit: false,
-      wantsReferences: false,
-      wantsDiagrams: false,
-      diagramRequiresUpgrade: false,
-      openCanvas: false,
-      hasUserFindings: true,
-      requestedPages: null,
-      requestedWords,
-      requestedIntroWords,
-      requestedRefCount,
-      searchQuery: "",
-      requiredSections: ["Humanized Publication-Grade Rewrite"],
     };
   }
 
@@ -564,14 +568,20 @@ export function buildQ1SystemPrompt(
 ): string {
   // 1. Humanizer Rewrite Mode (supports chunked up-to-100-page documents with embedded figures)
   if (plan.taskType === "humanize_rewrite") {
+    const chunkLine = options?.editChunkInfo
+      ? `You are humanizing **Section Chunk ${options.editChunkInfo.chunkIndex} of ${options.editChunkInfo.totalChunks}**. Keep section continuity smooth and return ONLY this rewritten chunk.`
+      : "";
     return [
       "You are Chetak AI Academic Humanizer by Ananta Labs India.",
+      chunkLine,
       "Rewrite the provided scientific/technical section so it reads 100% like an authentic, publication-ready human scholar while preserving EVERY fact, number, equation (`$$...$$`, `$...$`), Markdown heading, Markdown table, and citation.",
       "CRITICAL FIGURE & IMAGE PRESERVATION: Whenever you see a token like `[[CHETAK_FIGURE_1]]`, `[[CHETAK_FIGURE_2]]`, etc., keep that EXACT `[[CHETAK_FIGURE_N]]` token in its matching location untouched so all uploaded figures/images remain intact.",
       "Do NOT summarize, truncate, or omit paragraphs — keep the complete length and technical depth of the provided section.",
       ACADEMIC_HUMANIZER_DIRECTIVE,
       "Output ONLY the improved humanized Markdown section cleanly (zero meta-commentary).",
-    ].join("\n\n");
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   // 1B. Full-Length Uploaded Paper / Thesis Editing Chunk Mode (e.g., 30–100 page documents)
@@ -579,7 +589,7 @@ export function buildQ1SystemPrompt(
     const { chunkIndex, totalChunks, editInstruction } = options.editChunkInfo;
     return [
       "You are Chetak AI Manuscript Editor & Revisor by Ananta Labs India.",
-      `You are editing **Section Chunk ${chunkIndex} of ${totalChunks}** of the user's uploaded full-length document inside \`<attached_user_document>\`.`,
+      `You are editing **Section Chunk ${chunkIndex} of ${totalChunks}** of the user's uploaded full-length document provided in the user message (or inside \`<attached_user_document>\`).`,
       `USER EDITING INSTRUCTION: "${editInstruction}"`,
       "STRICT FULL-LENGTH PRESERVATION RULES:",
       "- Return the COMPLETE edited version of THIS section chunk matching the full depth and page length of the original upload — NEVER summarize, condense, or delete content unless the user asked to trim it.",

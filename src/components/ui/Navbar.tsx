@@ -19,6 +19,50 @@ export default function Navbar() {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeSection, setActiveSection] = useState("home");
+  const [loggedInUser, setLoggedInUser] = useState<{ name: string; email: string; avatar?: string | null } | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    const syncAuth = async () => {
+      try {
+        const res = await fetch("/api/chetak/auth/me", {
+          cache: "no-store",
+          credentials: "include",
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!mounted) return;
+        if (data?.authenticated && data?.user) {
+          setLoggedInUser({
+            name: String(data.user.name || data.user.email || "User"),
+            email: String(data.user.email || ""),
+            avatar: data.user.avatar || null,
+          });
+        } else {
+          setLoggedInUser(null);
+        }
+      } catch {
+        // ignore transient network error
+      }
+    };
+
+    syncAuth();
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncAuth();
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === "chetak_auth_sync") syncAuth();
+    };
+    window.addEventListener("pageshow", syncAuth);
+    window.addEventListener("storage", handleStorage);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      mounted = false;
+      window.removeEventListener("pageshow", syncAuth);
+      window.removeEventListener("storage", handleStorage);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -139,6 +183,26 @@ export default function Navbar() {
 
             {/* Desktop & Tablet Header Actions */}
             <div className="flex items-center gap-2 sm:gap-3">
+              {loggedInUser && (
+                <a
+                  href="/chetak"
+                  className="hidden sm:inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-mono text-[10px] sm:text-xs transition-all shadow-xs whitespace-nowrap"
+                  title={`Logged in as ${loggedInUser.email} — Open Chetak AI`}
+                >
+                  {loggedInUser.avatar ? (
+                    <img
+                      src={loggedInUser.avatar}
+                      alt={loggedInUser.name}
+                      className="h-5 w-5 rounded-full object-cover border border-emerald-300 shrink-0"
+                    />
+                  ) : (
+                    <span className="h-5 w-5 rounded-full bg-emerald-600 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                      {loggedInUser.name.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="max-w-[96px] truncate font-semibold">{loggedInUser.name}</span>
+                </a>
+              )}
               {/* Partner With Us Button (hidden on small mobile, visible on tablet and desktop) */}
               <a
                 href="#contact"
@@ -239,6 +303,32 @@ export default function Navbar() {
 
             {/* Quick Action Buttons & Footer Info */}
             <div className="pt-5 pb-8 space-y-3 border-t border-slate-100 mt-4">
+              {loggedInUser && (
+                <a
+                  href="/chetak"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {loggedInUser.avatar ? (
+                      <img
+                        src={loggedInUser.avatar}
+                        alt={loggedInUser.name}
+                        className="h-7 w-7 rounded-full object-cover border border-emerald-300 shrink-0"
+                      />
+                    ) : (
+                      <span className="h-7 w-7 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                        {loggedInUser.name.slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{loggedInUser.name}</div>
+                      <div className="text-[10px] font-mono text-emerald-700 truncate">Signed in • Open Chetak AI</div>
+                    </div>
+                  </div>
+                  <span className="text-emerald-600 font-mono text-xs shrink-0">→</span>
+                </a>
+              )}
               <a
                 href="#contact"
                 onClick={(e) => handleNavClick(e, "#contact")}

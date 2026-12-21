@@ -114,34 +114,137 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
   }
 }
 
-export function setSessionCookie(
-  res: NextResponse,
-  user: Pick<ChetakUser, "id" | "email"> &
-    Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit" | "plan" | "planExpiresAt">>
-): void {
-  const token = createSessionToken(user);
-  res.cookies.set(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: SESSION_MAX_AGE_SEC,
-  });
+export function resolveSharedCookieDomain(req?: NextRequest): string | undefined {
+  const configured = (process.env.CHETAK_COOKIE_DOMAIN || "").trim();
+  if (configured) return configured;
+
+  const rawHost =
+    req?.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    req?.headers.get("host")?.split(",")[0]?.trim() ||
+    req?.nextUrl?.hostname ||
+    "";
+  const hostname = rawHost.split(":")[0].trim().toLowerCase();
+  if (!hostname) return undefined;
+  if (hostname === "anantalabsindia.org" || hostname.endsWith(".anantalabsindia.org")) {
+    return ".anantalabsindia.org";
+  }
+  return undefined;
 }
 
-export function clearSessionCookie(res: NextResponse): void {
-  res.cookies.set(SESSION_COOKIE_NAME, "", {
+export function isSecureCookieRequest(req?: NextRequest): boolean {
+  const rawHost =
+    req?.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    req?.headers.get("host")?.split(",")[0]?.trim() ||
+    req?.nextUrl?.hostname ||
+    "";
+  const hostname = rawHost.split(":")[0].trim().toLowerCase();
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") {
+    return false;
+  }
+
+  const forwardedProto = req?.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const proto = forwardedProto || req?.nextUrl?.protocol?.replace(":", "").toLowerCase();
+  if (proto === "https") return true;
+  if (proto === "http") return false;
+  return process.env.NODE_ENV === "production";
+}
+
+export function getCookieOptions(req?: NextRequest, maxAge?: number) {
+  const domain = resolveSharedCookieDomain(req);
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: isSecureCookieRequest(req),
+    path: "/",
+    ...(domain ? { domain } : {}),
+    ...(maxAge !== undefined ? { maxAge } : {}),
+  };
+}
+
+export function clearCookieEverywhere(res: NextResponse, name: string, req?: NextRequest): void {
+  const secure = isSecureCookieRequest(req);
+  // Clear host-only cookie via Next.js cookie store
+  res.cookies.set(name, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure,
     path: "/",
     maxAge: 0,
   });
+  // Also append raw Set-Cookie to clear shared parent-domain cookie without overwriting host-only entry
+  const domain = resolveSharedCookieDomain(req);
+  if (domain) {
+    res.headers.append(
+      "Set-Cookie",
+      `${name}=; Path=/; Domain=${domain}; Max-Age=0; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`
+    );
+  }
+}
+
+export function resolveSafeReturnUrl(candidate: string | null | undefined, req: NextRequest, fallbackPath = "/chetak"): string {
+  const rawOrigin =
+    req.headers.get("x-forwarded-host")
+      ? `${isSecureCookieRequest(req) ? "https" : "http"}://${req.headers.get("x-forwarded-host")!.split(",")[0].trim()}`
+      : req.nextUrl.origin;
+  const fallback = `${rawOrigin.replace(/\/$/, "")}${fallbackPath.startsWith("/") ? fallbackPath : `/${fallbackPath}`}`;
+  const trimmed = (candidate || "").trim();
+  if (!trimmed) return fallback;
+
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return `${rawOrigin.replace(/\/$/, "")}${trimmed}`;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const reqHostname = (
+      req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+      req.headers.get("host")?.split(",")[0]?.trim() ||
+      req.nextUrl.hostname ||
+      ""
+    )
+      .split(":")[0]
+      .trim()
+      .toLowerCase();
+    const targetHost = parsed.hostname.toLowerCase();
+    const isLocal = targetHost === "localhost" || targetHost === "127.0.0.1" || targetHost === "::1";
+    const allowedHost =
+      targetHost === reqHostname ||
+      targetHost === "anantalabsindia.org" ||
+      targetHost === "www.anantalabsindia.org" ||
+      targetHost === "chetak.anantalabsindia.org";
+    const allowedProto = parsed.protocol === "https:" || (isLocal && parsed.protocol === "http:");
+    if (allowedHost && allowedProto) {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL -> fallback
+  }
+  return fallback;
+}
+
+export function setSessionCookie(
+  res: NextResponse,
+  user: Pick<ChetakUser, "id" | "email"> &
+    Partial<Pick<ChetakUser, "name" | "avatar" | "provider" | "dailyLimit" | "plan" | "planExpiresAt">>,
+  req?: NextRequest
+): void {
+  const token = createSessionToken(user);
+  res.cookies.set(SESSION_COOKIE_NAME, token, getCookieOptions(req, SESSION_MAX_AGE_SEC));
+}
+
+export function clearSessionCookie(res: NextResponse, req?: NextRequest): void {
+  clearCookieEverywhere(res, SESSION_COOKIE_NAME, req);
 }
 
 export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser | null> {
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const payload = verifySessionToken(token);
+  const candidates = req.cookies.getAll(SESSION_COOKIE_NAME);
+  let payload: SessionPayload | null = null;
+  for (const cookie of candidates) {
+    const parsed = verifySessionToken(cookie.value);
+    if (parsed && (!payload || parsed.exp > payload.exp)) {
+      payload = parsed;
+    }
+  }
   if (!payload) return null;
 
   const existing = await findUserById(payload.uid);
@@ -241,32 +344,37 @@ interface UsageCookiePayload {
 }
 
 export function readSignedUsageCookie(req: NextRequest, accountKey: string, todayUtc: string): number {
-  const token = req.cookies.get(USAGE_COOKIE_NAME)?.value;
-  if (!token || !token.includes(".")) return 0;
-  const [encoded, sig] = token.split(".");
-  if (!encoded || !sig) return 0;
-  const expected = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return 0;
-  try {
-    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as UsageCookiePayload;
-    if (parsed.ak !== accountKey || parsed.d !== todayUtc) return 0;
-    return Math.max(0, Number(parsed.c || 0));
-  } catch {
-    return 0;
+  const candidates = req.cookies.getAll(USAGE_COOKIE_NAME);
+  let best = 0;
+  for (const cookie of candidates) {
+    const token = cookie.value;
+    if (!token || !token.includes(".")) continue;
+    const [encoded, sig] = token.split(".");
+    if (!encoded || !sig) continue;
+    const expected = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) continue;
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as UsageCookiePayload;
+      if (parsed.ak !== accountKey || parsed.d !== todayUtc) continue;
+      best = Math.max(best, Math.max(0, Number(parsed.c || 0)));
+    } catch {
+      // skip invalid cookie entry
+    }
   }
+  return best;
 }
 
-export function setSignedUsageCookie(res: NextResponse, accountKey: string, todayUtc: string, count: number): void {
+export function setSignedUsageCookie(
+  res: NextResponse,
+  accountKey: string,
+  todayUtc: string,
+  count: number,
+  req?: NextRequest
+): void {
   const payload: UsageCookiePayload = { ak: accountKey, d: todayUtc, c: count };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
-  res.cookies.set(USAGE_COOKIE_NAME, `${encoded}.${sig}`, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 60 * 60 * 26, // 26 hours (auto-resets on UTC date change)
-  });
+  res.cookies.set(USAGE_COOKIE_NAME, `${encoded}.${sig}`, getCookieOptions(req, 60 * 60 * 26));
 }

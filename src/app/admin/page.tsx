@@ -130,17 +130,59 @@ export default function AdminPage() {
   const [editingPatent, setEditingPatent] = useState<PatentItem | null>(null);
   const [isNewPatent, setIsNewPatent] = useState(false);
 
-  // Restore admin session on load
+  // Restore admin session on load (backend HttpOnly cookie first, silent upgrade from legacy localStorage)
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem("ananta_admin_session") || sessionStorage.getItem("ananta_admin_session");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed && (parsed.passkey === "9099093188" || parsed.passkey)) {
-          setCurrentUser(parsed);
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const res = await fetch("/api/admin/auth/me", {
+          cache: "no-store",
+          credentials: "include",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (active && data?.authenticated && data?.user) {
+            setCurrentUser(data.user);
+            try {
+              localStorage.setItem("ananta_admin_session", JSON.stringify(data.user));
+              sessionStorage.setItem("ananta_admin_session", JSON.stringify(data.user));
+            } catch {}
+            return;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+
+      try {
+        const stored =
+          localStorage.getItem("ananta_admin_session") ||
+          sessionStorage.getItem("ananta_admin_session");
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed?.passkey) {
+            const upgradeRes = await fetch("/api/admin/auth/login", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({ passkey: String(parsed.passkey) }),
+            });
+            if (upgradeRes.ok) {
+              const upgradeData = await upgradeRes.json();
+              if (active && upgradeData?.success && upgradeData?.user) {
+                setCurrentUser(upgradeData.user);
+                return;
+              }
+            }
+            if (active) {
+              setCurrentUser(parsed);
+            }
+          }
+        }
+      } catch {}
+    };
+    restoreSession();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Fetch all live records
@@ -208,7 +250,7 @@ export default function AdminPage() {
     }
   }, [currentUser]);
 
-  // Handle Passkey Login
+  // Handle Passkey Login (sets backend HttpOnly session cookie)
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError("");
@@ -219,39 +261,36 @@ export default function AdminPage() {
       return;
     }
 
-    // Check fixed master passkey for Jaydev Zala
-    if (key === "9099093188") {
-      setCurrentUser(JAYDEV_ADMIN);
-      setPasskeyInput("");
-      try {
-        localStorage.setItem("ananta_admin_session", JSON.stringify(JAYDEV_ADMIN));
-        sessionStorage.setItem("ananta_admin_session", JSON.stringify(JAYDEV_ADMIN));
-      } catch {}
-      return;
-    }
-
-    // Check team members list from server
     try {
-      const res = await fetch("/api/team");
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        const found = json.data.find((m: TeamMember) => m.passkey === key);
-        if (found) {
-          setCurrentUser(found);
-          setPasskeyInput("");
-          try {
-            localStorage.setItem("ananta_admin_session", JSON.stringify(found));
-            sessionStorage.setItem("ananta_admin_session", JSON.stringify(found));
-          } catch {}
-          return;
-        }
+      const res = await fetch("/api/admin/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ passkey: key }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.success && json?.user) {
+        setCurrentUser(json.user);
+        setPasskeyInput("");
+        try {
+          localStorage.setItem("ananta_admin_session", JSON.stringify(json.user));
+          sessionStorage.setItem("ananta_admin_session", JSON.stringify(json.user));
+        } catch {}
+        return;
       }
-    } catch {}
-
-    setLoginError("Invalid Passkey. Please verify your clearance credentials.");
+      setLoginError(json?.error || "Invalid Passkey. Please verify your clearance credentials.");
+    } catch {
+      setLoginError("Network error while verifying credentials. Please try again.");
+    }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/admin/auth/logout", {
+        method: "POST",
+        credentials: "include",
+      });
+    } catch {}
     setCurrentUser(null);
     try {
       localStorage.removeItem("ananta_admin_session");
