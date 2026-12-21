@@ -473,10 +473,16 @@ async function pipeGradioChetakGo(params: {
   const totalTimer = setTimeout(() => controller.abort(), 145000);
   const thinkFilter = createThinkTagFilter(params.onDelta);
 
+  const hfToken = (process.env.HF_TOKEN || "").trim();
+  const gradioHeaders: Record<string, string> = { "Content-Type": "application/json" };
+  if (hfToken) {
+    gradioHeaders["Authorization"] = `Bearer ${hfToken}`;
+  }
+
   try {
     const startRes = await fetch(`${params.baseUrl}/gradio_api/call/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: gradioHeaders,
       signal: controller.signal,
       body: JSON.stringify({
         data: [
@@ -501,9 +507,13 @@ async function pipeGradioChetakGo(params: {
       return false;
     }
 
+    const sseHeaders: Record<string, string> = { Accept: "text/event-stream" };
+    if (hfToken) {
+      sseHeaders["Authorization"] = `Bearer ${hfToken}`;
+    }
     const sseRes = await fetch(`${params.baseUrl}/gradio_api/call/chat/${encodeURIComponent(eventId)}`, {
       method: "GET",
-      headers: { Accept: "text/event-stream" },
+      headers: sseHeaders,
       signal: controller.signal,
     });
     if (!sseRes.ok || !sseRes.body) {
