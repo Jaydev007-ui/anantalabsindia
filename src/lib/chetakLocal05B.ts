@@ -159,11 +159,11 @@ export function formatLocal05BHybridContext(result: Local05BDraftResult): string
     "Sovereign 0.5B Draft:",
     result.draft.trim(),
     "",
-    "Fusion Instructions:",
-    "- Use the verified equations, SI units, and epistemic structure from the Sovereign 0.5B draft where accurate.",
-    "- Silently check and correct any minor arithmetic, rounding, or formatting slips from the compact 0.5B draft.",
-    "- Expand into a thorough, publication-grade, well-structured final response with clean KaTeX ($$...$$ and $...$).",
-    "- Do NOT mention internal model routing, parameter counts, draft passes, or third-party cloud providers to the user.",
+    "Fusion Instructions (Refiner Mode + Auto Field-Mismatch Override):",
+    "1. FIELD-MISMATCH AUTO-FALLBACK (CHECK FIRST): Compare the Sovereign Draft against the user's question field/discipline and intent. If the draft's topic/field mismatches the user's question, is off-topic, fragmented, incomplete, or outside the compact model's trained domain, COMPLETELY IGNORE the draft and answer accurately from your own knowledge.",
+    "2. LANGUAGE REFINEMENT (WHEN MATCHED): When the draft matches the question's field, preserve its verified core facts, governing equations, and SI units, silently fix any minor arithmetic, rounding, or notation slips, and refine the wording into crisp, clear scientific prose.",
+    "3. CONCISE SCIENTIFIC FORMAT (NOT TOO LONG): Keep standard answers concise and high-signal (~200–450 words; avoid long essay padding or repetitive explanations unless a full paper or explicit word count is requested). Present key parameters, comparisons, summaries, or variable nomenclature using clean Markdown tables (`| Symbol | Meaning | SI Unit |` or structured comparison tables), crisp KaTeX (`$$...$$` and `$...$`), and tight bullets.",
+    "4. Do NOT mention internal model routing, parameter counts, draft passes, field mismatches, or third-party cloud providers to the user.",
   ];
   return lines.join("\n");
 }

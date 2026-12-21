@@ -733,6 +733,22 @@ export async function POST(req: NextRequest) {
       });
 
       const isChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
+      const isLongFormRequest =
+        Boolean(activePartInfo) ||
+        Boolean(typedEditChunk) ||
+        plan.taskType === "full_scientific_paper" ||
+        Boolean(plan.requestedWords);
+
+      const chetak12ConciseDirective =
+        isChetak12 && !isLongFormRequest
+          ? [
+              "CHETAK 1.2 CONCISE SCIENTIFIC REFINEMENT MODE:",
+              "- Refine language into crisp, direct, peer-reviewed-quality scientific answers — do NOT write overly long essays or verbose filler.",
+              "- Target ~200–450 words for standard questions (concise, high-signal, complete). Never repeat the same point in both prose and bullets.",
+              "- Prefer structured presentation: include clean Markdown tables (e.g., comparison tables, key parameters, or Variable Nomenclature `| Symbol | Meaning | SI Unit |`), concise bullet points, and KaTeX equations (`$$...$$` / `$...$`) wherever helpful.",
+              "- If any provided sovereign draft mismatches the question's field/domain, is off-topic, or is unreliable, automatically ignore it and answer directly from your own scientific expertise.",
+            ].join("\n")
+          : "";
 
       // Stage 1 (Silent Sovereign Core fused inside Chetak 1.2 Low / Medium / High)
       let local05bGuidanceBlock = "";
@@ -766,6 +782,7 @@ export async function POST(req: NextRequest) {
 
       const sysPrompt = [
         baseSysPrompt,
+        chetak12ConciseDirective,
         neuralGuidanceBlock
           ? `<neural_intelligence_analysis>\n${neuralGuidanceBlock}\n</neural_intelligence_analysis>`
           : "",
@@ -826,6 +843,15 @@ export async function POST(req: NextRequest) {
         // Low/Medium: disable hidden "thinking" so answers start in ~1–3s.
         // High keeps thinking for depth; reasoning tokens count as "alive".
         const isHighTier = model_tier === "chetak-1.2-high";
+        const standardMaxCap =
+          model_tier === "chetak-1.2-low"
+            ? 1200
+            : model_tier === "chetak-1.2-high"
+            ? 2400
+            : 1600;
+        const nvidiaMaxTokens = isLongFormRequest
+          ? Math.min(effectiveMaxTokens, 16384)
+          : Math.min(effectiveMaxTokens, standardMaxCap);
         for (const nvModel of chosenModels) {
           const isUltra = nvModel.includes("ultra");
           const res = await pipeOpenAICompatible(
@@ -833,7 +859,7 @@ export async function POST(req: NextRequest) {
             NVIDIA_API_KEY,
             nvModel,
             formatted,
-            Math.min(effectiveMaxTokens, 16384),
+            nvidiaMaxTokens,
             temperature,
             collectDelta,
             {
