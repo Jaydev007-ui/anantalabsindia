@@ -469,8 +469,8 @@ async function pipeGradioChetakGo(params: {
   let gotFirstToken = false;
   const firstTokenTimer = setTimeout(() => {
     if (!gotFirstToken) controller.abort();
-  }, 25000);
-  const totalTimer = setTimeout(() => controller.abort(), 90000);
+  }, 45000);
+  const totalTimer = setTimeout(() => controller.abort(), 145000);
   const thinkFilter = createThinkTagFilter(params.onDelta);
 
   try {
@@ -482,9 +482,9 @@ async function pipeGradioChetakGo(params: {
         data: [
           params.apiKey || "",
           JSON.stringify(params.localMessages),
-          params.combinedContext || "",
+          (params.combinedContext || "").slice(0, 1800),
           params.temperature,
-          Math.min(params.maxTokens, 1024),
+          Math.min(params.maxTokens, 640),
         ],
       }),
     });
@@ -623,11 +623,15 @@ async function pipeSovereignChetakGo(params: {
 
   // Native Gradio 6 Spaces (*.hf.space) use /gradio_api/call/chat SSE streaming.
   if (baseUrl.includes(".hf.space")) {
+    const compactGradioMessages: Msg[] = [
+      { role: "system", content: params.sysPrompt.slice(0, 1600) },
+      ...params.messages.filter((m) => m.role === "user" || m.role === "assistant").slice(-6),
+    ];
     const gradioOk = await pipeGradioChetakGo({
       baseUrl,
       apiKey: (params.apiKey || "").trim(),
-      localMessages,
-      combinedContext,
+      localMessages: compactGradioMessages,
+      combinedContext: combinedContext.slice(0, 1800),
       temperature: params.temperature,
       maxTokens: params.maxTokens,
       onDelta: params.onDelta,
