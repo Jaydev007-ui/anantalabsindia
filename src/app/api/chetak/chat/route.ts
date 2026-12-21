@@ -170,7 +170,8 @@ function buildCompactMessages(
   evidenceText: string,
   maxTurns: number,
   maxGrounding: number,
-  maxEvidence: number
+  maxEvidence: number,
+  allowCitations = true
 ): Msg[] {
   const formatted: Msg[] = [{ role: "system", content: sysPrompt }];
   const recent = messages.slice(-maxTurns);
@@ -190,7 +191,7 @@ function buildCompactMessages(
       if (compactGrounding.trim()) {
         extras.push(`<attached_user_document>\n${compactGrounding.trim()}\n</attached_user_document>`);
       }
-      if (compactEvidence.trim()) {
+      if (allowCitations && compactEvidence.trim()) {
         extras.push(
           `<live_web_and_literature_evidence>\n${compactEvidence.trim()}\n</live_web_and_literature_evidence>\nUse the verified sources above to ground your answer at Q1 peer-reviewed journal depth and cite them inline as [S1], [S2], etc.`
         );
@@ -209,7 +210,8 @@ function buildFinalMessages(
   messages: Msg[],
   sysPrompt: string,
   groundingContext: string,
-  evidenceBlock: string
+  evidenceBlock: string,
+  allowCitations = true
 ): Msg[] {
   const formatted: Msg[] = [{ role: "system", content: sysPrompt }];
   const recent = messages.slice(-14);
@@ -221,7 +223,7 @@ function buildFinalMessages(
       if (groundingContext.trim()) {
         extras.push(`<attached_user_document>\n${groundingContext.trim().slice(0, 48000)}\n</attached_user_document>`);
       }
-      if (evidenceBlock.trim()) {
+      if (allowCitations && evidenceBlock.trim()) {
         extras.push(
           `<live_web_and_literature_evidence>\n${evidenceBlock.trim()}\n</live_web_and_literature_evidence>\nUse the verified sources above to ground your answer at Q1 peer-reviewed journal depth and cite them inline as [S1], [S2], etc.`
         );
@@ -712,8 +714,10 @@ export async function POST(req: NextRequest) {
         ? Math.min(Math.max(boundedTokens, Math.ceil(plan.requestedWords * 2.2) + 2048), 24576)
         : boundedTokens;
 
-      // Only emit source pills on Part 1 or primary discovery turns (never repeat on Parts 2..N)
-      if (!isContinuation && sources.length > 0 && (plan.wantsReferences || plan.taskType === "find_journal_conference")) {
+      const isGeneralMode = mode === "general";
+
+      // Only emit source pills on Part 1 or primary discovery turns (never in General GPT mode)
+      if (!isGeneralMode && !isContinuation && sources.length > 0 && (plan.wantsReferences || plan.taskType === "find_journal_conference")) {
         onSources(sources);
       }
 
@@ -809,26 +813,29 @@ export async function POST(req: NextRequest) {
       ]
         .filter(Boolean)
         .join("\n\n");
-      const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", effectiveEvidence);
+      const evidenceForPrompt = isGeneralMode ? "" : effectiveEvidence;
+      const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", evidenceForPrompt, !isGeneralMode);
       const groundingText = String(grounding_context || "");
       // Compact payload for small-window free providers (keeps head + tail of attached document & trims long history)
       const compactFormatted = buildCompactMessages(
         messages,
         sysPrompt,
         groundingText,
-        effectiveEvidence,
+        evidenceForPrompt,
         14,
         COMPACT_GROUNDING_CHARS,
-        6000
+        6000,
+        !isGeneralMode
       );
       const ultraCompactFormatted = buildCompactMessages(
         messages,
         sysPrompt,
         groundingText,
-        effectiveEvidence,
+        evidenceForPrompt,
         4,
         5000,
-        2500
+        2500,
+        !isGeneralMode
       );
 
       let fullOutput = "";
@@ -1063,13 +1070,14 @@ export async function POST(req: NextRequest) {
           temperature,
           effectiveMaxTokens,
           grounding_context || "",
-          evidenceBlock,
+          isGeneralMode ? "" : evidenceBlock,
           collectDelta
         );
       }
 
-      // Only append References block on the final part (or single-pass generation)
+      // Only append References block on the final part (never in General GPT mode)
       const shouldAppendReferences =
+        !isGeneralMode &&
         succeeded &&
         plan.wantsReferences &&
         (!activePartInfo || activePartInfo.includeReferences) &&

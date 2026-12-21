@@ -370,7 +370,7 @@ export function runPlannerAgent(
     taskType = "math_derivation";
   }
 
-  const needsWebSearch = shouldAutoSearchWeb(prompt, hasAttachment);
+  const needsWebSearch = mode === "general" ? false : shouldAutoSearchWeb(prompt, hasAttachment);
   const needsMathAudit =
     taskType === "math_derivation" ||
     /\b(equation|formula|derive|math|unit|si|calculate|law|model|theorem)\b/i.test(lower);
@@ -381,7 +381,7 @@ export function runPlannerAgent(
     needsWebSearch,
     includeConferences: taskType === "find_journal_conference",
     needsMathAudit,
-    wantsReferences: explicitlyAsksRefs || taskType === "literature_review",
+    wantsReferences: mode === "general" ? false : explicitlyAsksRefs || taskType === "literature_review",
     wantsDiagrams: wantsDiagrams && isChetak12,
     diagramRequiresUpgrade,
     openCanvas: false,
@@ -738,16 +738,24 @@ export function buildQ1SystemPrompt(
     ? `UNLIMITED WORD-COUNT FULFILLMENT: The user explicitly requested **${plan.requestedWords} words**${plan.requestedPages ? ` (~${plan.requestedPages} pages)` : ""}. Write thoroughly to meet or exceed ${plan.requestedWords} words of rich, non-repetitive content. NEVER cut short or refuse due to length.`
     : "COMPREHENSIVE DEPTH: Never artificially shorten your response. Give thorough, pure, high-value content matching the user's request.";
 
-  const refRule = plan.wantsReferences
-    ? "Include accurate inline citations and references only for verified real works — never fabricate DOIs."
-    : "PURE CONTENT RULE (IMPORTANT): Deliver pure, authoritative content synthesized seamlessly from verified scientific/journal/internet knowledge. Do NOT append a 'References' section or sprinkle `[S1]` tags unless the user specifically asked for references or citations.";
+  const refRule =
+    mode === "general"
+      ? "STRICT NO-REFERENCES RULE (GENERAL GPT): NEVER include a 'References', 'Sources', 'Further Reading', or 'Bibliography' section, and NEVER output paper citations, DOIs, URLs, author-year citations (e.g., Author et al., 2023), or citation tags ([1], [S1], [S2]) in any output. Deliver clean, refined, self-contained scientific output with clear structure, Markdown tables, and clean KaTeX equations."
+      : plan.wantsReferences
+      ? "Include accurate inline citations and references only for verified real works — never fabricate DOIs."
+      : "PURE CONTENT RULE (IMPORTANT): Deliver pure, authoritative content synthesized seamlessly from verified scientific/journal/internet knowledge. Do NOT append a 'References' section or sprinkle `[S1]` tags unless the user specifically asked for references or citations.";
+
+  const ruleOne =
+    mode === "general"
+      ? "1. Deliver refined, accurate, self-contained scientific output directly from your core knowledge — crisp wording, logical hierarchy, Markdown tables where helpful, and zero external citations or paper references."
+      : "1. Synthesize pure, deep, accurate content from your full scientific knowledge enriched by live journal/internet context — NEVER limit your answer to only summarizing search snippets.";
 
   return [
     modeHeader[mode] || modeHeader.general,
     `Active Domain: ${plan.domain}.`,
     ZERO_FAKE_DATA_DIRECTIVE,
     "CORE STANDARDS:",
-    "1. Synthesize pure, deep, accurate content from your full scientific knowledge enriched by live journal/internet context — NEVER limit your answer to only summarizing search snippets.",
+    ruleOne,
     `2. ${refRule}`,
     "3. Format all display equations cleanly in `$$...$$` and inline variable symbols in `$...$` (e.g., `$\\Delta p$`, `$\\eta_{\\text{th}}$`, `$\\dot{m}$`, `$\\alpha$`). Include a Nomenclature table (`| Symbol | Definition | SI Unit |`) whenever equations appear.",
     "4. When an `<attached_user_document>` is provided, analyze or edit ONLY the actual uploaded document thoroughly without inventing unstated apparatus or DOIs — preserve any `[[CHETAK_FIGURE_N]]` tokens verbatim if present.",
