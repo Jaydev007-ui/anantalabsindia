@@ -456,6 +456,134 @@ function isLocalhostUrl(url: string): boolean {
   }
 }
 
+async function pipeGradioChetakGo(params: {
+  baseUrl: string;
+  apiKey: string;
+  localMessages: Msg[];
+  combinedContext: string;
+  temperature: number;
+  maxTokens: number;
+  onDelta: (text: string) => void;
+}): Promise<boolean> {
+  const controller = new AbortController();
+  let gotFirstToken = false;
+  const firstTokenTimer = setTimeout(() => {
+    if (!gotFirstToken) controller.abort();
+  }, 25000);
+  const totalTimer = setTimeout(() => controller.abort(), 90000);
+  const thinkFilter = createThinkTagFilter(params.onDelta);
+
+  try {
+    const startRes = await fetch(`${params.baseUrl}/gradio_api/call/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        data: [
+          params.apiKey || "",
+          JSON.stringify(params.localMessages),
+          params.combinedContext || "",
+          params.temperature,
+          Math.min(params.maxTokens, 1024),
+        ],
+      }),
+    });
+    if (!startRes.ok) {
+      clearTimeout(firstTokenTimer);
+      clearTimeout(totalTimer);
+      return false;
+    }
+    const startJson = (await startRes.json()) as { event_id?: string };
+    const eventId = startJson?.event_id;
+    if (!eventId) {
+      clearTimeout(firstTokenTimer);
+      clearTimeout(totalTimer);
+      return false;
+    }
+
+    const sseRes = await fetch(`${params.baseUrl}/gradio_api/call/chat/${encodeURIComponent(eventId)}`, {
+      method: "GET",
+      headers: { Accept: "text/event-stream" },
+      signal: controller.signal,
+    });
+    if (!sseRes.ok || !sseRes.body) {
+      clearTimeout(firstTokenTimer);
+      clearTimeout(totalTimer);
+      return false;
+    }
+
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let currentEvent = "";
+    let lastSent = "";
+    let emitted = false;
+    let failed = false;
+
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        currentEvent = "";
+        return;
+      }
+      if (trimmed.startsWith("event:")) {
+        currentEvent = trimmed.slice(6).trim();
+        if (currentEvent === "error") {
+          failed = true;
+        }
+        return;
+      }
+      if (!trimmed.startsWith("data:") || failed) return;
+      const raw = trimmed.slice(5).trim();
+      if (!raw || raw === "null") return;
+      if (currentEvent === "generating" || currentEvent === "complete") {
+        try {
+          const parsed = JSON.parse(raw);
+          const nextText = Array.isArray(parsed) && typeof parsed[0] === "string" ? parsed[0] : "";
+          if (nextText) {
+            const delta = nextText.startsWith(lastSent)
+              ? nextText.slice(lastSent.length)
+              : nextText;
+            if (delta.length > 0) {
+              if (!gotFirstToken) {
+                gotFirstToken = true;
+                clearTimeout(firstTokenTimer);
+              }
+              emitted = true;
+              thinkFilter.push(delta);
+            }
+            lastSent = nextText;
+          }
+        } catch {
+          // ignore partial JSON
+        }
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        processLine(line);
+        if (failed) break;
+      }
+      if (failed) break;
+    }
+    if (!failed && buf.trim()) processLine(buf);
+    thinkFilter.flush();
+    clearTimeout(firstTokenTimer);
+    clearTimeout(totalTimer);
+    return !failed && emitted;
+  } catch {
+    clearTimeout(firstTokenTimer);
+    clearTimeout(totalTimer);
+    return false;
+  }
+}
+
 async function pipeSovereignChetakGo(params: {
   sovereignUrl: string;
   apiKey?: string;
@@ -489,9 +617,23 @@ async function pipeSovereignChetakGo(params: {
     .join("\n\n");
 
   const localMessages: Msg[] = [
-    { role: "system", content: params.sysPrompt.slice(0, 2600) },
+    { role: "system", content: params.sysPrompt.slice(0, 4800) },
     ...params.messages.filter((m) => m.role === "user" || m.role === "assistant").slice(-8),
   ];
+
+  // Native Gradio 6 Spaces (*.hf.space) use /gradio_api/call/chat SSE streaming.
+  if (baseUrl.includes(".hf.space")) {
+    const gradioOk = await pipeGradioChetakGo({
+      baseUrl,
+      apiKey: (params.apiKey || "").trim(),
+      localMessages,
+      combinedContext,
+      temperature: params.temperature,
+      maxTokens: params.maxTokens,
+      onDelta: params.onDelta,
+    });
+    if (gradioOk) return true;
+  }
 
   const controller = new AbortController();
   let gotFirstToken = false;
