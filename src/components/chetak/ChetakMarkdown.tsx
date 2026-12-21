@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { Check, Copy, Download, Image as ImageIcon } from "lucide-react";
@@ -18,14 +18,27 @@ function cleanKatexExpression(tex: string): string {
     .replace(/\\begin\{center\}|\\end\{center\}/g, "");
 }
 
+const KATEX_CACHE = new Map<string, string>();
+const MAX_KATEX_CACHE = 600;
+
 function renderKatex(tex: string, displayMode: boolean): string {
+  const cleaned = cleanKatexExpression(tex);
+  const cacheKey = `${displayMode ? "D" : "I"}:${cleaned}`;
+  const cached = KATEX_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
   try {
-    return katex.renderToString(cleanKatexExpression(tex), {
+    const html = katex.renderToString(cleaned, {
       displayMode,
       throwOnError: false,
       strict: false,
       trust: false,
     });
+    if (KATEX_CACHE.size >= MAX_KATEX_CACHE) {
+      const oldestKey = KATEX_CACHE.keys().next().value;
+      if (oldestKey !== undefined) KATEX_CACHE.delete(oldestKey);
+    }
+    KATEX_CACHE.set(cacheKey, html);
+    return html;
   } catch {
     return tex;
   }
@@ -405,9 +418,10 @@ function renderInline(text: string): React.ReactNode[] {
 }
 
 const ChetakMarkdown = React.memo(function ChetakMarkdown({ content }: ChetakMarkdownProps) {
-  const normalized = (content || "").replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  const elements: React.ReactNode[] = [];
+  const elements = useMemo(() => {
+    const normalized = (content || "").replace(/\r\n/g, "\n");
+    const lines = normalized.split("\n");
+    const elements: React.ReactNode[] = [];
 
   let i = 0;
   while (i < lines.length) {
@@ -670,6 +684,8 @@ const ChetakMarkdown = React.memo(function ChetakMarkdown({ content }: ChetakMar
     );
     i++;
   }
+    return elements;
+  }, [content]);
 
   return (
     <div className="chetak-markdown text-[14px] sm:text-[15px] max-w-full overflow-x-hidden break-words [&_.katex-display]:overflow-x-auto [&_.katex-display]:max-w-full [&_.katex-display]:py-1">

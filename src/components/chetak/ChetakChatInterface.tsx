@@ -379,10 +379,16 @@ export default function ChetakChatInterface() {
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollContainerRef = useRef<HTMLElement | null>(null);
+  const canvasMsgIdRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const findingsInputRef = useRef<HTMLInputElement | null>(null);
   const canvasWorkAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    canvasMsgIdRef.current = canvasMsgId;
+  }, [canvasMsgId]);
 
   // Load persisted sessions
   useEffect(() => {
@@ -961,22 +967,24 @@ export default function ChetakChatInterface() {
           controller.signal.addEventListener("abort", onAbort, { once: true });
         });
 
-      const updateAssistantText = (nextText: string) => {
-        setCanvasMsgId((currentCanvasMsg) => {
-          if (currentCanvasMsg === assistantId) {
-            setCanvasContent(nextText);
-            const hMatch = nextText.match(/^#\s+(.+)$/m);
-            const hTitle = hMatch?.[1]?.replace(/[*_`]/g, "").trim();
-            if (
-              hTitle &&
-              hTitle.length > 4 &&
-              !/^(abstract|introduction|keywords|references|nomenclature)$/i.test(hTitle)
-            ) {
-              setCanvasTitle(hTitle.slice(0, 72));
-            }
+      let pendingStreamText: string | null = null;
+      let streamRafId: number | null = null;
+      let streamTimerId: ReturnType<typeof setTimeout> | null = null;
+      let lastStreamFlushMs = 0;
+
+      const applyAssistantText = (nextText: string) => {
+        if (canvasMsgIdRef.current === assistantId) {
+          setCanvasContent(nextText);
+          const hMatch = nextText.match(/^#\s+(.+)$/m);
+          const hTitle = hMatch?.[1]?.replace(/[*_`]/g, "").trim();
+          if (
+            hTitle &&
+            hTitle.length > 4 &&
+            !/^(abstract|introduction|keywords|references|nomenclature)$/i.test(hTitle)
+          ) {
+            setCanvasTitle(hTitle.slice(0, 72));
           }
-          return currentCanvasMsg;
-        });
+        }
         setSessions((prev) =>
           prev.map((s) =>
             s.id === currentSessionId
@@ -989,6 +997,64 @@ export default function ChetakChatInterface() {
               : s
           )
         );
+        // Pin smoothly to bottom only if user is already near the bottom (never yank when scrolling up)
+        const scroller = chatScrollContainerRef.current;
+        if (scroller) {
+          const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+          if (distFromBottom < 140) {
+            scroller.scrollTop = scroller.scrollHeight;
+          }
+        }
+      };
+
+      const flushAssistantText = () => {
+        if (streamRafId !== null) {
+          cancelAnimationFrame(streamRafId);
+          streamRafId = null;
+        }
+        if (streamTimerId !== null) {
+          clearTimeout(streamTimerId);
+          streamTimerId = null;
+        }
+        if (pendingStreamText !== null) {
+          const txt = pendingStreamText;
+          pendingStreamText = null;
+          lastStreamFlushMs = performance.now();
+          applyAssistantText(txt);
+        }
+      };
+
+      const updateAssistantText = (nextText: string) => {
+        pendingStreamText = nextText;
+        const now = performance.now();
+        const elapsed = now - lastStreamFlushMs;
+        if (elapsed >= 36 && streamRafId === null) {
+          streamRafId = requestAnimationFrame(() => {
+            streamRafId = null;
+            if (pendingStreamText !== null) {
+              const txt = pendingStreamText;
+              pendingStreamText = null;
+              lastStreamFlushMs = performance.now();
+              applyAssistantText(txt);
+            }
+          });
+        } else if (streamTimerId === null) {
+          const waitMs = Math.max(12, 36 - elapsed);
+          streamTimerId = setTimeout(() => {
+            streamTimerId = null;
+            if (streamRafId === null) {
+              streamRafId = requestAnimationFrame(() => {
+                streamRafId = null;
+                if (pendingStreamText !== null) {
+                  const txt = pendingStreamText;
+                  pendingStreamText = null;
+                  lastStreamFlushMs = performance.now();
+                  applyAssistantText(txt);
+                }
+              });
+            }
+          }, waitMs);
+        }
       };
 
       const readSseStream = async (
@@ -999,6 +1065,27 @@ export default function ChetakChatInterface() {
         const reader = body.getReader();
         const decoder = new TextDecoder("utf-8");
         let sseBuffer = "";
+        const processSseLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) return;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === "[DONE]") return;
+          try {
+            const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+            if (parsed?.chetak_event) {
+              onEvent?.(parsed);
+              return;
+            }
+            const choices = parsed?.choices as Array<{ delta?: { content?: string } }> | undefined;
+            const delta = choices?.[0]?.delta?.content;
+            if (typeof delta === "string" && delta.length > 0) {
+              onDelta(delta);
+            }
+          } catch {
+            // ignore partial SSE JSON
+          }
+        };
+
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -1006,26 +1093,16 @@ export default function ChetakChatInterface() {
           const lines = sseBuffer.split("\n");
           sseBuffer = lines.pop() || "";
           for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith("data:")) continue;
-            const dataStr = line.slice(5).trim();
-            if (dataStr === "[DONE]") continue;
-            try {
-              const parsed = JSON.parse(dataStr) as Record<string, unknown>;
-              if (parsed?.chetak_event) {
-                onEvent?.(parsed);
-                continue;
-              }
-              const choices = parsed?.choices as Array<{ delta?: { content?: string } }> | undefined;
-              const delta = choices?.[0]?.delta?.content;
-              if (typeof delta === "string" && delta.length > 0) {
-                onDelta(delta);
-              }
-            } catch {
-              // ignore partial SSE JSON
-            }
+            processSseLine(rawLine);
           }
         }
+        sseBuffer += decoder.decode();
+        if (sseBuffer.trim()) {
+          for (const tailLine of sseBuffer.split("\n")) {
+            processSseLine(tailLine);
+          }
+        }
+        flushAssistantText();
       };
 
       if (controller.signal.aborted) {
@@ -1435,6 +1512,7 @@ export default function ChetakChatInterface() {
         },
         handleSseEvent
       );
+      flushAssistantText();
 
       // Sequential multi-part drafting for full papers & theses (Parts 2..N, up to 100 pages)
       const planSnapshot = pendingManuscriptPlan as {
@@ -1566,11 +1644,13 @@ export default function ChetakChatInterface() {
               if (finalCleanedPart.trim().length > 0) {
                 accumulated = prefixBeforePart + finalCleanedPart;
                 updateAssistantText(accumulated);
+                flushAssistantText();
                 partCompleted = true;
               } else if (partRaw.trim().length > 0 && attempt < retryDelaysMs.length) {
                 // Model only echoed already-written sections; retry cleanly to obtain the requested new section
                 accumulated = prefixBeforePart;
                 updateAssistantText(accumulated);
+                flushAssistantText();
                 continue;
               } else {
                 partCompleted = true;
@@ -2354,7 +2434,7 @@ export default function ChetakChatInterface() {
         </div>
 
         {/* Messages Canvas */}
-        <main className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6">
+        <main ref={chatScrollContainerRef} className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6">
           {!activeSession || activeSession.messages.length === 0 ? (
             <div className="max-w-3xl mx-auto min-h-full flex flex-col items-center justify-center py-6 sm:py-10 text-center">
               {/* Smooth Blended Logo Hero */}

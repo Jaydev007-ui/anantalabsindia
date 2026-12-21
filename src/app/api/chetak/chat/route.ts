@@ -34,7 +34,7 @@ import {
 } from "@/lib/chetakLocal05B";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 type Msg = { role: string; content: string };
 
@@ -312,6 +312,32 @@ async function pipeOpenAICompatible(
     const decoder = new TextDecoder();
     let buf = "";
 
+    const processSseLine = (line: string) => {
+      if (!line.startsWith("data:")) return;
+      const raw = line.slice(5).trim();
+      if (!raw || raw === "[DONE]") return;
+      try {
+        const parsed = JSON.parse(raw);
+        const deltaObj = parsed?.choices?.[0]?.delta;
+        const delta = deltaObj?.content;
+        // Reasoning models (NVIDIA Nemotron) stream hidden "thinking" first — that proves the
+        // engine is alive, so it must not trip the first-token timeout. Never shown to the user.
+        if (!gotFirstToken && (deltaObj?.reasoning_content || deltaObj?.reasoning)) {
+          gotFirstToken = true;
+          clearTimeout(firstTokenTimer);
+        }
+        if (typeof delta === "string" && delta.length > 0) {
+          if (!gotFirstToken) {
+            gotFirstToken = true;
+            clearTimeout(firstTokenTimer);
+          }
+          thinkFilter.push(delta);
+        }
+      } catch {
+        // ignore partial frame
+      }
+    };
+
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -319,29 +345,13 @@ async function pipeOpenAICompatible(
       const lines = buf.split("\n");
       buf = lines.pop() || "";
       for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-        const raw = line.slice(5).trim();
-        if (!raw || raw === "[DONE]") continue;
-        try {
-          const parsed = JSON.parse(raw);
-          const deltaObj = parsed?.choices?.[0]?.delta;
-          const delta = deltaObj?.content;
-          // Reasoning models (NVIDIA Nemotron) stream hidden "thinking" first — that proves the
-          // engine is alive, so it must not trip the first-token timeout. Never shown to the user.
-          if (!gotFirstToken && (deltaObj?.reasoning_content || deltaObj?.reasoning)) {
-            gotFirstToken = true;
-            clearTimeout(firstTokenTimer);
-          }
-          if (typeof delta === "string" && delta.length > 0) {
-            if (!gotFirstToken) {
-              gotFirstToken = true;
-              clearTimeout(firstTokenTimer);
-            }
-            thinkFilter.push(delta);
-          }
-        } catch {
-          // ignore partial frame
-        }
+        processSseLine(line);
+      }
+    }
+    buf += decoder.decode();
+    if (buf.trim()) {
+      for (const tailLine of buf.split("\n")) {
+        processSseLine(tailLine.trim());
       }
     }
     thinkFilter.flush();
@@ -868,10 +878,10 @@ export async function POST(req: NextRequest) {
         // Disable hidden "thinking" across all Chetak 1.2 tiers so visible answers stream immediately (~0.5–3s).
         const standardMaxCap =
           model_tier === "chetak-1.2-low"
-            ? 1200
+            ? 2400
             : model_tier === "chetak-1.2-high"
-            ? 1800
-            : 1600;
+            ? 3600
+            : 3000;
         const nvidiaMaxTokens = isLongFormRequest
           ? Math.min(effectiveMaxTokens, 16384)
           : Math.min(effectiveMaxTokens, standardMaxCap);
