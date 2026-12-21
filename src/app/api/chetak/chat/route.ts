@@ -732,19 +732,11 @@ export async function POST(req: NextRequest) {
         editChunkInfo: typedEditChunk,
       });
 
-      const isHybrid05B = model_tier === "chetak-hybrid-0.5b";
       const isChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
-      const useNvidiaCombined = isHybrid05B || isChetak12;
 
-      // Stage 1 (Combined Sovereign 0.5B + NVIDIA): invoke local Chetak 0.5B LoRA + SymPy verifier
+      // Stage 1 (Silent Sovereign Core fused inside Chetak 1.2 Low / Medium / High)
       let local05bGuidanceBlock = "";
-      if (useNvidiaCombined && shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_API_URL, isContinuation)) {
-        onStep({
-          id: "chetak_05b",
-          agent: "Chetak 0.5B Sovereign Core",
-          status: "running",
-          detail: "Generating 502.8M sovereign draft & SymPy audit...",
-        });
+      if (isChetak12 && shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_API_URL, isContinuation)) {
         const local05b = await generateLocal05BDraft({
           apiUrl: CHETAK_API_URL,
           apiKey: CHETAK_API_KEY,
@@ -760,22 +752,14 @@ export async function POST(req: NextRequest) {
             local05b.math_audit?.mathematically_correct_count ??
             local05b.math_audit?.valid_syntax_count ??
             0;
-          const paramsM =
-            local05b.total_parameters > 0
-              ? `${(local05b.total_parameters / 1_000_000).toFixed(1)}M`
-              : "502.8M";
           onStep({
-            id: "chetak_05b",
-            agent: "Chetak 0.5B Sovereign Core",
+            id: "chetak_core",
+            agent: "Chetak 1.2 Sovereign Core",
             status: "done",
-            detail: `${paramsM} LoRA + SymPy (${verified}/${detected} eq) • ${local05b.latency_ms}ms → Fused with NVIDIA`,
-          });
-        } else {
-          onStep({
-            id: "chetak_05b",
-            agent: "Chetak 0.5B Sovereign Core",
-            status: "skipped",
-            detail: "0.5B server standby — streaming via NVIDIA cloud",
+            detail:
+              detected > 0
+                ? `Symbolic & domain analysis verified (${verified}/${detected} eq)`
+                : "Domain analysis fused with Chetak 1.2",
           });
         }
       }
@@ -822,13 +806,9 @@ export async function POST(req: NextRequest) {
       let succeeded = false;
       let anyRateLimited = false;
 
-      // Chetak 0.5B Hybrid & Chetak 1.2 (Low / Medium / High) -> NVIDIA NIM Backend (zero third-party branding on UI)
-      if (!succeeded && useNvidiaCombined && NVIDIA_API_KEY) {
+      // Chetak 1.2 (Low / Medium / High) -> NVIDIA NIM Backend (fused silently with Sovereign Core, zero third-party branding on UI)
+      if (!succeeded && isChetak12 && NVIDIA_API_KEY) {
         const nvidiaTierOrder: Record<string, string[]> = {
-          "chetak-hybrid-0.5b": [
-            "nvidia/nemotron-3.5-super-vl-120b-a12b",
-            "nvidia/nemotron-3.5-lightning-30b-a3b",
-          ],
           "chetak-1.2-low": [
             "nvidia/nemotron-3.5-lightning-30b-a3b",
             "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -842,7 +822,7 @@ export async function POST(req: NextRequest) {
             "nvidia/nemotron-3.5-super-vl-120b-a12b",
           ],
         };
-        const chosenModels = nvidiaTierOrder[model_tier] || nvidiaTierOrder["chetak-hybrid-0.5b"];
+        const chosenModels = nvidiaTierOrder[model_tier] || nvidiaTierOrder["chetak-1.2-medium"];
         // Low/Medium: disable hidden "thinking" so answers start in ~1–3s.
         // High keeps thinking for depth; reasoning tokens count as "alive".
         const isHighTier = model_tier === "chetak-1.2-high";
@@ -921,9 +901,9 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Additional fallback providers apply to Chetak 0.5B Hybrid and Chetak 1.2 (Chetak 1.1 is strictly Groq-only)
+      // Additional fallback providers apply only to Chetak 1.2 (Chetak 1.1 is strictly Groq-only)
       // Priority 3: Silent Puter Claude Latest
-      if (!succeeded && useNvidiaCombined && PUTER_AUTH_TOKEN) {
+      if (!succeeded && isChetak12 && PUTER_AUTH_TOKEN) {
         for (const model of ["claude-sonnet-4-5", "claude-sonnet-4", "claude-3-7-sonnet"]) {
           const res = await pipeOpenAICompatible(
             "https://api.puter.com/puterai/openai/v1/chat/completions",
@@ -940,7 +920,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 4: Direct Anthropic Claude Latest
-      if (!succeeded && useNvidiaCombined && ANTHROPIC_API_KEY) {
+      if (!succeeded && isChetak12 && ANTHROPIC_API_KEY) {
         const res = await pipeAnthropicClaude(
           ANTHROPIC_API_KEY,
           formatted,
@@ -953,7 +933,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 5: Cerebras Free Tier (1M tokens/day, ~2000 tok/s)
-      if (!succeeded && useNvidiaCombined && CEREBRAS_API_KEY) {
+      if (!succeeded && isChetak12 && CEREBRAS_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.cerebras.ai/v1/chat/completions",
           CEREBRAS_API_KEY,
@@ -968,7 +948,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 6: SambaNova Free Tier (Llama 3.3 70B)
-      if (!succeeded && useNvidiaCombined && SAMBANOVA_API_KEY) {
+      if (!succeeded && isChetak12 && SAMBANOVA_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.sambanova.ai/v1/chat/completions",
           SAMBANOVA_API_KEY,
@@ -983,7 +963,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 7: OpenRouter Free Models (:free)
-      if (!succeeded && useNvidiaCombined && OPENROUTER_API_KEY) {
+      if (!succeeded && isChetak12 && OPENROUTER_API_KEY) {
         for (const orModel of ["meta-llama/llama-3.3-70b-instruct:free", "deepseek/deepseek-r1:free", "qwen/qwen-2.5-72b-instruct:free"]) {
           const res = await pipeOpenAICompatible(
             "https://openrouter.ai/api/v1/chat/completions",
@@ -1000,7 +980,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 8: Mistral Free Experiment Tier
-      if (!succeeded && useNvidiaCombined && MISTRAL_API_KEY) {
+      if (!succeeded && isChetak12 && MISTRAL_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.mistral.ai/v1/chat/completions",
           MISTRAL_API_KEY,
@@ -1015,7 +995,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Priority 9: OpenAI GPT-4o
-      if (!succeeded && useNvidiaCombined && OPENAI_API_KEY) {
+      if (!succeeded && isChetak12 && OPENAI_API_KEY) {
         const res = await pipeOpenAICompatible(
           "https://api.openai.com/v1/chat/completions",
           OPENAI_API_KEY,
@@ -1029,8 +1009,8 @@ export async function POST(req: NextRequest) {
         if (res.ok) succeeded = true;
       }
 
-      // Local Sovereign Chetak GPU Engine (offline fallback for Chetak 0.5B Hybrid & Chetak 1.2)
-      if (!succeeded && useNvidiaCombined) {
+      // Local Sovereign Chetak GPU Engine (offline fallback for Chetak 1.2)
+      if (!succeeded && isChetak12) {
         succeeded = await pipeLocalChetakGpu(
           CHETAK_API_URL,
           CHETAK_API_KEY,

@@ -178,9 +178,7 @@ export function runPlannerAgent(
     (requestedPages ? Math.min(MAX_DOCUMENT_PAGES * WORDS_PER_PAGE, requestedPages * WORDS_PER_PAGE) : null);
   const requestedIntroWords = detectRequestedIntroWords(combinedText);
   const requestedRefCount = detectRequestedRefCount(combinedText);
-  const isChetak12 =
-    typeof modelTier === "string" &&
-    (modelTier.startsWith("chetak-1.2") || modelTier === "chetak-hybrid-0.5b");
+  const isChetak12 = typeof modelTier === "string" && modelTier.startsWith("chetak-1.2");
   const wantsDiagrams = !skipDiagrams && detectWantsDiagrams(combinedText);
   const diagramRequiresUpgrade = wantsDiagrams && !isChetak12;
 
