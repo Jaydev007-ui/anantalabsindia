@@ -998,8 +998,6 @@ function buildDraftTemplate(prompt: string): string {
     "- **Opening:** State your main point clearly in one sentence.",
     "- **Key Details:** Add 2–3 concise supporting points or action items.",
     "- **Closing:** End with a friendly, direct call to action.",
-    "",
-    "*Tip: Start the Sovereign Chetak GO server for full custom rewriting and creative drafting.*",
   ].join("\n");
 }
 
@@ -1045,7 +1043,7 @@ export function composeZeroApiGoAnswer(params: {
   // 1. Warm greeting / identity
   if (isGreetingPrompt(prompt)) {
     if (/who\s+are\s+you|your\s+name/i.test(lower)) {
-      return "I'm **Chetak GO** by Ananta Labs India — your fast, all-purpose everyday AI running on a zero-third-party-API 4-agent open-internet engine. Ask me facts, everyday questions, calculations, unit conversions, coding lookups, or upload a document to analyze!";
+      return "I'm **Chetak GO** by Ananta Labs India — your fast, all-purpose everyday AI assistant. Ask me everyday questions, quick calculations, unit conversions, coding questions, or upload a document to analyze!";
     }
     if (/thanks?|thank\s+you/i.test(lower)) {
       return "You're welcome! Let me know if there's anything else I can help you with.";
@@ -1106,10 +1104,9 @@ export function composeZeroApiGoAnswer(params: {
   }
 
   return [
-    "I couldn't retrieve live open-internet details for that exact question right now, and the **Sovereign Chetak GO** model server isn't currently connected.",
+    "I couldn't find enough details for that exact question right now.",
     "",
     "- Try rephrasing with 2–5 clear keywords (e.g., *\"how does inverter AC save power\"* or *\"python sort dict by value\"*).",
     "- For instant math or unit conversions, type expressions like `18% of 4500` or `25 km to miles`.",
-    "- Once your Sovereign Chetak server is linked via `CHETAK_GO_SOVEREIGN_URL`, I can also write custom emails, debug code, and chat freely.",
   ].join("\n");
 }

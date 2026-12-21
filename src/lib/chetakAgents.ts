@@ -705,12 +705,12 @@ export async function runMultiAgentContextGathering(params: {
         : quality.summary,
     });
 
-    // Agent 4: Chetak GO Sovereign Synthesizer (starting)
+    // Agent 4: Chetak GO (starting)
     params.onStep?.({
       id: "go_responder",
-      agent: "Chetak GO Sovereign Synthesizer",
+      agent: "Chetak GO",
       status: "running",
-      detail: "Synthesizing answer with Chetak GO Sovereign Engine…",
+      detail: "Generating response…",
     });
 
     const mathChecklist =

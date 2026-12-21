@@ -73,8 +73,7 @@ const CHETAK_MODEL_OPTIONS: Array<{
     id: "chetak-go",
     label: "Chetak GO",
     shortLabel: "Chetak GO",
-    tierBadge: "All-Purpose",
-    description: "Zero-API 4-agent everyday AI • Live internet + Sovereign Chetak",
+    description: "Fast everyday & all-purpose intelligence",
     group: "go",
   },
   {

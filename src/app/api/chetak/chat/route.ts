@@ -1305,9 +1305,9 @@ export async function POST(req: NextRequest) {
         if (isChetakGo) {
           onStep({
             id: "go_responder",
-            agent: "Chetak GO Sovereign Synthesizer",
+            agent: "Chetak GO",
             status: "skipped",
-            detail: "Sovereign engine busy — retry shortly",
+            detail: "Temporarily busy — retry shortly",
           });
         } else {
           onStep({
@@ -1324,11 +1324,9 @@ export async function POST(req: NextRequest) {
       if (isChetakGo) {
         onStep({
           id: "go_responder",
-          agent: "Chetak GO Sovereign Synthesizer",
+          agent: "Chetak GO",
           status: "done",
-          detail: goUsedSovereignModel
-            ? "Synthesized by Chetak Sovereign Model"
-            : "Synthesized via 4-Agent Open-Internet Engine",
+          detail: "Response ready",
         });
       } else {
         onStep({
