@@ -245,14 +245,19 @@ async function pipeOpenAICompatible(
   maxTokens: number,
   temperature: number,
   onDelta: (text: string) => void,
-  options?: { extraBody?: Record<string, unknown>; firstTokenMs?: number }
+  options?: { extraBody?: Record<string, unknown>; firstTokenMs?: number; firstVisibleMs?: number }
 ): Promise<PipeResult> {
   if (!apiKey) return { ok: false };
   const controller = new AbortController();
   let gotFirstToken = false;
   let emitted = false;
+  let firstVisibleTimer: ReturnType<typeof setTimeout> | null = null;
   const thinkFilter = createThinkTagFilter((cleanText) => {
     if (cleanText.length > 0) {
+      if (!emitted && firstVisibleTimer) {
+        clearTimeout(firstVisibleTimer);
+        firstVisibleTimer = null;
+      }
       emitted = true;
       onDelta(cleanText);
     }
@@ -260,6 +265,18 @@ async function pipeOpenAICompatible(
   const firstTokenTimer = setTimeout(() => {
     if (!gotFirstToken) controller.abort();
   }, options?.firstTokenMs ?? 26000);
+  if (options?.firstVisibleMs) {
+    firstVisibleTimer = setTimeout(() => {
+      if (!emitted) controller.abort();
+    }, options.firstVisibleMs);
+  }
+  const clearTimers = () => {
+    clearTimeout(firstTokenTimer);
+    if (firstVisibleTimer) {
+      clearTimeout(firstVisibleTimer);
+      firstVisibleTimer = null;
+    }
+  };
 
   try {
     const res = await fetch(url, {
@@ -279,7 +296,7 @@ async function pipeOpenAICompatible(
       }),
     });
     if (!res.ok || !res.body) {
-      clearTimeout(firstTokenTimer);
+      clearTimers();
       const errSnippet = await res.text().catch(() => "");
       console.warn("[Chetak Upstream]", model, res.status, errSnippet.slice(0, 200));
       return {
@@ -326,11 +343,11 @@ async function pipeOpenAICompatible(
       }
     }
     thinkFilter.flush();
-    clearTimeout(firstTokenTimer);
+    clearTimers();
     return { ok: emitted };
   } catch {
     thinkFilter.flush();
-    clearTimeout(firstTokenTimer);
+    clearTimers();
     return { ok: emitted, rateLimited: false };
   }
 }
@@ -837,17 +854,16 @@ export async function POST(req: NextRequest) {
           "chetak-1.2-high": [
             "nvidia/nemotron-3-ultra-550b-a55b",
             "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
           ],
         };
         const chosenModels = nvidiaTierOrder[model_tier] || nvidiaTierOrder["chetak-1.2-medium"];
-        // Low/Medium: disable hidden "thinking" so answers start in ~1–3s.
-        // High keeps thinking for depth; reasoning tokens count as "alive".
-        const isHighTier = model_tier === "chetak-1.2-high";
+        // Disable hidden "thinking" across all Chetak 1.2 tiers so visible answers stream immediately (~0.5–3s).
         const standardMaxCap =
           model_tier === "chetak-1.2-low"
             ? 1200
             : model_tier === "chetak-1.2-high"
-            ? 2400
+            ? 1800
             : 1600;
         const nvidiaMaxTokens = isLongFormRequest
           ? Math.min(effectiveMaxTokens, 16384)
@@ -863,9 +879,10 @@ export async function POST(req: NextRequest) {
             temperature,
             collectDelta,
             {
-              extraBody: isHighTier ? undefined : { chat_template_kwargs: { enable_thinking: false } },
-              // Ultra 550B is frequently queued on NVIDIA's free endpoint — fail over fast.
-              firstTokenMs: isUltra ? 12000 : 20000,
+              extraBody: { chat_template_kwargs: { enable_thinking: false } },
+              // Fail over rapidly if Ultra 550B is queued/degraded or emits slow hidden reasoning.
+              firstTokenMs: isUltra ? 6500 : 12000,
+              firstVisibleMs: isUltra ? 9000 : 15000,
             }
           );
           if (res.rateLimited) anyRateLimited = true;
