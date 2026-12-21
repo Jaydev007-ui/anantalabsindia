@@ -661,7 +661,7 @@ export async function POST(req: NextRequest) {
       onRequestResearchData: () => void,
       onManuscriptPlan: (parts: ManuscriptPartSpec[], sources: VerifiedSource[], title: string) => void
     ): Promise<{ text: string; usageLimitReached: boolean; diagramGateTriggered?: boolean }> => {
-      const { plan, sources, journals, conferences, evidenceBlock, mathChecklist } =
+      const { plan, sources, journals, conferences, evidenceBlock, mathChecklist, goGuidanceBlock } =
         await runMultiAgentContextGathering({
           prompt: String(lastUserPrompt),
           primaryTopicPrompt: firstUserPrompt || String(lastUserPrompt),
@@ -725,9 +725,11 @@ export async function POST(req: NextRequest) {
         : boundedTokens;
 
       const isGeneralMode = mode === "general";
+      const isChetakGo = model_tier === "chetak-go";
+      const isNoRefMode = isGeneralMode || isChetakGo;
 
-      // Only emit source pills on Part 1 or primary discovery turns (never in General GPT mode)
-      if (!isGeneralMode && !isContinuation && sources.length > 0 && (plan.wantsReferences || plan.taskType === "find_journal_conference")) {
+      // Only emit source pills on Part 1 or primary discovery turns (never in General GPT or Chetak GO mode)
+      if (!isNoRefMode && !isContinuation && sources.length > 0 && (plan.wantsReferences || plan.taskType === "find_journal_conference")) {
         onSources(sources);
       }
 
@@ -741,9 +743,9 @@ export async function POST(req: NextRequest) {
       const effectiveEvidence =
         evidenceBlock || (precomputedSources?.length ? formatSourcesForPrompt(precomputedSources) : "");
 
-      // Hybrid Neural-LLM Coordination: invoke PyTorch MLP when helpful; silently fall back to LLM if offline
+      // Hybrid Neural-LLM Coordination: invoke PyTorch MLP when helpful; skipped for Chetak GO so it remains strictly 4 agents
       let neuralGuidanceBlock = "";
-      if (shouldInvokeNeural(String(lastUserPrompt), isContinuation)) {
+      if (!isChetakGo && shouldInvokeNeural(String(lastUserPrompt), isContinuation)) {
         const neuralPred = await predictWithNeuralEngine(String(lastUserPrompt), mode, 1600);
         if (neuralPred) {
           neuralGuidanceBlock = formatNeuralCoordinationContext(neuralPred);
@@ -761,7 +763,14 @@ export async function POST(req: NextRequest) {
       const baseSysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist, Boolean(humanize), {
         partInfo: activePartInfo,
         editChunkInfo: typedEditChunk,
+        goGuidanceBlock,
       });
+
+      const effectiveTemperature = isChetakGo
+        ? plan.needsMathAudit
+          ? 0.25
+          : 0.55
+        : temperature;
 
       const isChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
       const isLongFormRequest =
@@ -823,8 +832,8 @@ export async function POST(req: NextRequest) {
       ]
         .filter(Boolean)
         .join("\n\n");
-      const evidenceForPrompt = isGeneralMode ? "" : effectiveEvidence;
-      const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", evidenceForPrompt, !isGeneralMode);
+      const evidenceForPrompt = isNoRefMode ? "" : effectiveEvidence;
+      const formatted = buildFinalMessages(messages, sysPrompt, grounding_context || "", evidenceForPrompt, !isNoRefMode);
       const groundingText = String(grounding_context || "");
       // Compact payload for small-window free providers (keeps head + tail of attached document & trims long history)
       const compactFormatted = buildCompactMessages(
@@ -835,7 +844,7 @@ export async function POST(req: NextRequest) {
         14,
         COMPACT_GROUNDING_CHARS,
         6000,
-        !isGeneralMode
+        !isNoRefMode
       );
       const ultraCompactFormatted = buildCompactMessages(
         messages,
@@ -845,7 +854,7 @@ export async function POST(req: NextRequest) {
         4,
         5000,
         2500,
-        !isGeneralMode
+        !isNoRefMode
       );
 
       let fullOutput = "";
@@ -907,7 +916,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Chetak 1.1: Groq ONLY (also serves as failover if Chetak 1.2 NVIDIA is unavailable)
+      // Chetak 1.1 & Chetak GO: Groq primary (also serves as failover if Chetak 1.2 NVIDIA is unavailable)
       if (!succeeded && GROQ_API_KEY) {
         const isDeepTask =
           plan.taskType === "math_derivation" ||
@@ -938,7 +947,7 @@ export async function POST(req: NextRequest) {
               spec.id,
               compactFormatted,
               modelMaxTokens,
-              temperature,
+              effectiveTemperature,
               collectDelta,
               { extraBody }
             );
@@ -950,7 +959,7 @@ export async function POST(req: NextRequest) {
                 spec.id,
                 ultraCompactFormatted,
                 Math.min(modelMaxTokens, 8192),
-                temperature,
+                effectiveTemperature,
                 collectDelta,
                 { extraBody }
               );
@@ -958,6 +967,35 @@ export async function POST(req: NextRequest) {
             if (res.rateLimited) anyRateLimited = true;
             if (res.ok) { succeeded = true; break; }
           }
+        }
+      }
+
+      // Chetak GO automatic failover: fast cloud backup if primary pool is unavailable
+      if (!succeeded && isChetakGo && NVIDIA_API_KEY) {
+        const goFallbackModels = [
+          "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        ];
+        const goMaxTokens = isLongFormRequest
+          ? Math.min(effectiveMaxTokens, 16384)
+          : Math.min(effectiveMaxTokens, 4096);
+        for (const nvModel of goFallbackModels) {
+          const res = await pipeOpenAICompatible(
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            NVIDIA_API_KEY,
+            nvModel,
+            formatted,
+            goMaxTokens,
+            effectiveTemperature,
+            collectDelta,
+            {
+              extraBody: { chat_template_kwargs: { enable_thinking: false } },
+              firstTokenMs: 12000,
+              firstVisibleMs: 15000,
+            }
+          );
+          if (res.rateLimited) anyRateLimited = true;
+          if (res.ok) { succeeded = true; break; }
         }
       }
 
@@ -1085,9 +1123,9 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Only append References block on the final part (never in General GPT mode)
+      // Only append References block on the final part (never in General GPT or Chetak GO mode)
       const shouldAppendReferences =
-        !isGeneralMode &&
+        !isNoRefMode &&
         succeeded &&
         plan.wantsReferences &&
         (!activePartInfo || activePartInfo.includeReferences) &&
@@ -1108,41 +1146,59 @@ export async function POST(req: NextRequest) {
       if (!succeeded && anyRateLimited) {
         const limitMsg =
           "Chetak's AI engines are under heavy load right now. This is not your account limit — your credits are untouched. Please retry in 30–60 seconds.";
-        onStep({
-          id: "synthesizer",
-          agent: "Scientific Synthesis Agent",
-          status: "skipped",
-          detail: "AI engines busy — retry shortly",
-        });
+        if (isChetakGo) {
+          onStep({
+            id: "go_responder",
+            agent: "Chetak GO Response Agent",
+            status: "skipped",
+            detail: "AI engines busy — retry shortly",
+          });
+        } else {
+          onStep({
+            id: "synthesizer",
+            agent: "Scientific Synthesis Agent",
+            status: "skipped",
+            detail: "AI engines busy — retry shortly",
+          });
+        }
         onUsageLimit(limitMsg);
         return { text: "", usageLimitReached: true };
       }
 
-      onStep({
-        id: "synthesizer",
-        agent:
-          plan.taskType === "full_scientific_paper" || plan.taskType === "paper_section_part"
-            ? "Springer Paper Architect"
-            : plan.taskType === "find_journal_conference"
-            ? "Journal Matching Engine"
-            : plan.taskType === "document_edit_chunk"
-            ? "Manuscript Editor"
-            : "Scientific Synthesis Agent",
-        status: "done",
-        detail: succeeded
-          ? plan.taskType === "find_journal_conference"
-            ? `Matched ${journals.length} journals & ${conferences.length} conferences`
-            : activePartInfo
-            ? `Completed Part ${activePartInfo.partIndex}/${activePartInfo.totalParts}: ${activePartInfo.title}`
-            : plan.taskType === "full_scientific_paper"
-            ? "Completed full Springer-format manuscript in Canvas"
-            : plan.taskType === "document_edit_chunk"
-            ? "Completed edited section chunk"
-            : plan.taskType === "research_interview"
-            ? "Ready for your paper requirements & findings"
-            : "Completed synthesis"
-          : "Inference engine unavailable",
-      });
+      if (isChetakGo) {
+        onStep({
+          id: "go_responder",
+          agent: "Chetak GO Response Agent",
+          status: "done",
+          detail: succeeded ? "Response ready" : "Inference engine unavailable",
+        });
+      } else {
+        onStep({
+          id: "synthesizer",
+          agent:
+            plan.taskType === "full_scientific_paper" || plan.taskType === "paper_section_part"
+              ? "Springer Paper Architect"
+              : plan.taskType === "find_journal_conference"
+              ? "Journal Matching Engine"
+              : plan.taskType === "document_edit_chunk"
+              ? "Manuscript Editor"
+              : "Scientific Synthesis Agent",
+          status: "done",
+          detail: succeeded
+            ? plan.taskType === "find_journal_conference"
+              ? `Matched ${journals.length} journals & ${conferences.length} conferences`
+              : activePartInfo
+              ? `Completed Part ${activePartInfo.partIndex}/${activePartInfo.totalParts}: ${activePartInfo.title}`
+              : plan.taskType === "full_scientific_paper"
+              ? "Completed full Springer-format manuscript in Canvas"
+              : plan.taskType === "document_edit_chunk"
+              ? "Completed edited section chunk"
+              : plan.taskType === "research_interview"
+              ? "Ready for your paper requirements & findings"
+              : "Completed synthesis"
+            : "Inference engine unavailable",
+        });
+      }
 
       if (!succeeded) {
         throw new Error("Chetak AI is temporarily busy. Please try again in a moment.");
@@ -1191,7 +1247,7 @@ export async function POST(req: NextRequest) {
         );
       }
       const resJson = NextResponse.json({
-        model: "chetak-1.1",
+        model: String(model_tier || "chetak-1.1"),
         choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }],
         agent_steps: capturedSteps,
         sources: capturedSources,

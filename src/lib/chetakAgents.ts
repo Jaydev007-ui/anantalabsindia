@@ -30,6 +30,7 @@ export interface AgentStepEvent {
 export interface AgentPlan {
   domain: string;
   taskType:
+    | "chetak_go_everyday"
     | "research_interview"
     | "full_scientific_paper"
     | "paper_section_part"
@@ -140,6 +141,146 @@ export function detectRequestedWordCount(prompt: string): number | null {
   return Number.isFinite(n) && n >= 100 ? n : null;
 }
 
+export interface ChetakGoIntentProfile {
+  intentCategory: string;
+  responseStyle: string;
+  needsMath: boolean;
+  isCoding: boolean;
+  wantsComparison: boolean;
+  wantsDraft: boolean;
+}
+
+export function runChetakGoIntentAgent(
+  prompt: string,
+  hasAttachment: boolean,
+  fullConversationText = ""
+): ChetakGoIntentProfile {
+  const text = `${prompt} ${fullConversationText ? "" : ""}`.trim();
+  const isCoding = /\b(code|python|javascript|typescript|react|next\.?js|sql|html|css|bug|error|debug|script|api|function|algorithm|git|docker|java|c\+\+|rust|node|regex|json)\b/i.test(text);
+  const wantsDraft = /\b(email|letter|message|whatsapp|resume|cv|cover letter|caption|speech|essay|rewrite|grammar|translate|summarize|summary|bio|tweet|post|draft|apology|invitation)\b/i.test(text);
+  const wantsComparison = /\b(compare|vs\.?|versus|difference between|pros and cons|table|best .* options?)\b/i.test(text);
+  const isEveryday = /\b(recipe|cook|food|diet|workout|fitness|travel|itinerary|trip|plan my|routine|habit|gift|movie|book|advice|tips|how to|budget|shopping|weekend|career|interview|study plan|hello|hi\b|hey\b|good morning|good evening|good afternoon|thanks|thank you|joke|story)\b/i.test(text);
+  const isMath = /\b(solve|calculate|equation|formula|integral|derivative|matrix|probability|emi|interest|percentage|profit|loss|ratio|algebra|geometry|calculus|statistics|derive|si unit|math)\b/i.test(text);
+  const isScience = /\b(physics|chemistry|biology|quantum|thermodynamic|fluid|circuit|motor|solar|engine|material|cell|dna|space|astronomy|climate|engineering|energy|atom|molecule)\b/i.test(text);
+  const isBusiness = /\b(business|startup|marketing|sales|strategy|roadmap|pricing|kpi|schedule|checklist|productivity|proposal|pitch)\b/i.test(text);
+
+  let intentCategory = "General Knowledge";
+  let responseStyle = "clear & direct answer";
+
+  if (hasAttachment) {
+    intentCategory = "Document & File Q&A";
+    responseStyle = "grounded document analysis";
+  } else if (isCoding) {
+    intentCategory = "Coding & Software";
+    responseStyle = "code-first runnable solution";
+  } else if (wantsDraft) {
+    intentCategory = "Writing & Communication";
+    responseStyle = "ready-to-use natural draft";
+  } else if (isEveryday) {
+    intentCategory = "Everyday & Practical Life";
+    responseStyle = "warm, practical & direct";
+  } else if (isMath) {
+    intentCategory = "Math & Quantitative";
+    responseStyle = "step-by-step verified math";
+  } else if (isScience) {
+    intentCategory = "Science & Engineering";
+    responseStyle = "clear structured explanation";
+  } else if (isBusiness) {
+    intentCategory = "Business & Productivity";
+    responseStyle = "actionable structured plan";
+  }
+
+  return {
+    intentCategory,
+    responseStyle,
+    needsMath: isMath,
+    isCoding,
+    wantsComparison,
+    wantsDraft,
+  };
+}
+
+export function runChetakGoReasoningAgent(
+  profile: ChetakGoIntentProfile,
+  hasAttachment: boolean
+): { summary: string; blueprint: string } {
+  if (hasAttachment) {
+    return {
+      summary: "Document outline • grounded key takeaways",
+      blueprint:
+        "REASONING & STRUCTURE BLUEPRINT:\n- Ground every claim strictly in `<attached_user_document>`.\n- Lead with a crisp summary answer, then organize key facts, steps, or tables cleanly.\n- Do NOT force academic paper sections or invent unstated numbers.",
+    };
+  }
+  if (profile.isCoding) {
+    return {
+      summary: "Code-first blueprint • clean runnable snippet",
+      blueprint:
+        "REASONING & STRUCTURE BLUEPRINT:\n- Provide the direct, runnable code solution first inside clean fenced code blocks with the language tag.\n- Briefly explain how it works, key edge cases, and usage steps without fluff.",
+    };
+  }
+  if (profile.wantsDraft) {
+    return {
+      summary: "Ready-to-use draft • natural tone",
+      blueprint:
+        "REASONING & STRUCTURE BLUEPRINT:\n- Deliver the polished, ready-to-copy draft immediately in a natural human voice matching the situation.\n- Keep optional variations or tweaks brief at the end only when genuinely helpful.",
+    };
+  }
+  if (profile.wantsComparison) {
+    return {
+      summary: "Comparison table + practical takeaway",
+      blueprint:
+        "REASONING & STRUCTURE BLUEPRINT:\n- Use a crisp Markdown comparison table covering the key criteria.\n- End with a short, practical recommendation tailored to different needs.",
+    };
+  }
+  if (profile.needsMath) {
+    return {
+      summary: "Step-by-step reasoning + clear result",
+      blueprint:
+        "REASONING & STRUCTURE BLUEPRINT:\n- State the given values and formula cleanly using KaTeX (`$` / `$$`).\n- Show each calculation step transparently and highlight the final answer clearly.",
+    };
+  }
+  if (profile.intentCategory === "Everyday & Practical Life") {
+    return {
+      summary: "Natural everyday flow • actionable steps",
+      blueprint:
+        "REASONING & STRUCTURE BLUEPRINT:\n- Respond warmly, naturally, and practically like a helpful everyday assistant.\n- Use crisp bullets or numbered steps when outlining plans, tips, recipes, or itineraries — never force formal academic headers.",
+    };
+  }
+  return {
+    summary: "Direct answer • structured clarity",
+    blueprint:
+      "REASONING & STRUCTURE BLUEPRINT:\n- Lead with the direct answer in 1–2 crisp sentences.\n- Follow with clear, scannable sections, bullets, or a compact Markdown table only where it aids understanding.",
+  };
+}
+
+export function runChetakGoQualityAgent(
+  profile: ChetakGoIntentProfile,
+  humanize: boolean
+): { summary: string; guardrails: string } {
+  const checks: string[] = [
+    "- Write in a natural, conversational, human-friendly voice — avoid robotic filler and AI clichés.",
+    "- Never fabricate numbers, quotes, URLs, or facts; be transparent if something depends on missing user context.",
+    "- Strictly NO academic paper references, DOIs, bibliography sections, or citation tags (`[1]`, `[S1]`).",
+    "- Right-size the length: concise for simple day-to-day questions, thorough when the user asks for depth.",
+  ];
+  let summary = "Accuracy, natural tone & clarity armed";
+
+  if (profile.needsMath) {
+    checks.unshift("- Double-check arithmetic, signs, formulas, percentages, and units before outputting the final answer.");
+    summary = "Math & clarity verification armed";
+  } else if (profile.isCoding) {
+    checks.unshift("- Verify syntax, imports, variable names, and obvious edge cases so the code works cleanly.");
+    summary = "Code syntax & clarity audit armed";
+  } else if (humanize) {
+    summary = "Humanized tone, accuracy & clarity armed";
+  }
+
+  return {
+    summary,
+    guardrails: `CLARITY & ACCURACY AUDIT:\n${checks.join("\n")}`,
+  };
+}
+
 export function runPlannerAgent(
   prompt: string,
   mode: string,
@@ -178,6 +319,7 @@ export function runPlannerAgent(
     (requestedPages ? Math.min(MAX_DOCUMENT_PAGES * WORDS_PER_PAGE, requestedPages * WORDS_PER_PAGE) : null);
   const requestedIntroWords = detectRequestedIntroWords(combinedText);
   const requestedRefCount = detectRequestedRefCount(combinedText);
+  const isChetakGo = modelTier === "chetak-go";
   const isChetak12 = typeof modelTier === "string" && modelTier.startsWith("chetak-1.2");
   const wantsDiagrams = !skipDiagrams && detectWantsDiagrams(combinedText);
   const diagramRequiresUpgrade = wantsDiagrams && !isChetak12;
@@ -240,6 +382,29 @@ export function runPlannerAgent(
       requestedRefCount: null,
       searchQuery: "",
       requiredSections: [`Editing Section ${options.editChunkInfo.chunkIndex} of ${options.editChunkInfo.totalChunks}`],
+    };
+  }
+
+  // Dedicated Chetak GO all-purpose everyday mode (4-agent pipeline, NO Literature & Web Agent)
+  if (isChetakGo) {
+    const profile = runChetakGoIntentAgent(prompt, hasAttachment, combinedText);
+    return {
+      domain: profile.intentCategory,
+      taskType: "chetak_go_everyday",
+      needsWebSearch: false,
+      includeConferences: false,
+      needsMathAudit: profile.needsMath,
+      wantsReferences: false,
+      wantsDiagrams: false,
+      diagramRequiresUpgrade: false,
+      openCanvas: false,
+      hasUserFindings: hasAttachment,
+      requestedPages,
+      requestedWords,
+      requestedIntroWords: null,
+      requestedRefCount: null,
+      searchQuery: "",
+      requiredSections: ["Direct Answer", "Practical Steps / Structured Breakdown"],
     };
   }
 
@@ -434,7 +599,83 @@ export async function runMultiAgentContextGathering(params: {
   conferences: DiscoveredJournal[];
   evidenceBlock: string;
   mathChecklist: string;
+  goGuidanceBlock?: string;
 }> {
+  // Chetak GO: Dedicated 4-Agent Pipeline (strictly excludes Literature & Web Agent)
+  if (params.modelTier === "chetak-go") {
+    const plan = runPlannerAgent(
+      params.prompt,
+      params.mode,
+      params.hasAttachment,
+      params.turnCount,
+      Boolean(params.isHumanizeRequest),
+      params.fullConversationText || params.prompt,
+      "chetak-go",
+      true,
+      {
+        primaryTopic: params.primaryTopicPrompt,
+        groundingContext: params.groundingContext,
+        partInfo: params.partInfo,
+        editChunkInfo: params.editChunkInfo,
+      }
+    );
+    const profile = runChetakGoIntentAgent(
+      params.prompt,
+      params.hasAttachment,
+      params.fullConversationText || params.prompt
+    );
+    const reasoning = runChetakGoReasoningAgent(profile, params.hasAttachment);
+    const quality = runChetakGoQualityAgent(profile, Boolean(params.humanize));
+
+    // Agent 1: Intent & Context Agent
+    params.onStep?.({
+      id: "go_intent",
+      agent: "Intent & Context Agent",
+      status: "done",
+      detail: `${profile.intentCategory} • ${profile.responseStyle}`,
+    });
+    // Agent 2: Reasoning & Structure Agent
+    params.onStep?.({
+      id: "go_reasoning",
+      agent: "Reasoning & Structure Agent",
+      status: "done",
+      detail: reasoning.summary,
+    });
+    // Agent 3: Clarity & Accuracy Agent
+    params.onStep?.({
+      id: "go_quality",
+      agent: "Clarity & Accuracy Agent",
+      status: "done",
+      detail: quality.summary,
+    });
+    // Agent 4: Chetak GO Response Agent (starting)
+    params.onStep?.({
+      id: "go_responder",
+      agent: "Chetak GO Response Agent",
+      status: "running",
+      detail: "Generating clear, helpful response…",
+    });
+
+    const mathChecklist = plan.needsMathAudit
+      ? [
+          "QUANTITATIVE ACCURACY CHECK:",
+          "- Double-check every arithmetic operation, sign, derivative, unit conversion, and percentage.",
+          "- Format equations cleanly in KaTeX (`$` inline, `$$` display) and highlight the final result.",
+        ].join("\n")
+      : "";
+
+    const goGuidanceBlock = [reasoning.blueprint, quality.guardrails].filter(Boolean).join("\n\n");
+    return {
+      plan,
+      sources: [],
+      journals: [],
+      conferences: [],
+      evidenceBlock: "",
+      mathChecklist,
+      goGuidanceBlock,
+    };
+  }
+
   // Agent 1: Planner Agent
   const plan = runPlannerAgent(
     params.prompt,
@@ -564,6 +805,7 @@ export function buildQ1SystemPrompt(
   options?: {
     partInfo?: ManuscriptPartSpec | null;
     editChunkInfo?: { chunkIndex: number; totalChunks: number; editInstruction: string } | null;
+    goGuidanceBlock?: string;
   }
 ): string {
   // 1. Humanizer Rewrite Mode (supports chunked up-to-100-page documents with embedded figures)
@@ -598,6 +840,31 @@ export function buildQ1SystemPrompt(
       ZERO_FAKE_DATA_DIRECTIVE,
       humanize ? ACADEMIC_HUMANIZER_DIRECTIVE : "",
       "Output ONLY the complete revised Markdown for this section chunk (no preamble or closing chatter).",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  // 1C. Chetak GO — Fast, Versatile, Everyday All-Purpose AI (4-Agent Pipeline, No References / No Web Agent)
+  if (plan.taskType === "chetak_go_everyday") {
+    const goWordDirective = plan.requestedWords
+      ? `LENGTH REQUEST: The user explicitly asked for ~**${plan.requestedWords} words**. Meet that depth cleanly with zero fluff.`
+      : "LENGTH MATCHING: Match response length naturally to the prompt — concise for quick everyday questions, well-structured and thorough when the user asks for details, plans, code, or analysis.";
+
+    return [
+      "You are Chetak GO, a fast, intelligent, everyday all-purpose AI assistant created by Ananta Labs India.",
+      `Detected Intent: ${plan.domain}.`,
+      "Answer **all** questions naturally and helpfully — just like a top mainstream conversational AI — covering everyday life, practical advice, cooking, travel, study help, emails & writing, translation, brainstorming, business, coding & debugging, math, engineering, science, and uploaded document Q&A.",
+      ZERO_FAKE_DATA_DIRECTIVE,
+      "CORE PRINCIPLES:",
+      "1. Warm, clear, human, and direct. Do NOT force rigid academic paper templates or Nomenclature tables onto casual or everyday questions.",
+      "2. Format naturally for readability: short crisp paragraphs, bullet points or numbered steps, Markdown tables when comparing or organizing options, fenced code blocks for code, and KaTeX (`$` / `$$`) only when math or equations genuinely help.",
+      "3. STRICT NO-REFERENCES RULE: NEVER append a 'References', 'Sources', 'Further Reading', or 'Bibliography' section, and NEVER output citation tags (`[1]`, `[S1]`, `[S2]`), DOIs, or unsolicited academic paper citations.",
+      "4. When an `<attached_user_document>` is provided, answer strictly from the uploaded document without inventing unstated facts or numbers; preserve any `[[CHETAK_FIGURE_N]]` tokens verbatim if present.",
+      "5. Never mention any underlying third-party API, model name, or provider; you are Chetak GO by Ananta Labs India.",
+      `6. ${goWordDirective}`,
+      options?.goGuidanceBlock ? `\n${options.goGuidanceBlock}` : "",
+      mathChecklist ? `\n${mathChecklist}` : "",
     ]
       .filter(Boolean)
       .join("\n\n");
