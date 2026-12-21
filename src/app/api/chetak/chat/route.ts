@@ -482,9 +482,9 @@ async function pipeGradioChetakGo(params: {
         data: [
           params.apiKey || "",
           JSON.stringify(params.localMessages),
-          (params.combinedContext || "").slice(0, 1800),
+          (params.combinedContext || "").slice(0, 900),
           params.temperature,
-          Math.min(params.maxTokens, 640),
+          Math.min(params.maxTokens, 512),
         ],
       }),
     });
@@ -622,18 +622,24 @@ async function pipeSovereignChetakGo(params: {
   ];
 
   // Native Gradio 6 Spaces (*.hf.space) use /gradio_api/call/chat SSE streaming.
+  // Use a compact prompt & context so CPU prefill finishes in ~1-2s instead of timing out.
   if (baseUrl.includes(".hf.space")) {
+    const compactSys = [
+      "You are Chetak GO by Ananta Labs India — a fast, friendly, everyday all-purpose AI assistant.",
+      "Answer directly, naturally, and concisely in clean Markdown. Never include a References section or [1]/[S1] citation tags.",
+      "If Context is provided, use it faithfully without inventing facts.",
+    ].join(" ");
     const compactGradioMessages: Msg[] = [
-      { role: "system", content: params.sysPrompt.slice(0, 1600) },
-      ...params.messages.filter((m) => m.role === "user" || m.role === "assistant").slice(-6),
+      { role: "system", content: compactSys },
+      ...params.messages.filter((m) => m.role === "user" || m.role === "assistant").slice(-4),
     ];
     const gradioOk = await pipeGradioChetakGo({
       baseUrl,
       apiKey: (params.apiKey || "").trim(),
       localMessages: compactGradioMessages,
-      combinedContext: combinedContext.slice(0, 1800),
+      combinedContext: combinedContext.slice(0, 900),
       temperature: params.temperature,
-      maxTokens: params.maxTokens,
+      maxTokens: Math.min(params.maxTokens, 512),
       onDelta: params.onDelta,
     });
     if (gradioOk) return true;
