@@ -35,6 +35,8 @@ from pydantic import BaseModel, Field, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = BASE_DIR / "config" / "model_config.json"
+V1_2_3B_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_2_3b"
+V1_2_OPT_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_2_optimized"
 V1_2_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_2"
 V1_1_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_1"
 V1_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1"
@@ -114,6 +116,9 @@ state: Dict[str, Any] = {
     "dtype": "bfloat16",
     "model_name": "Chetak 1.1",
     "adapter_loaded": None,
+    "base_parameters": 0,
+    "adapter_parameters": 0,
+    "total_parameters": 0,
     "math_engine": None,
     "is_loaded": False,
     "startup_time": time.time(),
@@ -139,6 +144,13 @@ class ChatCompletionRequest(BaseModel):
 class MathVerifyRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=8000)
     context: Optional[str] = Field(default=None, max_length=8000)
+
+
+class HybridDraftRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=4000)
+    mode: Optional[str] = Field(default="general", max_length=40)
+    grounding_context: Optional[str] = Field(default=None, max_length=8000)
+    max_tokens: Optional[int] = Field(default=180, ge=32, le=220)
 
 
 class DocumentAnalysisRequest(BaseModel):
@@ -194,26 +206,93 @@ async def startup_event():
         if has_cuda:
             load_kwargs["attn_implementation"] = "sdpa"
 
-        # Primary high-speed scientific instruction engine (clean SDPA bfloat16 weights — avoids synthetic LoRA template drift)
-        base_model = AutoModelForCausalLM.from_pretrained(
-            foundation_source,
-            **load_kwargs,
-        ).to(torch.device(device_str))
+        enable_lora = os.environ.get("CHETAK_ENABLE_LORA", "1").strip() == "1"
+        model_variant = os.environ.get("CHETAK_MODEL_VARIANT", "auto").strip().lower()
+        selected_adapter_dir: Optional[Path] = None
+        if enable_lora:
+            if model_variant in ("3b", "auto") and (V1_2_3B_MODEL_DIR / "adapter_config.json").exists():
+                selected_adapter_dir = V1_2_3B_MODEL_DIR
+            elif (V1_2_OPT_MODEL_DIR / "adapter_config.json").exists():
+                selected_adapter_dir = V1_2_OPT_MODEL_DIR
+            elif (V1_2_MODEL_DIR / "adapter_config.json").exists():
+                selected_adapter_dir = V1_2_MODEL_DIR
 
-        enable_lora = os.environ.get("CHETAK_ENABLE_LORA", "0").strip() == "1"
-        if enable_lora and V1_2_MODEL_DIR.exists() and (V1_2_MODEL_DIR / "adapter_config.json").exists():
-            print(f"[STARTUP] Loading & merging CHETAK LoRA adapter from {V1_2_MODEL_DIR}...", flush=True)
-            peft_model = PeftModel.from_pretrained(base_model, str(V1_2_MODEL_DIR))
-            state["model"] = peft_model.merge_and_unload()
-            if has_cuda:
-                state["model"] = state["model"].to(dtype=compute_dtype, device=torch.device(device_str))
-            state["adapter_loaded"] = f"{V1_2_MODEL_DIR.name} (merged)"
+        if selected_adapter_dir is not None:
+            adapter_cfg = json.loads((selected_adapter_dir / "adapter_config.json").read_text(encoding="utf-8"))
+            adapter_base = adapter_cfg.get("base_model_name_or_path", foundation_name)
+            if adapter_base and adapter_base != foundation_name and "0.5B" not in adapter_base:
+                # 2B-3B adapter: load matching foundation model instead of local 0.5B weights
+                foundation_source = adapter_base
+                tokenizer = AutoTokenizer.from_pretrained(foundation_source, trust_remote_code=True)
+                if tokenizer.pad_token is None:
+                    tokenizer.pad_token = tokenizer.eos_token
+                state["tokenizer"] = tokenizer
+                want_4bit = os.environ.get("CHETAK_LOAD_IN_4BIT", "0").strip() == "1"
+                if has_cuda and not want_4bit:
+                    total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+                    if total_vram_gb < 7.0:
+                        want_4bit = True
+                if want_4bit and has_cuda:
+                    from transformers import BitsAndBytesConfig
+                    load_kwargs["quantization_config"] = BitsAndBytesConfig(
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_use_double_quant=True,
+                        bnb_4bit_compute_dtype=compute_dtype,
+                    )
+                    load_kwargs["device_map"] = {"": 0}
+                    print(f"[STARTUP] Loading 3B foundation {foundation_source} in 4-bit NF4...", flush=True)
+                    base_model = AutoModelForCausalLM.from_pretrained(foundation_source, **load_kwargs)
+                else:
+                    print(f"[STARTUP] Loading 3B foundation {foundation_source} on {device_str} ({compute_dtype})...", flush=True)
+                    base_model = AutoModelForCausalLM.from_pretrained(foundation_source, **load_kwargs).to(torch.device(device_str))
+            else:
+                base_model = AutoModelForCausalLM.from_pretrained(foundation_source, **load_kwargs).to(torch.device(device_str))
+
+            base_param_count = int(sum(p.numel() for p in base_model.parameters()))
+            print(f"[STARTUP] Loading & attaching CHETAK LoRA adapter from {selected_adapter_dir}...", flush=True)
+            peft_model = PeftModel.from_pretrained(base_model, str(selected_adapter_dir))
+            try:
+                adapter_param_count = int(peft_model.get_nb_trainable_parameters()[0])
+            except Exception:
+                adapter_param_count = int(sum(p.numel() for n, p in peft_model.named_parameters() if "lora_" in n))
+            # If PeftModel loaded adapter frozen, get_nb_trainable_parameters returns 0; fall back to lora_ tensor sum
+            if adapter_param_count == 0:
+                adapter_param_count = int(sum(p.numel() for n, p in peft_model.named_parameters() if "lora_" in n))
+            state["base_parameters"] = base_param_count
+            state["adapter_parameters"] = adapter_param_count
+            state["total_parameters"] = base_param_count + adapter_param_count
+
+            if "quantization_config" in load_kwargs:
+                state["model"] = peft_model
+                state["adapter_loaded"] = f"{selected_adapter_dir.name} (4bit-qlora)"
+            else:
+                state["model"] = peft_model.merge_and_unload()
+                if has_cuda:
+                    state["model"] = state["model"].to(dtype=compute_dtype, device=torch.device(device_str))
+                state["adapter_loaded"] = f"{selected_adapter_dir.name} (merged)"
+
+            if selected_adapter_dir == V1_2_3B_MODEL_DIR:
+                state["model_name"] = "Chetak 1.2 (3B All-Eng)"
+            elif selected_adapter_dir == V1_2_OPT_MODEL_DIR:
+                state["model_name"] = "Chetak 1.2 (0.5B Optimized)"
+            else:
+                state["model_name"] = "Chetak 1.2"
         else:
+            # Primary high-speed scientific instruction engine (clean SDPA bfloat16 weights — avoids synthetic LoRA template drift)
+            base_model = AutoModelForCausalLM.from_pretrained(
+                foundation_source,
+                **load_kwargs,
+            ).to(torch.device(device_str))
+            base_param_count = int(sum(p.numel() for p in base_model.parameters()))
+            state["base_parameters"] = base_param_count
+            state["adapter_parameters"] = 0
+            state["total_parameters"] = base_param_count
             state["model"] = base_model
             state["adapter_loaded"] = "scientific-core-sdpa"
+            state["model_name"] = "Chetak 1.1"
 
         state["doc_model"] = state["model"]
-        state["model_name"] = "Chetak 1.1"
         state["model"].eval()
         state["is_loaded"] = True
         print(f"[STARTUP] {state['model_name']} Service is ready ({state['adapter_loaded']}).", flush=True)
@@ -240,6 +319,10 @@ async def health_check():
         "service": "ANANTA RESEARCH AI v1.1 Inference Engine",
         "model": state["model_name"],
         "adapter": state["adapter_loaded"],
+        "base_parameters": state["base_parameters"],
+        "adapter_parameters": state["adapter_parameters"],
+        "total_parameters": state["total_parameters"],
+        "hybrid_ready": bool(state["is_loaded"]),
         "device": state["device"],
         "dtype": state["dtype"],
         "is_loaded": state["is_loaded"],
@@ -305,6 +388,62 @@ async def verify_math_endpoint(req: MathVerifyRequest):
         state["math_engine"] = MathVerificationEngine()
     audit = await asyncio.to_thread(state["math_engine"].audit_text_mathematics, req.text)
     return audit
+
+
+@app.post("/v1/hybrid_draft")
+async def hybrid_draft_endpoint(req: HybridDraftRequest):
+    """Generate a fast sovereign 0.5B draft + SymPy math audit for fusion with NVIDIA NIM."""
+    if not state["is_loaded"] or state["model"] is None:
+        raise HTTPException(status_code=503, detail="Chetak sovereign 0.5B model is not yet loaded.")
+
+    model = state["model"]
+    tokenizer = state["tokenizer"]
+    device = state["device"]
+    if not state["math_engine"]:
+        state["math_engine"] = MathVerificationEngine()
+
+    hybrid_sys = (
+        "You are Chetak 1.2 Sovereign Core (Ananta Labs India). Output a concise, rigorous scientific "
+        "and engineering draft containing the key governing equations in $$...$$ LaTeX, explicit SI units, "
+        "and epistemic markers ([VERIFIED FACT] or [THEORETICAL INTERPRETATION]). Keep it brief and accurate."
+    )
+    user_block = req.prompt.strip()
+    if req.grounding_context and req.grounding_context.strip():
+        user_block = f"Context:\n{req.grounding_context.strip()[:2500]}\n\nRequest:\n{user_block}"
+
+    prompt_text = (
+        f"<|im_start|>system\n{hybrid_sys}<|im_end|>\n"
+        f"<|im_start|>user\n{user_block}<|im_end|>\n"
+        f"<|im_start|>assistant\n"
+    )
+    inputs = tokenizer(prompt_text, return_tensors="pt", max_length=1536, truncation=True).to(device)
+    max_new = min(int(req.max_tokens or 180), 220)
+
+    async with _inference_semaphore:
+        out_ids, gen_latency = await asyncio.to_thread(
+            _run_sync_generation,
+            model,
+            tokenizer,
+            inputs,
+            max_new,
+            0.15,
+        )
+
+    prompt_tokens = int(inputs["input_ids"].shape[1])
+    completion_tokens = max(0, int(out_ids.shape[1] - prompt_tokens))
+    draft_text = tokenizer.decode(out_ids[0][prompt_tokens:], skip_special_tokens=True).strip()
+    math_audit = await asyncio.to_thread(state["math_engine"].audit_text_mathematics, draft_text)
+
+    return {
+        "draft": draft_text,
+        "model": state["model_name"],
+        "adapter": state["adapter_loaded"] or "ananta_research_ai_v1_2_optimized",
+        "device": device,
+        "total_parameters": state["total_parameters"],
+        "latency_ms": round(gen_latency * 1000.0, 1),
+        "tokens_per_second": round(completion_tokens / max(gen_latency, 1e-4), 2),
+        "math_audit": math_audit,
+    }
 
 
 def _run_sync_generation(model, tokenizer, inputs, max_new_tokens: int, temperature: float):

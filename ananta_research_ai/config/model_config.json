@@ -78,6 +78,16 @@
         "verdict": "Exceeds 4GB VRAM without aggressive CPU offloading in full LoRA"
       },
       {
+        "name": "Qwen/Qwen2.5-3B-Instruct",
+        "params": "3.09B",
+        "license": "Apache 2.0",
+        "math_reasoning_score": 9.7,
+        "scientific_qa_score": 9.6,
+        "vram_training_gb": 6.2,
+        "commercial_use": "Approved",
+        "verdict": "Selected Cloud GPU (Google Colab) 2B-3B all-engineering foundation model (4-bit QLoRA on T4 / native bf16 on L4 & A100)"
+      },
+      {
         "name": "microsoft/Phi-3.5-mini-instruct",
         "params": "3.82B",
         "license": "MIT",
@@ -88,5 +98,79 @@
         "verdict": "Significantly exceeds local 4GB VRAM hardware capacity"
       }
     ]
+  },
+  "cloud_gpu_3b_profile": {
+    "model_id": "ananta-research-ai-v1.2-3b-all-eng",
+    "foundation_model": "Qwen/Qwen2.5-3B-Instruct",
+    "base_parameters": "3.09B",
+    "total_parameters": "3.15B",
+    "adapter_output_dir": "models/ananta_research_ai_v1_2_3b",
+    "checkpoint_dir": "models/checkpoints_v1_2_3b",
+    "colab_notebook": "colab/Chetak_v1_2_3B_Colab_Cloud_GPU_Training.ipynb",
+    "supported_presets": {
+      "3b": "Qwen/Qwen2.5-3B-Instruct",
+      "3b-coder": "Qwen/Qwen2.5-Coder-3B-Instruct",
+      "2b": "google/gemma-2-2b-it",
+      "3.8b": "microsoft/Phi-3.5-mini-instruct",
+      "1.5b": "Qwen/Qwen2.5-1.5B-Instruct"
+    },
+    "lora_config": {
+      "r": 32,
+      "lora_alpha": 64,
+      "lora_dropout": 0.05,
+      "target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj"
+      ]
+    },
+    "hardware_profiles": {
+      "colab_t4_15gb": "4-bit NF4 double-quant QLoRA + fp16 compute + float32 master LoRA weights + gradient checkpointing",
+      "colab_l4_22gb": "Native bfloat16 LoRA + TF32 + SDPA",
+      "colab_a100_40gb_80gb": "Native bfloat16 LoRA + TF32 + SDPA (high-throughput)"
+    },
+    "dataset_all_engineering": {
+      "total_verified_examples": 78000,
+      "train_examples": 70200,
+      "val_examples": 3900,
+      "test_examples": 3900,
+      "benchmark_questions": 340,
+      "total_domains": 28,
+      "engineering_and_computing_disciplines": 19,
+      "domains": [
+        "Aerospace and aeronautical engineering",
+        "Agricultural and biosystems engineering",
+        "Artificial intelligence and machine learning",
+        "Automotive and propulsion engineering",
+        "Biology and life sciences",
+        "Biomedical engineering",
+        "Chemical engineering",
+        "Chemistry",
+        "Civil engineering",
+        "Computer science",
+        "Electrical and electronics engineering",
+        "Environmental and water resources engineering",
+        "Experimental design and scientific review",
+        "Hypothesis generation",
+        "Industrial and systems engineering",
+        "Literature review and paper analysis",
+        "Marine, naval, and ocean engineering",
+        "Materials science and metallurgical engineering",
+        "Mathematics and mathematical reasoning",
+        "Mechanical engineering",
+        "Nuclear engineering",
+        "Petroleum, mining, and geological engineering",
+        "Physics and applied sciences",
+        "Renewable energy and power systems engineering",
+        "Research gap identification",
+        "Research methodology",
+        "Robotics, mechatronics, and control engineering",
+        "Telecommunications and RF engineering"
+      ]
+    }
   }
 }

@@ -335,6 +335,10 @@ class MathVerificationEngine:
         for latex_sym, sym_name in sorted(self.GREEK_AND_SYMBOLS.items(), key=lambda x: -len(x[0])):
             s = re.sub(re.escape(latex_sym) + r"(?![A-Za-z])", f" {sym_name} ", s)
         s = re.sub(r"\\(approx|equiv|simeq|cong)", "=", s)
+        s = re.sub(r"\\arcsin\b", " asin ", s)
+        s = re.sub(r"\\arccos\b", " acos ", s)
+        s = re.sub(r"\\arctan\b", " atan ", s)
+        s = re.sub(r"\\(ln|log|exp|sin|cos|tan|sinh|cosh|tanh)\b", r" \1 ", s)
         s = re.sub(r"\\[A-Za-z]+", " ", s)
         s = s.replace("\\", " ")
         s = s.replace("{", "(").replace("}", ")")
