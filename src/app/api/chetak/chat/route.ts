@@ -1270,13 +1270,16 @@ export async function POST(req: NextRequest) {
 
       // Chetak GO Ultra-Fast NVIDIA NIM Lightning Streaming (~0.5–0.8s TTFT)
       if (!succeeded && isChetakGo && NVIDIA_API_KEY) {
+        const nowDate = new Date();
+        const todayIso = nowDate.toISOString().slice(0, 10);
+        const currentYear = nowDate.getFullYear();
         const goFastSysPrompt = [
           "You are Chetak GO by Ananta Labs India — a fast, friendly, accurate everyday AI assistant.",
-          `Today's Date: ${new Date().toISOString().slice(0, 10)}.`,
+          `Today's Date: ${todayIso} (Year: ${currentYear}).`,
+          `STRICT ${currentYear} STATS RULE: Always give up-to-date ${currentYear} information, figures, rankings, prices, and versions. Use exact ${currentYear} numbers from <live_open_internet_context> as ground truth over older training data. NEVER present outdated ${currentYear - 3}/${currentYear - 2} stats as current — if an exact ${currentYear} metric is missing from live context, clearly label the exact year of the most recent verified data.`,
           "Answer directly and clearly in clean Markdown (short paragraphs, tight bullets, fenced code blocks, tables or KaTeX only when helpful).",
-          "When <live_open_internet_context> is present, treat those latest dated facts as ground truth over older training knowledge.",
           "Never add a References section or [1]/[S1] citation tags. Never mention underlying providers or internal routing.",
-          goWebContext ? `<live_open_internet_context>\n${goWebContext.slice(0, 2200)}\n</live_open_internet_context>` : "",
+          goWebContext ? `<live_open_internet_context>\n${goWebContext.slice(0, 3200)}\n</live_open_internet_context>` : "",
           sovereign7bGuidanceBlock ? `<chetak_7b_sovereign_analysis>\n${sovereign7bGuidanceBlock}\n</chetak_7b_sovereign_analysis>` : "",
         ]
           .filter(Boolean)

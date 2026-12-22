@@ -461,19 +461,27 @@ export async function runAutoScientificWebSearch(
   const crossRefLimit = Math.min(Math.ceil(targetCount * 0.5), 20);
   const arxivLimit = Math.min(Math.ceil(targetCount * 0.25), 8);
 
-  const { minRecentYear, fallbackMinYear } = getAcademicRecencyWindow();
+  const { currentYear, minRecentYear, fallbackMinYear } = getAcademicRecencyWindow();
 
   const [journalsRes, conferencesRes, openAlexRes, crossRefRes, arxivRes, wikiRes] = await Promise.all([
     searchOpenAlexJournals(query, 12),
     options?.includeConferences ? searchOpenAlexConferences(query, 8) : Promise.resolve([]),
-    searchOpenAlexWorks(query, openAlexLimit, minRecentYear),
-    searchCrossRef(query, crossRefLimit, minRecentYear),
-    searchArxiv(query, arxivLimit, minRecentYear),
+    searchOpenAlexWorks(query, openAlexLimit, currentYear),
+    searchCrossRef(query, crossRefLimit, currentYear),
+    searchArxiv(query, arxivLimit, currentYear),
     searchWikipedia(query),
   ]);
 
   let academicCombined = [...openAlexRes, ...crossRefRes, ...arxivRes];
-  // Only widen to fallbackMinYear if a niche query returned < 3 recent academic works
+  // Backfill with minRecentYear (e.g., 2025) if strict currentYear search returned fewer than needed
+  if (academicCombined.length < Math.min(targetCount, 6)) {
+    const [oaPrev, crPrev] = await Promise.all([
+      searchOpenAlexWorks(query, openAlexLimit, minRecentYear),
+      searchCrossRef(query, crossRefLimit, minRecentYear),
+    ]);
+    academicCombined = [...academicCombined, ...oaPrev, ...crPrev];
+  }
+  // Only widen to fallbackMinYear if a niche query still returned < 3 recent academic works
   if (academicCombined.length < 3) {
     const [oaFallback, crFallback] = await Promise.all([
       searchOpenAlexWorks(query, openAlexLimit, fallbackMinYear),
@@ -580,7 +588,7 @@ export function formatSourcesForPrompt(
       return `[${s.id}] ${s.title}\n${metaParts.join(" | ")}\nAbstract/Excerpt: ${s.snippet}`;
     });
     blocks.push(
-      `CURRENT DATE: ${todayIso} | STRICTLY LATEST VERIFIED LITERATURE (${minRecentYear}–${currentYear}, sorted newest-first — prioritize the most recent findings and never treat outdated figures as current):\n${workLines.join("\n\n")}`
+      `CURRENT DATE: ${todayIso} | STRICTLY LATEST ${currentYear}–${minRecentYear} VERIFIED LITERATURE (sorted newest-first; prioritize ${currentYear} findings and never treat outdated figures as current):\n${workLines.join("\n\n")}`
     );
   }
 

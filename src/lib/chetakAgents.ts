@@ -763,12 +763,19 @@ export async function runMultiAgentContextGathering(params: {
     detail: `${plan.domain} • ${plan.taskType.replace(/_/g, " ")}${plan.requestedPages ? ` • ${plan.requestedPages}p` : ""}${plan.requestedIntroWords ? ` • Intro ${plan.requestedIntroWords}w` : ""}${plan.requestedRefCount ? ` • ${plan.requestedRefCount} refs` : ""}`,
   });
 
-  // Agent 2: Live Journal, Conference & Web Research Agent (Latest sources only)
+  // Agent 2: Live Journal, Conference & Web Research Agent (Strictly latest 2026 sources)
   const { currentYear, minRecentYear } = getAcademicRecencyWindow();
   let sources: VerifiedSource[] = Array.isArray(params.precomputedSources) ? params.precomputedSources : [];
   let journals: DiscoveredJournal[] = [];
   let conferences: DiscoveredJournal[] = [];
   let generalLiveWebContext = "";
+  const nonGoProfile = runChetakGoIntentAgent(params.prompt, params.hasAttachment);
+  const wantsLiveStats = shouldFetchOpenInternetForGo(
+    params.prompt,
+    params.hasAttachment,
+    nonGoProfile,
+    null
+  );
 
   if (plan.needsWebSearch && sources.length === 0) {
     params.onStep?.({
@@ -776,41 +783,44 @@ export async function runMultiAgentContextGathering(params: {
       agent: plan.includeConferences ? "Journal & Conference Agent" : "Literature & Web Agent",
       status: "running",
       detail: plan.includeConferences
-        ? `Analyzing manuscript subject & matching latest (${minRecentYear}–${currentYear}) journals (Q1–Q4) + conferences…`
-        : `Searching latest ${minRecentYear}–${currentYear} peer-reviewed literature on "${plan.searchQuery.slice(0, 48)}"…`,
+        ? `Analyzing manuscript subject & matching latest (${currentYear}–${minRecentYear}) journals (Q1–Q4) + conferences…`
+        : `Searching latest ${currentYear}–${minRecentYear} peer-reviewed literature & live stats on "${plan.searchQuery.slice(0, 48)}"…`,
     });
     const searchSeed = params.primaryTopicPrompt?.trim() || params.prompt;
-    const searchRes = await runAutoScientificWebSearch(searchSeed, {
-      includeConferences: plan.includeConferences,
-      documentContext: params.groundingContext?.trim() ? params.groundingContext : undefined,
-      desiredRefCount: plan.requestedRefCount || undefined,
-    });
+    const [searchRes, liveStatsRes] = await Promise.all([
+      runAutoScientificWebSearch(searchSeed, {
+        includeConferences: plan.includeConferences,
+        documentContext: params.groundingContext?.trim() ? params.groundingContext : undefined,
+        desiredRefCount: plan.requestedRefCount || undefined,
+      }),
+      wantsLiveStats
+        ? fetchOpenInternetForGo(params.prompt, {
+            isCoding: nonGoProfile.isCoding,
+            maxChars: 3000,
+            fastTimeoutMs: 1600,
+          })
+        : Promise.resolve(null),
+    ]);
     sources = searchRes.sources;
     journals = searchRes.journals;
     conferences = searchRes.conferences;
+    if (liveStatsRes?.compactContext) {
+      generalLiveWebContext = liveStatsRes.compactContext;
+    }
     params.onStep?.({
       id: "researcher",
       agent: plan.includeConferences ? "Journal & Conference Agent" : "Literature & Web Agent",
       status: "done",
       detail: plan.includeConferences
-        ? `Matched ${journals.length} journals (all tiers) & ${conferences.length} conferences (${minRecentYear}–${currentYear})`
+        ? `Matched ${journals.length} journals (all tiers) & ${conferences.length} conferences (${currentYear}–${minRecentYear})`
         : sources.length > 0 || journals.length > 0
-        ? `Gathered ${journals.length} journals & ${sources.length} latest (${minRecentYear}–${currentYear}) verified sources`
+        ? `Gathered ${journals.length} journals, ${sources.length} latest (${currentYear}–${minRecentYear}) sources${liveStatsRes?.rawCount ? ` & ${liveStatsRes.rawCount} live ${currentYear} facts` : ""}`
         : "Using verified first-principles scientific knowledge",
     });
-  } else if (
-    params.mode === "general" &&
-    shouldFetchOpenInternetForGo(
-      params.prompt,
-      params.hasAttachment,
-      runChetakGoIntentAgent(params.prompt, params.hasAttachment),
-      null
-    )
-  ) {
-    const generalProfile = runChetakGoIntentAgent(params.prompt, params.hasAttachment);
+  } else if (wantsLiveStats) {
     const liveWebRes = await fetchOpenInternetForGo(params.prompt, {
-      isCoding: generalProfile.isCoding,
-      maxChars: 2400,
+      isCoding: nonGoProfile.isCoding,
+      maxChars: 3000,
       fastTimeoutMs: 1600,
     });
     generalLiveWebContext = liveWebRes.compactContext;
@@ -820,7 +830,7 @@ export async function runMultiAgentContextGathering(params: {
       status: "done",
       detail:
         liveWebRes.rawCount > 0
-          ? `Fetched ${liveWebRes.rawCount} latest live facts (${liveWebRes.sourcesUsed.join(", ")})`
+          ? `Fetched ${liveWebRes.rawCount} latest ${currentYear} live facts (${liveWebRes.sourcesUsed.join(", ")})`
           : "Using verified core knowledge",
     });
   } else {
@@ -907,7 +917,7 @@ export function buildQ1SystemPrompt(
   }
 ): string {
   const { todayIso, currentYear, minRecentYear } = getAcademicRecencyWindow();
-  const upToDateGrounding = `Current Date: ${todayIso} (Year: ${currentYear}). Always prioritize the latest available data (${minRecentYear}–${currentYear}) and any provided live fetched context over older training knowledge.`;
+  const upToDateGrounding = `Current Date: ${todayIso} (Year: ${currentYear}). STRICT ${currentYear} UP-TO-DATE POLICY: Present ALL statistics, figures, rankings, prices, versions, and developments strictly as of ${currentYear}. NEVER cite outdated ${currentYear - 3}/${currentYear - 2} figures as current. Prioritize exact ${currentYear} numbers from <live_open_internet_context> and <live_web_and_literature_evidence> over older training knowledge; if a specific ${currentYear} number is unavailable in live context, explicitly state the exact year of the latest verified figure rather than presenting old stats as ${currentYear}.`;
   // 1. Humanizer Rewrite Mode (supports chunked up-to-100-page documents with embedded figures)
   if (plan.taskType === "humanize_rewrite") {
     const chunkLine = options?.editChunkInfo

@@ -382,6 +382,24 @@ export function isBreakingOrVeryRecentPrompt(prompt: string): boolean {
   );
 }
 
+export function buildCurrentYearQuery(query: string, currentYear = new Date().getFullYear()): string {
+  const trimmed = query.trim();
+  if (!trimmed) return "";
+  if (/\b(19|20)\d{2}\b/.test(trimmed)) return trimmed;
+  return `${trimmed} ${currentYear}`;
+}
+
+function unwrapBingNewsUrl(rawUrl: string): string {
+  const clean = decodeHtmlEntities(rawUrl.trim());
+  try {
+    const parsed = new URL(clean);
+    const target = parsed.searchParams.get("url");
+    return target ? decodeURIComponent(target) : clean;
+  } catch {
+    return clean;
+  }
+}
+
 export function shouldFetchOpenInternetForGo(
   prompt: string,
   hasAttachment: boolean,
@@ -397,21 +415,33 @@ export function shouldFetchOpenInternetForGo(
   const currentYear = new Date().getFullYear();
   const dynamicYearRe = new RegExp(`\\b(${currentYear - 1}|${currentYear}|${currentYear + 1})\\b`);
 
-  // With Chetak 7B + NVIDIA NIM Lightning fused in Chetak GO, skip slow web scraping
-  // on general knowledge, coding, writing, and explanations; ONLY hit the open internet
-  // when the question genuinely requires live/current/real-time facts.
-  const needsLiveLookup =
+  const hasExplicitLiveOrStatSignal =
     isBreakingOrVeryRecentPrompt(p) ||
     dynamicYearRe.test(p) ||
-    /\b(recent|up\s*to\s*date|uptodate|newest|this\s+year|version|pricing|rate|schedule|who\s+is\s+the\s+(ceo|president|prime\s+minister|pm|cm)|search\s+(the\s+)?web|look\s+up|online)\b/i.test(
+    /\b(recent|up\s*to\s*date|uptodate|newest|this\s+year|as\s+of|stats?|statistics?|figures?|numbers?|data|report|survey|index|population|gdp|economy|economic|inflation|unemployment|growth\s+rate|interest\s+rate|literacy|poverty|market\s+cap|valuation|revenue|net\s+worth|billionaires?|richest|wealthiest|largest|biggest|highest|lowest|fastest|top\s+\d+|best\s+|ranking|rankings?|leaderboard|benchmark|winner|champion|title|trophy|record|standings|ceo|president|prime\s+minister|pm|cm|governor|minister|leader|version|pricing|rate|schedule|crypto|bitcoin|btc|eth|gold|silver|petrol|diesel|nifty|sensex|nasdaq|s&p|forex|dollar|rupee|ai\s+models?|llm|search\s+(the\s+)?web|look\s+up|online)\b/i.test(
       p
     );
 
-  if (hasAttachment && !needsLiveLookup) {
+  if (hasExplicitLiveOrStatSignal) {
+    return true;
+  }
+
+  // Skip live lookup for purely self-contained creative, writing, coding, or attached-document requests
+  if (hasAttachment || profile.wantsDraft || profile.isCoding) {
+    return false;
+  }
+  if (
+    /\b(poem|story|joke|riddle|translate|grammar|rewrite|paraphrase|essay|letter|email|resume|cover\s+letter|recipe|workout|diet\s+plan|explain\s+(?:how|why)\s+(?:a|an|the)?\s*(?:photosynthesis|gravity|osmosis|recursion|binary\s+search))\b/i.test(
+      p
+    )
+  ) {
     return false;
   }
 
-  return needsLiveLookup;
+  // Fetch 2026 live data automatically for general world-knowledge / entity factual questions
+  return /\b(who\s+is|what\s+is\s+the|how\s+many|how\s+much|which\s+country|which\s+company|list\s+of|compare|vs\.?|versus)\b/i.test(
+    p
+  );
 }
 
 function isSafePublicHttpsUrl(rawUrl: string): boolean {
@@ -592,6 +622,7 @@ async function fetchGoogleNewsRss(query: string, timeoutMs = 1500): Promise<GoWe
   });
   if (!xml) return [];
 
+  const currentYear = new Date().getFullYear();
   const maxAgeMs = 365 * 24 * 60 * 60 * 1000;
   const nowMs = Date.now();
   const parsed: Array<GoWebSnippet & { ts: number }> = [];
@@ -626,7 +657,9 @@ async function fetchGoogleNewsRss(query: string, timeoutMs = 1500): Promise<GoWe
   }
 
   parsed.sort((a, b) => b.ts - a.ts);
-  return parsed.slice(0, 5).map(({ ts: _ts, ...item }) => item);
+  const currentYearItems = parsed.filter((it) => it.publishedYear === currentYear);
+  const finalItems = currentYearItems.length > 0 ? currentYearItems : parsed;
+  return finalItems.slice(0, 7).map(({ ts: _ts, ...item }) => item);
 }
 
 async function fetchBingNewsRss(query: string, timeoutMs = 1500): Promise<GoWebSnippet[]> {
@@ -636,6 +669,7 @@ async function fetchBingNewsRss(query: string, timeoutMs = 1500): Promise<GoWebS
   });
   if (!xml) return [];
 
+  const currentYear = new Date().getFullYear();
   const maxAgeMs = 365 * 24 * 60 * 60 * 1000;
   const nowMs = Date.now();
   const parsed: Array<GoWebSnippet & { ts: number }> = [];
@@ -655,7 +689,7 @@ async function fetchBingNewsRss(query: string, timeoutMs = 1500): Promise<GoWebS
 
     const cleanTitle = stripCdataAndEntities(titleRaw).slice(0, 160);
     const cleanDesc = stripCdataAndEntities(descRaw).slice(0, 420);
-    const link = stripCdataAndEntities(linkRaw);
+    const link = unwrapBingNewsUrl(stripCdataAndEntities(linkRaw));
     const sourceName = stripCdataAndEntities(sourceRaw).slice(0, 60);
     const ts = Date.parse(stripCdataAndEntities(pubDateRaw));
     if (!cleanTitle || !Number.isFinite(ts) || nowMs - ts > maxAgeMs) continue;
@@ -676,7 +710,9 @@ async function fetchBingNewsRss(query: string, timeoutMs = 1500): Promise<GoWebS
   }
 
   parsed.sort((a, b) => b.ts - a.ts);
-  return parsed.slice(0, 5).map(({ ts: _ts, ...item }) => item);
+  const currentYearItems = parsed.filter((it) => it.publishedYear === currentYear);
+  const finalItems = currentYearItems.length > 0 ? currentYearItems : parsed;
+  return finalItems.slice(0, 7).map(({ ts: _ts, ...item }) => item);
 }
 
 async function fetchDuckDuckGoHtml(
@@ -736,23 +772,43 @@ async function fetchDuckDuckGoHtml(
   return results;
 }
 
-async function fetchWikipediaSummaries(query: string): Promise<GoWebSnippet[]> {
-  const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&format=json&srsearch=${encodeURIComponent(query)}`;
-  const raw = await fetchTextWithTimeout(searchUrl, 4000, 80_000);
+async function fetchWikipediaSummaries(query: string, yearQuery?: string): Promise<GoWebSnippet[]> {
+  const effectiveQuery = yearQuery || buildCurrentYearQuery(query);
+  const currentYear = new Date().getFullYear();
+  const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=4&srprop=snippet|timestamp&format=json&srsearch=${encodeURIComponent(effectiveQuery)}`;
+  const raw = await fetchTextWithTimeout(searchUrl, 1600, 80_000);
   if (!raw) return [];
   try {
     const data = JSON.parse(raw) as {
-      query?: { search?: Array<{ title?: string; snippet?: string }> };
+      query?: { search?: Array<{ title?: string; snippet?: string; timestamp?: string }> };
     };
     const searchItems = (data.query?.search || []).filter(
-      (s): s is { title: string; snippet?: string } => Boolean(s.title && s.title.trim())
+      (s): s is { title: string; snippet?: string; timestamp?: string } => Boolean(s.title && s.title.trim())
     );
-    const titles = searchItems.map((s) => s.title).slice(0, 2);
+    const results: GoWebSnippet[] = [];
 
+    // Emit 2026-anchored search snippets immediately (with edit timestamp!)
+    for (const item of searchItems) {
+      const cleanSnip = item.snippet ? stripHtmlTags(item.snippet) : "";
+      if (cleanSnip.length < 30) continue;
+      const updatedDate = item.timestamp ? item.timestamp.slice(0, 10) : undefined;
+      const snippetYear = extractMaxRecentYear(`${item.title} ${cleanSnip}`, currentYear);
+      const tsYear = updatedDate ? Number(updatedDate.slice(0, 4)) : undefined;
+      results.push({
+        title: item.title,
+        text: cleanSnip,
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, "_"))}`,
+        source: "wikipedia",
+        publishedAt: updatedDate,
+        publishedYear: snippetYear ?? (tsYear && Number.isFinite(tsYear) ? tsYear : undefined),
+      });
+    }
+
+    const topItems = searchItems.slice(0, 2);
     const summaries = await Promise.allSettled(
-      titles.map(async (title): Promise<GoWebSnippet | null> => {
-        const sumUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, "_"))}`;
-        const sumRaw = await fetchTextWithTimeout(sumUrl, 3500, 80_000);
+      topItems.map(async (item): Promise<GoWebSnippet | null> => {
+        const sumUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(item.title.replace(/ /g, "_"))}`;
+        const sumRaw = await fetchTextWithTimeout(sumUrl, 1300, 80_000);
         if (!sumRaw) return null;
         const s = JSON.parse(sumRaw) as {
           title?: string;
@@ -761,32 +817,23 @@ async function fetchWikipediaSummaries(query: string): Promise<GoWebSnippet[]> {
           content_urls?: { desktop?: { page?: string } };
         };
         if (s.type === "disambiguation" || !s.extract || s.extract.length < 40) return null;
+        const updatedDate = item.timestamp ? item.timestamp.slice(0, 10) : undefined;
+        const tsYear = updatedDate ? Number(updatedDate.slice(0, 4)) : undefined;
+        const snippetYear = extractMaxRecentYear(`${s.title || item.title} ${s.extract}`, currentYear);
         return {
-          title: s.title || title,
+          title: s.title || item.title,
           text: s.extract.trim().slice(0, 900),
           url: s.content_urls?.desktop?.page || "",
           source: "wikipedia",
+          publishedAt: updatedDate,
+          publishedYear: snippetYear ?? (tsYear && tsYear === currentYear ? currentYear : undefined),
         };
       })
     );
 
-    const results: GoWebSnippet[] = [];
     for (const r of summaries) {
       if (r.status === "fulfilled" && r.value !== null) {
         results.push(r.value);
-      }
-    }
-    // Add the top search snippet for the 3rd match if available
-    const third = searchItems[2];
-    if (third?.snippet) {
-      const cleanSnip = stripHtmlTags(third.snippet);
-      if (cleanSnip.length >= 35) {
-        results.push({
-          title: third.title,
-          text: cleanSnip,
-          url: `https://en.wikipedia.org/wiki/${encodeURIComponent(third.title.replace(/ /g, "_"))}`,
-          source: "wikipedia",
-        });
       }
     }
     return results;
@@ -898,6 +945,51 @@ async function fetchPublicPageExcerpt(url: string, fallbackTitle: string): Promi
   ];
 }
 
+async function fetchStatArticleExcerpt(
+  url: string,
+  queryTerms: string[],
+  fallbackTitle: string,
+  timeoutMs = 1000
+): Promise<GoWebSnippet[]> {
+  if (!isSafePublicHttpsUrl(url) || queryTerms.length === 0) return [];
+  const html = await fetchTextWithTimeout(url, timeoutMs, 130_000);
+  if (!html) return [];
+
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const pageTitle = titleMatch ? stripHtmlTags(titleMatch[1]).slice(0, 110) : fallbackTitle;
+
+  const cleanedHtml = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<nav[\s\S]*?<\/nav>/gi, " ")
+    .replace(/<header[\s\S]*?<\/header>/gi, " ")
+    .replace(/<footer[\s\S]*?<\/footer>/gi, " ");
+
+  const blocks = Array.from(cleanedHtml.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi))
+    .map((m) => stripHtmlTags(m[1]))
+    .filter((t) => {
+      if (t.length < 60 || t.length > 500 || JUNK_TEXT_RE.test(t) || !/\d/.test(t)) return false;
+      const lower = t.toLowerCase();
+      return queryTerms.some((term) => lower.includes(term));
+    })
+    .slice(0, 3);
+
+  if (blocks.length === 0) return [];
+  const now = new Date();
+  return [
+    {
+      title: pageTitle || fallbackTitle,
+      text: blocks.join(" "),
+      url,
+      source: "web",
+      publishedAt: now.toISOString().slice(0, 10),
+      publishedYear: now.getFullYear(),
+    },
+  ];
+}
+
 function jaccardSimilarity(a: string[], b: string[]): number {
   if (!a.length || !b.length) return 0;
   const setA = new Set(a);
@@ -946,14 +1038,34 @@ export function rankAndCompressGoFacts(
     return { rankedFacts: [], compactContext: "" };
   }
 
+  const currentYear = new Date().getFullYear();
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const statUnitRe = /\d+(?:\.\d+)?\s*(?:%|per\s*cent|billion|million|trillion|crore|lakh|thousand|usd|\$|₹|€|£|rank|th\b|st\b|nd\b|rd\b)/i;
+
+  // Strict current-year preference: when >= 3 fresh current-year candidates exist, drop clearly stale ones
+  const currentYearCount = candidates.filter(
+    (c) => c.publishedYear === currentYear || `${c.title} ${c.text}`.includes(String(currentYear))
+  ).length;
+  const activeCandidates =
+    currentYearCount >= 3
+      ? candidates.filter((c) => {
+          const textAll = `${c.title} ${c.text}`;
+          if (textAll.includes(String(currentYear)) || textAll.includes(String(currentYear - 1))) return true;
+          const yr = c.publishedYear ?? extractMaxRecentYear(textAll, currentYear);
+          return yr === undefined || yr > currentYear - 2;
+        })
+      : candidates;
+
+  const pool = activeCandidates.length > 0 ? activeCandidates : candidates;
+
   const avgLen =
-    candidates.reduce((acc, c) => acc + c.text.split(/\s+/).length, 0) / candidates.length || 40;
+    pool.reduce((acc, c) => acc + c.text.split(/\s+/).length, 0) / pool.length || 40;
 
   // Compute simple IDF weights across candidate set
   const df = new Map<string, number>();
   for (const term of queryTerms) {
     let count = 0;
-    for (const c of candidates) {
+    for (const c of pool) {
       if (c.text.toLowerCase().includes(term) || c.title.toLowerCase().includes(term)) count++;
     }
     df.set(term, count);
@@ -961,9 +1073,9 @@ export function rankAndCompressGoFacts(
 
   const k1 = 1.4;
   const b = 0.7;
-  const N = candidates.length;
+  const N = pool.length;
 
-  const scored = candidates.map((c) => {
+  const scored = pool.map((c) => {
     const bodyLower = c.text.toLowerCase();
     const titleLower = c.title.toLowerCase();
     const words = bodyLower.split(/\s+/);
@@ -998,16 +1110,22 @@ export function rankAndCompressGoFacts(
       score *= 1.35;
     } else if (c.source === "searxng") {
       score *= 1.15;
+    } else if (c.source === "web") {
+      score *= 1.3;
     } else if (c.source === "wikipedia") {
-      score *= 0.92;
+      score *= 0.98;
     }
 
-    const currentYear = new Date().getFullYear();
+    // Boost concrete quantitative statistics
+    if (statUnitRe.test(c.text)) {
+      score *= 1.25;
+    }
+
     const detectedYear = c.publishedYear ?? extractMaxRecentYear(`${c.title} ${c.text}`, currentYear);
     if (detectedYear !== undefined) {
-      if (detectedYear >= currentYear) score *= 1.3;
-      else if (detectedYear === currentYear - 1) score *= 1.08;
-      else if (detectedYear <= currentYear - 3) score *= 0.45;
+      if (detectedYear >= currentYear) score *= 1.45;
+      else if (detectedYear === currentYear - 1) score *= 1.0;
+      else if (detectedYear <= currentYear - 2) score *= 0.35;
     }
 
     return { item: c, score, tokens: tokenizeQuery(c.text) };
@@ -1021,7 +1139,7 @@ export function rankAndCompressGoFacts(
   let totalChars = 0;
 
   for (const s of scored) {
-    if (selected.length >= 8) break;
+    if (selected.length >= 10) break;
     const prefix = s.item.text.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 60);
     if (seenPrefixes.has(prefix)) continue;
 
@@ -1036,8 +1154,7 @@ export function rankAndCompressGoFacts(
     totalChars += s.item.text.length;
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const header = `LIVE LATEST WEB DATA (Fetched ${todayIso} — prioritize these newest sources over older knowledge):`;
+  const header = `VERIFIED ${currentYear} LIVE DATA (Fetched ${todayIso} — ALL facts & statistics MUST reflect ${currentYear}; DO NOT substitute older pre-${currentYear} figures):`;
   const compactContext = [
     header,
     ...selected.map(
@@ -1059,6 +1176,8 @@ export async function fetchOpenInternetForGo(
     return { query: "", rawCount: 0, rankedFacts: [], compactContext: "", sourcesUsed: [] };
   }
 
+  const currentYear = new Date().getFullYear();
+  const yearQuery = buildCurrentYearQuery(query, currentYear);
   const isBreaking = isBreakingOrVeryRecentPrompt(prompt);
   const freshness: "m" | "y" = isBreaking ? "m" : "y";
   const perSourceBudgetMs = opts?.fastTimeoutMs ?? 1600;
@@ -1070,19 +1189,16 @@ export async function fetchOpenInternetForGo(
     ]);
 
   const tasks: Array<Promise<GoWebSnippet[]>> = [
-    withTimeout(fetchGoogleNewsRss(query, perSourceBudgetMs), []),
-    withTimeout(fetchBingNewsRss(query, perSourceBudgetMs), []),
-    withTimeout(fetchDuckDuckGoHtml(query, freshness, perSourceBudgetMs), []),
+    withTimeout(fetchBingNewsRss(yearQuery, perSourceBudgetMs), []),
+    withTimeout(fetchGoogleNewsRss(yearQuery, perSourceBudgetMs), []),
+    withTimeout(fetchWikipediaSummaries(query, yearQuery), []),
+    withTimeout(fetchDuckDuckGoHtml(yearQuery, freshness, perSourceBudgetMs), []),
   ];
-  if (!isBreaking) {
-    tasks.push(withTimeout(fetchDuckDuckGoInstant(query), []));
-    tasks.push(withTimeout(fetchWikipediaSummaries(query), []));
-  }
   if (opts?.isCoding) {
     tasks.push(withTimeout(fetchStackOverflowAnswers(query, perSourceBudgetMs), []));
   }
   if ((process.env.SEARXNG_URL || "").trim()) {
-    tasks.push(withTimeout(fetchSearxng(query, freshness), []));
+    tasks.push(withTimeout(fetchSearxng(yearQuery, freshness), []));
   }
 
   const settled = await Promise.race([
@@ -1098,9 +1214,35 @@ export async function fetchOpenInternetForGo(
     }
   }
 
+  // Fast 2026 stat enrichment: if fewer than 3 concrete stat-bearing snippets arrived,
+  // extract query-matched numeric paragraphs from up to 2 decoded Bing News article URLs (1000ms cap)
+  const statUnitRe = /\d+(?:\.\d+)?\s*(?:%|per\s*cent|billion|million|trillion|crore|lakh|thousand|usd|\$|₹|€|£|rank|th\b|st\b|nd\b|rd\b)/i;
+  const statBearingCount = allSnippets.filter((s) => statUnitRe.test(s.text)).length;
+  if (statBearingCount < 3) {
+    const candidateUrls = Array.from(
+      new Set(
+        allSnippets
+          .filter((s) => s.source === "news" && isSafePublicHttpsUrl(s.url) && !s.url.includes("news.google.com"))
+          .map((s) => s.url)
+      )
+    ).slice(0, 2);
+
+    if (candidateUrls.length > 0) {
+      const qTerms = tokenizeQuery(query);
+      const enriched = await Promise.allSettled(
+        candidateUrls.map((u) => fetchStatArticleExcerpt(u, qTerms, query, 1000))
+      );
+      for (const e of enriched) {
+        if (e.status === "fulfilled" && e.value.length > 0) {
+          allSnippets = allSnippets.concat(e.value);
+        }
+      }
+    }
+  }
+
   // If a strict past-month breaking query returned zero snippets, broaden once to past-year
   if (allSnippets.length === 0 && freshness === "m") {
-    const widened = await fetchDuckDuckGoHtml(query, "y", 1100);
+    const widened = await fetchDuckDuckGoHtml(yearQuery, "y", 1100);
     if (widened.length > 0) {
       allSnippets = allSnippets.concat(widened);
     }
@@ -1108,7 +1250,7 @@ export async function fetchOpenInternetForGo(
 
   const { rankedFacts, compactContext } = rankAndCompressGoFacts(prompt, allSnippets, {
     isCoding: opts?.isCoding,
-    maxChars: opts?.maxChars ?? 3000,
+    maxChars: opts?.maxChars ?? 3200,
   });
 
   const labelMap: Record<GoWebSnippet["source"], string> = {
