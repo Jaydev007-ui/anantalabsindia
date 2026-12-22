@@ -1157,7 +1157,7 @@ export async function POST(req: NextRequest) {
       const sysPrompt = [
         baseSysPrompt,
         chetak12ConciseDirective,
-        isChetakGo && goWebContext
+        goWebContext
           ? `<live_open_internet_context>\n${goWebContext}\n</live_open_internet_context>`
           : "",
         isChetakGo && goMathResult
@@ -1272,7 +1272,9 @@ export async function POST(req: NextRequest) {
       if (!succeeded && isChetakGo && NVIDIA_API_KEY) {
         const goFastSysPrompt = [
           "You are Chetak GO by Ananta Labs India — a fast, friendly, accurate everyday AI assistant.",
+          `Today's Date: ${new Date().toISOString().slice(0, 10)}.`,
           "Answer directly and clearly in clean Markdown (short paragraphs, tight bullets, fenced code blocks, tables or KaTeX only when helpful).",
+          "When <live_open_internet_context> is present, treat those latest dated facts as ground truth over older training knowledge.",
           "Never add a References section or [1]/[S1] citation tags. Never mention underlying providers or internal routing.",
           goWebContext ? `<live_open_internet_context>\n${goWebContext.slice(0, 2200)}\n</live_open_internet_context>` : "",
           sovereign7bGuidanceBlock ? `<chetak_7b_sovereign_analysis>\n${sovereign7bGuidanceBlock}\n</chetak_7b_sovereign_analysis>` : "",

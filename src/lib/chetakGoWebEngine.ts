@@ -5,7 +5,9 @@ export interface GoWebSnippet {
   title: string;
   text: string;
   url: string;
-  source: "duckduckgo" | "wikipedia" | "stackoverflow" | "web" | "searxng";
+  source: "duckduckgo" | "news" | "wikipedia" | "stackoverflow" | "web" | "searxng";
+  publishedAt?: string;
+  publishedYear?: number;
 }
 
 export interface GoMathResult {
@@ -361,6 +363,25 @@ export function isGreetingPrompt(prompt: string): boolean {
   );
 }
 
+function extractMaxRecentYear(text: string, maxCapYear = new Date().getFullYear()): number | undefined {
+  const matches = text.match(/\b(20\d{2})\b/g);
+  if (!matches) return undefined;
+  let best = 0;
+  for (const m of matches) {
+    const y = Number(m);
+    if (y >= 2000 && y <= maxCapYear && y > best) {
+      best = y;
+    }
+  }
+  return best > 0 ? best : undefined;
+}
+
+export function isBreakingOrVeryRecentPrompt(prompt: string): boolean {
+  return /\b(today|tonight|now|right\s+now|breaking|news|this\s+week|this\s+month|latest|current|currently|live|score|price|cost|stock|share\s+price|exchange\s+rate|weather|forecast|who\s+won|launched|announced|release\s+date|update|election|standings)\b/i.test(
+    prompt
+  );
+}
+
 export function shouldFetchOpenInternetForGo(
   prompt: string,
   hasAttachment: boolean,
@@ -373,11 +394,16 @@ export function shouldFetchOpenInternetForGo(
   const p = prompt.trim().toLowerCase();
   if (p.length < 4) return false;
 
+  const currentYear = new Date().getFullYear();
+  const dynamicYearRe = new RegExp(`\\b(${currentYear - 1}|${currentYear}|${currentYear + 1})\\b`);
+
   // With Chetak 7B + NVIDIA NIM Lightning fused in Chetak GO, skip slow web scraping
   // on general knowledge, coding, writing, and explanations; ONLY hit the open internet
   // when the question genuinely requires live/current/real-time facts.
   const needsLiveLookup =
-    /\b(latest|current|today|tonight|now|news|breaking|price|cost|weather|forecast|score|live|stock|share\s+price|exchange\s+rate|2025|2026|2027|recent|release\s+date|update|who\s+won|who\s+is\s+the\s+(ceo|president|prime\s+minister|pm|cm)|search\s+(the\s+)?web|look\s+up|online)\b/i.test(
+    isBreakingOrVeryRecentPrompt(p) ||
+    dynamicYearRe.test(p) ||
+    /\b(recent|up\s*to\s*date|uptodate|newest|this\s+year|version|pricing|rate|schedule|who\s+is\s+the\s+(ceo|president|prime\s+minister|pm|cm)|search\s+(the\s+)?web|look\s+up|online)\b/i.test(
       p
     );
 
@@ -555,14 +581,117 @@ function decodeDdgRedirectUrl(href: string): string {
   }
 }
 
-async function fetchDuckDuckGoHtml(query: string): Promise<GoWebSnippet[]> {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const html = await fetchTextWithTimeout(url, 4000, 150_000, {
+function stripCdataAndEntities(raw: string): string {
+  return decodeHtmlEntities(raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+async function fetchGoogleNewsRss(query: string, timeoutMs = 1500): Promise<GoWebSnippet[]> {
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`;
+  const xml = await fetchTextWithTimeout(url, timeoutMs, 90_000, {
+    Accept: "application/rss+xml, application/xml, text/xml, */*",
+  });
+  if (!xml) return [];
+
+  const maxAgeMs = 365 * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  const parsed: Array<GoWebSnippet & { ts: number }> = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = itemRe.exec(xml)) !== null) {
+    const block = match[1];
+    const titleRaw = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "";
+    const linkRaw = block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "";
+    const pubDateRaw = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || "";
+    const sourceRaw = block.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] || "";
+
+    const cleanTitle = stripCdataAndEntities(titleRaw).slice(0, 160);
+    const link = stripCdataAndEntities(linkRaw);
+    const sourceName = stripCdataAndEntities(sourceRaw).slice(0, 60);
+    const ts = Date.parse(stripCdataAndEntities(pubDateRaw));
+    if (!cleanTitle || !Number.isFinite(ts) || nowMs - ts > maxAgeMs) continue;
+
+    const d = new Date(ts);
+    const publishedAt = d.toISOString().slice(0, 10);
+    const publishedYear = d.getUTCFullYear();
+    parsed.push({
+      title: cleanTitle,
+      text: `${cleanTitle}${sourceName ? ` (${sourceName})` : ""} — Published ${publishedAt}`,
+      url: link,
+      source: "news",
+      publishedAt,
+      publishedYear,
+      ts,
+    });
+  }
+
+  parsed.sort((a, b) => b.ts - a.ts);
+  return parsed.slice(0, 5).map(({ ts: _ts, ...item }) => item);
+}
+
+async function fetchBingNewsRss(query: string, timeoutMs = 1500): Promise<GoWebSnippet[]> {
+  const url = `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss`;
+  const xml = await fetchTextWithTimeout(url, timeoutMs, 90_000, {
+    Accept: "application/rss+xml, application/xml, text/xml, */*",
+  });
+  if (!xml) return [];
+
+  const maxAgeMs = 365 * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  const parsed: Array<GoWebSnippet & { ts: number }> = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = itemRe.exec(xml)) !== null) {
+    const block = match[1];
+    const titleRaw = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "";
+    const descRaw = block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || "";
+    const linkRaw = block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "";
+    const pubDateRaw = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || "";
+    const sourceRaw =
+      block.match(/<News:Source[^>]*>([\s\S]*?)<\/News:Source>/i)?.[1] ||
+      block.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] ||
+      "";
+
+    const cleanTitle = stripCdataAndEntities(titleRaw).slice(0, 160);
+    const cleanDesc = stripCdataAndEntities(descRaw).slice(0, 420);
+    const link = stripCdataAndEntities(linkRaw);
+    const sourceName = stripCdataAndEntities(sourceRaw).slice(0, 60);
+    const ts = Date.parse(stripCdataAndEntities(pubDateRaw));
+    if (!cleanTitle || !Number.isFinite(ts) || nowMs - ts > maxAgeMs) continue;
+
+    const d = new Date(ts);
+    const publishedAt = d.toISOString().slice(0, 10);
+    const publishedYear = d.getUTCFullYear();
+    const body = cleanDesc && cleanDesc.length >= 20 ? cleanDesc : cleanTitle;
+    parsed.push({
+      title: cleanTitle,
+      text: `${body}${sourceName ? ` (${sourceName})` : ""} — Published ${publishedAt}`,
+      url: link,
+      source: "news",
+      publishedAt,
+      publishedYear,
+      ts,
+    });
+  }
+
+  parsed.sort((a, b) => b.ts - a.ts);
+  return parsed.slice(0, 5).map(({ ts: _ts, ...item }) => item);
+}
+
+async function fetchDuckDuckGoHtml(
+  query: string,
+  freshness: "m" | "y" = "y",
+  timeoutMs = 1550
+): Promise<GoWebSnippet[]> {
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&df=${freshness}`;
+  const html = await fetchTextWithTimeout(url, timeoutMs, 150_000, {
     "User-Agent":
       "Mozilla/5.0 (compatible; ChetakGO/1.0; +https://chetak.anantalabsindia.org)",
   });
   if (!html) return [];
 
+  const currentYear = new Date().getFullYear();
   const results: GoWebSnippet[] = [];
   const blockRe = /<div[^>]*class="[^"]*result__body[^"]*"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/gi;
   let match: RegExpExecArray | null;
@@ -582,7 +711,8 @@ async function fetchDuckDuckGoHtml(query: string): Promise<GoWebSnippet[]> {
     const snippet = snippetMatch ? stripHtmlTags(snippetMatch[1]) : "";
 
     if (title && snippet.length >= 25 && !JUNK_TEXT_RE.test(snippet)) {
-      results.push({ title, text: snippet, url: targetUrl, source: "duckduckgo" });
+      const publishedYear = extractMaxRecentYear(`${title} ${snippet}`, currentYear);
+      results.push({ title, text: snippet, url: targetUrl, source: "duckduckgo", publishedYear });
     }
   }
 
@@ -597,7 +727,8 @@ async function fetchDuckDuckGoHtml(query: string): Promise<GoWebSnippet[]> {
       const title = stripHtmlTags(links[i][2]).slice(0, 120);
       const snippet = stripHtmlTags(snips[i][1]);
       if (targetUrl && !/duckduckgo\.com/i.test(targetUrl) && snippet.length >= 25) {
-        results.push({ title, text: snippet, url: targetUrl, source: "duckduckgo" });
+        const publishedYear = extractMaxRecentYear(`${title} ${snippet}`, currentYear);
+        results.push({ title, text: snippet, url: targetUrl, source: "duckduckgo", publishedYear });
       }
     }
   }
@@ -664,47 +795,71 @@ async function fetchWikipediaSummaries(query: string): Promise<GoWebSnippet[]> {
   }
 }
 
-async function fetchStackOverflowAnswers(query: string): Promise<GoWebSnippet[]> {
-  const url = `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=3&q=${encodeURIComponent(query)}&filter=withbody`;
-  const raw = await fetchTextWithTimeout(url, 4000, 120_000);
+async function fetchStackOverflowAnswers(query: string, timeoutMs = 1550): Promise<GoWebSnippet[]> {
+  const fromDate = Math.floor((Date.now() - 2 * 365 * 24 * 3600 * 1000) / 1000);
+  const url = `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=activity&fromdate=${fromDate}&site=stackoverflow&pagesize=3&q=${encodeURIComponent(query)}&filter=withbody`;
+  const raw = await fetchTextWithTimeout(url, timeoutMs, 120_000);
   if (!raw) return [];
   try {
     const data = JSON.parse(raw) as {
-      items?: Array<{ title?: string; body?: string; link?: string; is_answered?: boolean }>;
+      items?: Array<{
+        title?: string;
+        body?: string;
+        link?: string;
+        is_answered?: boolean;
+        last_activity_date?: number;
+      }>;
     };
     return (data.items || [])
       .filter((it) => it.title && it.body)
       .slice(0, 3)
-      .map((it) => ({
-        title: stripHtmlTags(it.title || "").slice(0, 120),
-        text: stripHtmlTags(it.body || "", true).slice(0, 900),
-        url: it.link || "",
-        source: "stackoverflow" as const,
-      }));
+      .map((it) => {
+        const activityDate =
+          typeof it.last_activity_date === "number" ? new Date(it.last_activity_date * 1000) : null;
+        return {
+          title: stripHtmlTags(it.title || "").slice(0, 120),
+          text: stripHtmlTags(it.body || "", true).slice(0, 900),
+          url: it.link || "",
+          source: "stackoverflow" as const,
+          publishedAt: activityDate ? activityDate.toISOString().slice(0, 10) : undefined,
+          publishedYear: activityDate ? activityDate.getUTCFullYear() : undefined,
+        };
+      });
   } catch {
     return [];
   }
 }
 
-async function fetchSearxng(query: string): Promise<GoWebSnippet[]> {
+async function fetchSearxng(query: string, freshness: "m" | "y" = "y"): Promise<GoWebSnippet[]> {
   const base = (process.env.SEARXNG_URL || "").trim().replace(/\/$/, "");
   if (!base) return [];
-  const url = `${base}/search?q=${encodeURIComponent(query)}&format=json`;
-  const raw = await fetchTextWithTimeout(url, 4000, 120_000);
+  const timeRange = freshness === "m" ? "month" : "year";
+  const url = `${base}/search?q=${encodeURIComponent(query)}&format=json&time_range=${timeRange}`;
+  const raw = await fetchTextWithTimeout(url, 1550, 120_000);
   if (!raw) return [];
   try {
     const data = JSON.parse(raw) as {
-      results?: Array<{ title?: string; content?: string; url?: string }>;
+      results?: Array<{ title?: string; content?: string; url?: string; publishedDate?: string }>;
     };
+    const currentYear = new Date().getFullYear();
     return (data.results || [])
       .filter((r) => r.title && r.content && r.content.length >= 25)
       .slice(0, 6)
-      .map((r) => ({
-        title: stripHtmlTags(r.title || "").slice(0, 120),
-        text: stripHtmlTags(r.content || "").slice(0, 600),
-        url: r.url || "",
-        source: "searxng" as const,
-      }));
+      .map((r) => {
+        const ts = r.publishedDate ? Date.parse(r.publishedDate) : NaN;
+        const publishedAt = Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : undefined;
+        const publishedYear = Number.isFinite(ts)
+          ? new Date(ts).getUTCFullYear()
+          : extractMaxRecentYear(`${r.title || ""} ${r.content || ""}`, currentYear);
+        return {
+          title: stripHtmlTags(r.title || "").slice(0, 120),
+          text: stripHtmlTags(r.content || "").slice(0, 600),
+          url: r.url || "",
+          source: "searxng" as const,
+          publishedAt,
+          publishedYear,
+        };
+      });
   } catch {
     return [];
   }
@@ -830,11 +985,30 @@ export function rankAndCompressGoFacts(
       }
     }
 
-    // Source trust boosts
-    if (c.source === "wikipedia") score *= 1.18;
-    if (c.source === "duckduckgo") score *= 1.12;
-    if (c.source === "stackoverflow" && options?.isCoding) score *= 1.35;
-    if (c.source === "searxng") score *= 1.1;
+    // Source trust & freshness boosts (strictly favor live dated news and recency-filtered results)
+    if (c.source === "news") {
+      score *= 1.45;
+      if (c.publishedAt) {
+        const ageDays = (Date.now() - Date.parse(c.publishedAt)) / (24 * 3600 * 1000);
+        if (Number.isFinite(ageDays) && ageDays <= 30) score *= 1.15;
+      }
+    } else if (c.source === "duckduckgo") {
+      score *= 1.25;
+    } else if (c.source === "stackoverflow" && options?.isCoding) {
+      score *= 1.35;
+    } else if (c.source === "searxng") {
+      score *= 1.15;
+    } else if (c.source === "wikipedia") {
+      score *= 0.92;
+    }
+
+    const currentYear = new Date().getFullYear();
+    const detectedYear = c.publishedYear ?? extractMaxRecentYear(`${c.title} ${c.text}`, currentYear);
+    if (detectedYear !== undefined) {
+      if (detectedYear >= currentYear) score *= 1.3;
+      else if (detectedYear === currentYear - 1) score *= 1.08;
+      else if (detectedYear <= currentYear - 3) score *= 0.45;
+    }
 
     return { item: c, score, tokens: tokenizeQuery(c.text) };
   });
@@ -862,8 +1036,14 @@ export function rankAndCompressGoFacts(
     totalChars += s.item.text.length;
   }
 
-  const compactContext = selected
-    .map((f, idx) => `${idx + 1}. **${f.title}**: ${f.text}`)
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const header = `LIVE LATEST WEB DATA (Fetched ${todayIso} — prioritize these newest sources over older knowledge):`;
+  const compactContext = [
+    header,
+    ...selected.map(
+      (f, idx) => `${idx + 1}. ${f.publishedAt ? `[${f.publishedAt}] ` : ""}**${f.title}**: ${f.text}`
+    ),
+  ]
     .join("\n")
     .slice(0, maxChars);
 
@@ -879,6 +1059,8 @@ export async function fetchOpenInternetForGo(
     return { query: "", rawCount: 0, rankedFacts: [], compactContext: "", sourcesUsed: [] };
   }
 
+  const isBreaking = isBreakingOrVeryRecentPrompt(prompt);
+  const freshness: "m" | "y" = isBreaking ? "m" : "y";
   const perSourceBudgetMs = opts?.fastTimeoutMs ?? 1600;
   const totalBudgetMs = perSourceBudgetMs + 300;
   const withTimeout = <T,>(promise: Promise<T>, fallback: T): Promise<T> =>
@@ -888,15 +1070,19 @@ export async function fetchOpenInternetForGo(
     ]);
 
   const tasks: Array<Promise<GoWebSnippet[]>> = [
-    withTimeout(fetchDuckDuckGoInstant(query), []),
-    withTimeout(fetchDuckDuckGoHtml(query), []),
-    withTimeout(fetchWikipediaSummaries(query), []),
+    withTimeout(fetchGoogleNewsRss(query, perSourceBudgetMs), []),
+    withTimeout(fetchBingNewsRss(query, perSourceBudgetMs), []),
+    withTimeout(fetchDuckDuckGoHtml(query, freshness, perSourceBudgetMs), []),
   ];
+  if (!isBreaking) {
+    tasks.push(withTimeout(fetchDuckDuckGoInstant(query), []));
+    tasks.push(withTimeout(fetchWikipediaSummaries(query), []));
+  }
   if (opts?.isCoding) {
-    tasks.push(withTimeout(fetchStackOverflowAnswers(query), []));
+    tasks.push(withTimeout(fetchStackOverflowAnswers(query, perSourceBudgetMs), []));
   }
   if ((process.env.SEARXNG_URL || "").trim()) {
-    tasks.push(withTimeout(fetchSearxng(query), []));
+    tasks.push(withTimeout(fetchSearxng(query, freshness), []));
   }
 
   const settled = await Promise.race([
@@ -912,26 +1098,11 @@ export async function fetchOpenInternetForGo(
     }
   }
 
-  // Only do a secondary HTML page crawl if zero snippets came back from primary search
-  if (allSnippets.length === 0) {
-    const candidateUrls = Array.from(
-      new Set(
-        allSnippets
-          .filter((s) => s.source === "duckduckgo" || s.source === "searxng")
-          .map((s) => s.url)
-          .filter((u) => isSafePublicHttpsUrl(u))
-      )
-    ).slice(0, 1);
-
-    if (candidateUrls.length > 0) {
-      const pages = await Promise.allSettled(
-        candidateUrls.map((u) => withTimeout(fetchPublicPageExcerpt(u, query), []))
-      );
-      for (const p of pages) {
-        if (p.status === "fulfilled" && p.value.length > 0) {
-          allSnippets = allSnippets.concat(p.value);
-        }
-      }
+  // If a strict past-month breaking query returned zero snippets, broaden once to past-year
+  if (allSnippets.length === 0 && freshness === "m") {
+    const widened = await fetchDuckDuckGoHtml(query, "y", 1100);
+    if (widened.length > 0) {
+      allSnippets = allSnippets.concat(widened);
     }
   }
 
@@ -941,6 +1112,7 @@ export async function fetchOpenInternetForGo(
   });
 
   const labelMap: Record<GoWebSnippet["source"], string> = {
+    news: "Live News",
     duckduckgo: "DuckDuckGo",
     wikipedia: "Wikipedia",
     stackoverflow: "StackOverflow",

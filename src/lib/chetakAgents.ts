@@ -10,6 +10,7 @@ import {
   VerifiedSource,
   extractSearchQuery,
   formatSourcesForPrompt,
+  getAcademicRecencyWindow,
   runAutoScientificWebSearch,
   shouldAutoSearchWeb,
 } from "./chetakWebSearch";
@@ -667,7 +668,7 @@ export async function runMultiAgentContextGathering(params: {
         id: "go_web_fetch",
         agent: "Open Internet Fetch Agent",
         status: "running",
-        detail: `Searching open internet for "${searchQuery.slice(0, 48)}"…`,
+        detail: `Fetching latest live sources for "${searchQuery.slice(0, 48)}"…`,
       });
       webRes = await fetchOpenInternetForGo(params.prompt, {
         isCoding: profile.isCoding,
@@ -679,7 +680,7 @@ export async function runMultiAgentContextGathering(params: {
         status: "done",
         detail:
           webRes.rawCount > 0
-            ? `Fetched ${webRes.rawCount} live web facts (${webRes.sourcesUsed.join(", ")})`
+            ? `Fetched ${webRes.rawCount} latest live web facts (${webRes.sourcesUsed.join(", ")})`
             : "Using built-in Chetak knowledge",
       });
     } else {
@@ -762,10 +763,12 @@ export async function runMultiAgentContextGathering(params: {
     detail: `${plan.domain} • ${plan.taskType.replace(/_/g, " ")}${plan.requestedPages ? ` • ${plan.requestedPages}p` : ""}${plan.requestedIntroWords ? ` • Intro ${plan.requestedIntroWords}w` : ""}${plan.requestedRefCount ? ` • ${plan.requestedRefCount} refs` : ""}`,
   });
 
-  // Agent 2: Live Journal, Conference & Web Research Agent
+  // Agent 2: Live Journal, Conference & Web Research Agent (Latest sources only)
+  const { currentYear, minRecentYear } = getAcademicRecencyWindow();
   let sources: VerifiedSource[] = Array.isArray(params.precomputedSources) ? params.precomputedSources : [];
   let journals: DiscoveredJournal[] = [];
   let conferences: DiscoveredJournal[] = [];
+  let generalLiveWebContext = "";
 
   if (plan.needsWebSearch && sources.length === 0) {
     params.onStep?.({
@@ -773,8 +776,8 @@ export async function runMultiAgentContextGathering(params: {
       agent: plan.includeConferences ? "Journal & Conference Agent" : "Literature & Web Agent",
       status: "running",
       detail: plan.includeConferences
-        ? "Analyzing manuscript subject & matching journals (Q1–Q4) + conferences…"
-        : `Searching verified peer-reviewed literature on "${plan.searchQuery.slice(0, 48)}"…`,
+        ? `Analyzing manuscript subject & matching latest (${minRecentYear}–${currentYear}) journals (Q1–Q4) + conferences…`
+        : `Searching latest ${minRecentYear}–${currentYear} peer-reviewed literature on "${plan.searchQuery.slice(0, 48)}"…`,
     });
     const searchSeed = params.primaryTopicPrompt?.trim() || params.prompt;
     const searchRes = await runAutoScientificWebSearch(searchSeed, {
@@ -790,10 +793,35 @@ export async function runMultiAgentContextGathering(params: {
       agent: plan.includeConferences ? "Journal & Conference Agent" : "Literature & Web Agent",
       status: "done",
       detail: plan.includeConferences
-        ? `Matched ${journals.length} journals (all tiers) & ${conferences.length} conferences`
+        ? `Matched ${journals.length} journals (all tiers) & ${conferences.length} conferences (${minRecentYear}–${currentYear})`
         : sources.length > 0 || journals.length > 0
-        ? `Gathered ${journals.length} journals & ${sources.length} verified peer-reviewed sources`
+        ? `Gathered ${journals.length} journals & ${sources.length} latest (${minRecentYear}–${currentYear}) verified sources`
         : "Using verified first-principles scientific knowledge",
+    });
+  } else if (
+    params.mode === "general" &&
+    shouldFetchOpenInternetForGo(
+      params.prompt,
+      params.hasAttachment,
+      runChetakGoIntentAgent(params.prompt, params.hasAttachment),
+      null
+    )
+  ) {
+    const generalProfile = runChetakGoIntentAgent(params.prompt, params.hasAttachment);
+    const liveWebRes = await fetchOpenInternetForGo(params.prompt, {
+      isCoding: generalProfile.isCoding,
+      maxChars: 2400,
+      fastTimeoutMs: 1600,
+    });
+    generalLiveWebContext = liveWebRes.compactContext;
+    params.onStep?.({
+      id: "researcher",
+      agent: "Live Data Agent",
+      status: "done",
+      detail:
+        liveWebRes.rawCount > 0
+          ? `Fetched ${liveWebRes.rawCount} latest live facts (${liveWebRes.sourcesUsed.join(", ")})`
+          : "Using verified core knowledge",
     });
   } else {
     params.onStep?.({
@@ -856,7 +884,15 @@ export async function runMultiAgentContextGathering(params: {
   });
 
   const evidenceBlock = formatSourcesForPrompt(sources, journals, conferences);
-  return { plan, sources, journals, conferences, evidenceBlock, mathChecklist };
+  return {
+    plan,
+    sources,
+    journals,
+    conferences,
+    evidenceBlock,
+    mathChecklist,
+    goWebContext: generalLiveWebContext || undefined,
+  };
 }
 
 export function buildQ1SystemPrompt(
@@ -870,6 +906,8 @@ export function buildQ1SystemPrompt(
     goGuidanceBlock?: string;
   }
 ): string {
+  const { todayIso, currentYear, minRecentYear } = getAcademicRecencyWindow();
+  const upToDateGrounding = `Current Date: ${todayIso} (Year: ${currentYear}). Always prioritize the latest available data (${minRecentYear}–${currentYear}) and any provided live fetched context over older training knowledge.`;
   // 1. Humanizer Rewrite Mode (supports chunked up-to-100-page documents with embedded figures)
   if (plan.taskType === "humanize_rewrite") {
     const chunkLine = options?.editChunkInfo
@@ -915,6 +953,7 @@ export function buildQ1SystemPrompt(
 
     return [
       "You are Chetak GO, a fast, intelligent, everyday all-purpose AI assistant created by Ananta Labs India.",
+      upToDateGrounding,
       `Detected Intent: ${plan.domain}.`,
       "Answer **all** questions naturally and helpfully — just like a top mainstream conversational AI — covering everyday life, practical advice, cooking, travel, study help, emails & writing, translation, brainstorming, business, coding & debugging, math, engineering, science, and uploaded document Q&A.",
       ZERO_FAKE_DATA_DIRECTIVE,
@@ -954,6 +993,7 @@ export function buildQ1SystemPrompt(
   if (plan.taskType === "find_journal_conference") {
     return [
       "You are Chetak AI Journal & Conference Matching Intelligence by Ananta Labs India.",
+      upToDateGrounding,
       "Analyze the user's uploaded manuscript (inside `<attached_user_document>`) or research topic and recommend the best **subject-matching peer-reviewed journals across ALL tiers (Q1, Q2, Q3, Q4, Scopus, Web of Science, Open-Access, and Specialized venues — NEVER restrict only to Q1)** AND **subject-matching international conferences & proceedings**.",
       "Structure your report cleanly as:",
       "## 1. Manuscript Subject & Scope Profile (Core field, methodology, keywords, and novelty fit)",
@@ -1006,13 +1046,14 @@ export function buildQ1SystemPrompt(
 
     return [
       "You are Chetak AI Research Paper Architect by Ananta Labs India.",
+      upToDateGrounding,
       `You are writing **Part ${part.partIndex} of ${part.totalParts}: ${part.title}** of a complete Springer-format scientific manuscript/thesis.`,
       part.instructions,
       continuationRules,
       ZERO_FAKE_DATA_DIRECTIVE,
       ACADEMIC_HUMANIZER_DIRECTIVE,
       part.includeReferences
-        ? `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): Output **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` matching the real verified works in \`<live_web_and_literature_evidence>\` (skip any non-academic or irrelevant entry and never fabricate DOIs).`
+        ? `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): Output **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` prioritizing the latest ${minRecentYear}–${currentYear} verified works in \`<live_web_and_literature_evidence>\` (skip any non-academic or irrelevant entry and never fabricate DOIs).`
         : "Do NOT output a `### References` section in this intermediate part — cite literature inline cleanly as `[1]`, `[2]`, `[3]`... and continue smoothly.",
       `TARGET DEPTH FOR THIS PART: Write at least **${part.targetWords} words** of rich, non-repetitive scholarly prose, structured tables, and clean LaTeX equations.`,
       diagramDirective,
@@ -1038,12 +1079,13 @@ export function buildQ1SystemPrompt(
 
     return [
       "You are Chetak AI Research Paper Architect by Ananta Labs India.",
+      upToDateGrounding,
       "Generate a **COMPLETE, EXHAUSTIVE, PUBLICATION-READY SCIENTIFIC PAPER** following the exact Springer Technical Paper architecture below.",
       SPRINGER_TECHNICAL_PAPER_FORMAT,
       ZERO_FAKE_DATA_DIRECTIVE,
       ACADEMIC_HUMANIZER_DIRECTIVE,
       `PRIMARY FOCUS — ULTRA-STRONG SECTION 1. INTRODUCTION (CRITICAL): Dedicate primary scholarly depth to **Section 1. Introduction** (at least **${introTarget} words**). Build an authoritative multi-paragraph narrative: (1) global industrial/scientific urgency with concrete quantitative context, (2) technical shortcomings of conventional baselines, (3) deep critical synthesis of prior peer-reviewed studies grouped by mechanism/geometry/materials/modelling citing [1], [2], [3]... with specific numbers and trade-offs, (4) three sharply defined research gaps explaining why prior studies do not solve this exact problem, and (5) clearly enumerated objectives (i)–(v).`,
-      `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): You MUST include **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` (zero skipped numbers, zero duplicate numbers, zero \`[S1]\` tags). Every inline citation \`[1]\` through \`[${refTarget}]\` must match its exact serial number in \`### References\` using Springer style (\`1. Author A, Author B (Year) Title. Journal Vol:Pages. https://doi.org/...\`). Prioritize the real retrieved papers from \`<live_web_and_literature_evidence>\` first.`,
+      `EXACT REFERENCE COUNT & SERIAL NUMBERING (STRICT): You MUST include **EXACTLY ${refTarget} references** in \`### References\`, numbered strictly in continuous serial order \`1.\`, \`2.\`, \`3.\`, ..., \`${refTarget}.\` (zero skipped numbers, zero duplicate numbers, zero \`[S1]\` tags). Every inline citation \`[1]\` through \`[${refTarget}]\` must match its exact serial number in \`### References\` using Springer style (\`1. Author A, Author B (Year) Title. Journal Vol:Pages. https://doi.org/...\`). Prioritize the latest ${minRecentYear}–${currentYear} retrieved papers from \`<live_web_and_literature_evidence>\` first.`,
       `OVERALL DEPTH & LENGTH: Write comprehensively to meet or exceed **${wordTarget} words** of dense, original, non-repetitive scholarly prose, complete tables, and numbered LaTeX equations. NEVER truncate, skip sections, or use '[insert text here]' placeholders.`,
       diagramDirective,
       "NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
@@ -1081,13 +1123,14 @@ export function buildQ1SystemPrompt(
 
   return [
     modeHeader[mode] || modeHeader.general,
+    upToDateGrounding,
     `Active Domain: ${plan.domain}.`,
     ZERO_FAKE_DATA_DIRECTIVE,
     "CORE STANDARDS:",
     ruleOne,
     `2. ${refRule}`,
     "3. Format all display equations cleanly in `$$...$$` and inline variable symbols in `$...$` (e.g., `$\\Delta p$`, `$\\eta_{\\text{th}}$`, `$\\dot{m}$`, `$\\alpha$`). Include a Nomenclature table (`| Symbol | Definition | SI Unit |`) whenever equations appear.",
-    "4. When an `<attached_user_document>` is provided, analyze or edit ONLY the actual uploaded document thoroughly without inventing unstated apparatus or DOIs — preserve any `[[CHETAK_FIGURE_N]]` tokens verbatim if present.",
+    "4. When `<live_open_internet_context>` is provided, ground current/time-sensitive facts naturally in those latest dated excerpts without adding a References section or citation tags. When an `<attached_user_document>` is provided, analyze or edit ONLY the actual uploaded document thoroughly without inventing unstated apparatus or DOIs — preserve any `[[CHETAK_FIGURE_N]]` tokens verbatim if present.",
     "5. NEVER output raw LaTeX layout commands (`\\begin{tabular}`, `\\begin{center}`, `\\tiny`, `\\scriptsize`, `\\ttbl`) or synthetic `[ID:...]` tags.",
     "6. Never mention any underlying third-party API or provider; you are Chetak AI by Ananta Labs India.",
     `7. ${wordDirective}`,

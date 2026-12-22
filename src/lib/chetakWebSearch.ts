@@ -19,6 +19,17 @@ export interface VerifiedSource {
   snippet: string;
 }
 
+export function getAcademicRecencyWindow() {
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  return {
+    todayIso: now.toISOString().slice(0, 10),
+    currentYear,
+    minRecentYear: currentYear - 1, // strict primary window (e.g., 2025–2026)
+    fallbackMinYear: currentYear - 3, // fallback only if niche query returns < 3 hits
+  };
+}
+
 export interface DiscoveredJournal {
   name: string;
   venueType?: "journal" | "conference";
@@ -190,10 +201,11 @@ async function searchOpenAlexConferences(query: string, limit = 8): Promise<Disc
     }
   }
 
-  // Supplement with CrossRef proceedings-article venues
+  // Supplement with CrossRef proceedings-article venues (recent years only)
+  const { minRecentYear } = getAcademicRecencyWindow();
   const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(
     query
-  )}&filter=type:proceedings-article&rows=5&select=container-title,publisher,URL,DOI`;
+  )}&filter=type:proceedings-article,from-pub-date:${minRecentYear}-01-01&rows=5&select=container-title,publisher,URL,DOI`;
   const crRes = await fetchWithTimeout(crUrl, 4000);
   if (crRes) {
     try {
@@ -219,11 +231,15 @@ async function searchOpenAlexConferences(query: string, limit = 8): Promise<Disc
   return out.slice(0, 10);
 }
 
-async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<VerifiedSource, "id">[]> {
-  const fetchRows = Math.min(limit * 2, 50);
+async function searchOpenAlexWorks(
+  query: string,
+  limit = 6,
+  minYear = getAcademicRecencyWindow().minRecentYear
+): Promise<Omit<VerifiedSource, "id">[]> {
+  const fetchRows = Math.min(limit * 3, 50);
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(
     query
-  )}&filter=type:article|review|book-chapter,has_doi:true&per-page=${fetchRows}&sort=relevance_score:desc&select=title,authorships,publication_year,cited_by_count,doi,primary_location,abstract_inverted_index`;
+  )}&filter=type:article|review|book-chapter,has_doi:true,from_publication_date:${minYear}-01-01&per-page=${fetchRows}&sort=relevance_score:desc&select=title,authorships,publication_year,cited_by_count,doi,primary_location,abstract_inverted_index`;
   const res = await fetchWithTimeout(url, 4500);
   if (!res) return [];
   try {
@@ -233,6 +249,8 @@ async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<Verif
     for (const item of results) {
       const title = String(item?.title || "").trim();
       if (!title || isJunkAcademicTitle(title)) continue;
+      const pubYear = typeof item?.publication_year === "number" ? item.publication_year : undefined;
+      if (pubYear !== undefined && pubYear < minYear) continue;
       const authors = Array.isArray(item?.authorships)
         ? item.authorships
             .slice(0, 3)
@@ -248,29 +266,36 @@ async function searchOpenAlexWorks(query: string, limit = 6): Promise<Omit<Verif
       out.push({
         title,
         authors: authors || undefined,
-        year: typeof item?.publication_year === "number" ? item.publication_year : undefined,
+        year: pubYear,
         venue,
         citations: typeof item?.cited_by_count === "number" ? item.cited_by_count : undefined,
         doi: doiRaw ? doiRaw.replace(/^https?:\/\/doi\.org\//i, "") : undefined,
         url: doiRaw || landingUrl,
         sourceType: "journal",
-        snippet: abstractText || `Published in ${venue} (${item?.publication_year || "n.d."}).`,
+        snippet: abstractText || `Published in ${venue} (${pubYear || "n.d."}).`,
       });
-      if (out.length >= limit) break;
     }
-    return out;
+    // Sort newest-year-first while preserving OpenAlex relevance order on ties (ES2019+ stable sort)
+    out.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+    return out.slice(0, limit);
   } catch {
     return [];
   }
 }
 
 /**
- * Searches CrossRef global DOI registry across all publishers and journal tiers (Q1–Q4, regional, specialized).
+ * Searches CrossRef global DOI registry across all publishers and journal tiers (Q1–Q4, regional, specialized),
+ * strictly filtered to recent publication dates.
  */
-async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSource, "id">[]> {
+async function searchCrossRef(
+  query: string,
+  limit = 4,
+  minYear = getAcademicRecencyWindow().minRecentYear
+): Promise<Omit<VerifiedSource, "id">[]> {
+  const fetchRows = Math.min(limit * 2, 30);
   const url = `https://api.crossref.org/works?query=${encodeURIComponent(
     query
-  )}&filter=type:journal-article&rows=${limit}&select=title,author,published-print,published-online,container-title,DOI,URL,is-referenced-by-count,abstract`;
+  )}&filter=type:journal-article,from-pub-date:${minYear}-01-01&rows=${fetchRows}&select=title,author,published-print,published-online,issued,container-title,DOI,URL,is-referenced-by-count,abstract`;
   const res = await fetchWithTimeout(url, 4500);
   if (!res) return [];
   try {
@@ -292,16 +317,19 @@ async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSo
             .filter(Boolean)
             .join(", ")
         : "";
-      const year =
+      const rawYear =
         item?.["published-print"]?.["date-parts"]?.[0]?.[0] ||
         item?.["published-online"]?.["date-parts"]?.[0]?.[0] ||
+        item?.issued?.["date-parts"]?.[0]?.[0] ||
         undefined;
+      const year = typeof rawYear === "number" ? rawYear : undefined;
+      if (year !== undefined && year < minYear) continue;
       const doi = item?.DOI ? String(item.DOI) : undefined;
       const rawAbs = item?.abstract ? String(item.abstract).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : "";
       out.push({
         title,
         authors: authors || undefined,
-        year: typeof year === "number" ? year : undefined,
+        year,
         venue,
         citations: typeof item?.["is-referenced-by-count"] === "number" ? item["is-referenced-by-count"] : undefined,
         doi,
@@ -310,16 +338,22 @@ async function searchCrossRef(query: string, limit = 4): Promise<Omit<VerifiedSo
         snippet: rawAbs.slice(0, 600) || `Published in ${venue}${year ? ` (${year})` : ""}.`,
       });
     }
-    return out;
+    out.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+    return out.slice(0, limit);
   } catch {
     return [];
   }
 }
 
-async function searchArxiv(query: string, limit = 3): Promise<Omit<VerifiedSource, "id">[]> {
+async function searchArxiv(
+  query: string,
+  limit = 3,
+  minYear = getAcademicRecencyWindow().minRecentYear
+): Promise<Omit<VerifiedSource, "id">[]> {
+  const maxResults = Math.min(limit * 3, 24);
   const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(
     query
-  )}&start=0&max_results=${limit}&sortBy=relevance&sortOrder=descending`;
+  )}&start=0&max_results=${maxResults}&sortBy=submittedDate&sortOrder=descending`;
   const res = await fetchWithTimeout(url, 4500);
   if (!res) return [];
   try {
@@ -331,6 +365,8 @@ async function searchArxiv(query: string, limit = 3): Promise<Omit<VerifiedSourc
       const summary = (entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] || "").replace(/\s+/g, " ").trim();
       const idUrl = (entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] || "").trim();
       const published = (entry.match(/<published>(\d{4})/)?.[1] || "").trim();
+      const year = published ? Number(published) : undefined;
+      if (year && year < minYear) continue;
       const authorMatches = [...entry.matchAll(/<name>([\s\S]*?)<\/name>/g)]
         .slice(0, 3)
         .map((m) => m[1].trim());
@@ -338,12 +374,13 @@ async function searchArxiv(query: string, limit = 3): Promise<Omit<VerifiedSourc
       out.push({
         title,
         authors: authorMatches.join(", ") || undefined,
-        year: published ? Number(published) : undefined,
+        year,
         venue: "arXiv",
         url: idUrl,
         sourceType: "preprint",
         snippet: summary.slice(0, 600),
       });
+      if (out.length >= limit) break;
     }
     return out;
   } catch {
@@ -424,32 +461,46 @@ export async function runAutoScientificWebSearch(
   const crossRefLimit = Math.min(Math.ceil(targetCount * 0.5), 20);
   const arxivLimit = Math.min(Math.ceil(targetCount * 0.25), 8);
 
+  const { minRecentYear, fallbackMinYear } = getAcademicRecencyWindow();
+
   const [journalsRes, conferencesRes, openAlexRes, crossRefRes, arxivRes, wikiRes] = await Promise.all([
     searchOpenAlexJournals(query, 12),
     options?.includeConferences ? searchOpenAlexConferences(query, 8) : Promise.resolve([]),
-    searchOpenAlexWorks(query, openAlexLimit),
-    searchCrossRef(query, crossRefLimit),
-    searchArxiv(query, arxivLimit),
+    searchOpenAlexWorks(query, openAlexLimit, minRecentYear),
+    searchCrossRef(query, crossRefLimit, minRecentYear),
+    searchArxiv(query, arxivLimit, minRecentYear),
     searchWikipedia(query),
   ]);
 
-  const academicCombined = [...openAlexRes, ...crossRefRes, ...arxivRes];
-  const combined = academicCombined.length >= 5 ? academicCombined : [...academicCombined, ...wikiRes];
+  let academicCombined = [...openAlexRes, ...crossRefRes, ...arxivRes];
+  // Only widen to fallbackMinYear if a niche query returned < 3 recent academic works
+  if (academicCombined.length < 3) {
+    const [oaFallback, crFallback] = await Promise.all([
+      searchOpenAlexWorks(query, openAlexLimit, fallbackMinYear),
+      searchCrossRef(query, crossRefLimit, fallbackMinYear),
+    ]);
+    academicCombined = [...academicCombined, ...oaFallback, ...crFallback];
+  }
+
+  const combined = academicCombined.length >= 3 ? academicCombined : [...academicCombined, ...wikiRes];
 
   const seen = new Set<string>();
-  const deduped: VerifiedSource[] = [];
+  const uniqueRaw: Omit<VerifiedSource, "id">[] = [];
 
   for (const item of combined) {
     if (isJunkAcademicTitle(item.title)) continue;
     const key = item.title.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 60);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    deduped.push({
-      ...item,
-      id: `${deduped.length + 1}`,
-    });
-    if (deduped.length >= targetCount) break;
+    uniqueRaw.push(item);
   }
+
+  // Strictly sort newest publication year first before slicing & assigning sequential IDs
+  uniqueRaw.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+  const deduped: VerifiedSource[] = uniqueRaw.slice(0, targetCount).map((item, idx) => ({
+    ...item,
+    id: `${idx + 1}`,
+  }));
 
   // Also collect unique journal venues discovered from the works themselves so ALL matching journals appear
   const journalSeen = new Set(journalsRes.map((j) => j.name.toLowerCase()));
@@ -516,6 +567,7 @@ export function formatSourcesForPrompt(
   }
 
   if (sources.length > 0) {
+    const { todayIso, currentYear, minRecentYear } = getAcademicRecencyWindow();
     const workLines = sources.map((s) => {
       const metaParts = [
         s.authors ? `Authors: ${s.authors}` : null,
@@ -527,7 +579,9 @@ export function formatSourcesForPrompt(
       ].filter(Boolean);
       return `[${s.id}] ${s.title}\n${metaParts.join(" | ")}\nAbstract/Excerpt: ${s.snippet}`;
     });
-    blocks.push(`BACKGROUND LIVE LITERATURE & WEB KNOWLEDGE (Synthesize in original prose; do NOT restrict answers only to these excerpts):\n${workLines.join("\n\n")}`);
+    blocks.push(
+      `CURRENT DATE: ${todayIso} | STRICTLY LATEST VERIFIED LITERATURE (${minRecentYear}–${currentYear}, sorted newest-first — prioritize the most recent findings and never treat outdated figures as current):\n${workLines.join("\n\n")}`
+    );
   }
 
   return blocks.join("\n\n");
