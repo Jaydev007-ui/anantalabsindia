@@ -862,27 +862,26 @@ export async function POST(req: NextRequest) {
     const isContinuation = Boolean(is_continuation);
     const isChetakGoRequest = model_tier === "chetak-go";
 
-    // Chetak GO is 100% free & unlimited for all users (no login required, 0 credits used).
-    // Chetak 1.1 & Chetak 1.2 require sign-in so plan credits apply cleanly.
+    // Login is required for all tiers; once signed in, Chetak GO is 100% free & unlimited (0 credits used).
     const authUser = await getAuthenticatedUser(req);
-    if (!authUser && !isChetakGoRequest) {
+    if (!authUser) {
       return NextResponse.json(
         {
           code: "AUTH_REQUIRED",
           error:
-            "Chetak GO is free for everyone without login. Please sign in to use Chetak 1.1 or Chetak 1.2 (Free: 20/day, Pro: 100/3 hrs, Ultra: 220/1.5 hrs).",
+            "Please sign in to your Chetak account to use Chetak AI (Chetak GO is free & unlimited upon login; Chetak 1.1 & 1.2 use plan credits).",
           requiresAuth: true,
         },
         { status: 401 }
       );
     }
 
-    const accountKey = authUser ? `user:${authUser.id}` : "guest:chetak-go";
-    const isUserUnlimitedEmail = authUser ? isUnlimitedEmail(authUser.email) : false;
+    const accountKey = `user:${authUser.id}`;
+    const isUserUnlimitedEmail = isUnlimitedEmail(authUser.email);
     const isUnlimitedAccount = isChetakGoRequest || isUserUnlimitedEmail;
-    const effectivePlan = authUser ? getEffectivePlanId(authUser.plan, authUser.planExpiresAt) : "free";
-    const planCfg = getPlanConfig(effectivePlan, authUser?.planExpiresAt);
-    const canUseChetak12 = Boolean(authUser) && (isUserUnlimitedEmail || planCfg.allowsChetak12);
+    const effectivePlan = getEffectivePlanId(authUser.plan, authUser.planExpiresAt);
+    const planCfg = getPlanConfig(effectivePlan, authUser.planExpiresAt);
+    const canUseChetak12 = isUserUnlimitedEmail || planCfg.allowsChetak12;
 
     // Enforce Chetak 1.2 model access (Pro ₹149 & Ultra ₹199 plans)
     const requestingChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");

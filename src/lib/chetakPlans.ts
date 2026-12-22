@@ -29,7 +29,7 @@ export const CHETAK_PLANS: Record<ChetakPlanId, ChetakPlanConfig> = {
     allowsChetak12: false,
     features: [
       "20 credits per day (renews every 24 hours upon login)",
-      "Unlimited free Chetak GO (0 credits used, no login required)",
+      "Unlimited free Chetak GO upon login (0 credits used)",
       "Access to Chetak 1.1 (General GPT, Research AI, Find Journal)",
       "Full Springer-format Manuscript Canvas & .docx / PDF / .tex exports",
       "Built-in Academic Humanizer & SymPy equation verification",
