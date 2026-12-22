@@ -76,7 +76,8 @@ const CHETAK_MODEL_OPTIONS: Array<{
     id: "chetak-go",
     label: "Chetak GO",
     shortLabel: "Chetak GO",
-    description: "Fast everyday & all-purpose 7B intelligence",
+    tierBadge: "Free",
+    description: "Free for everyone • Unlimited fast everyday AI",
     group: "go",
   },
   {
@@ -199,7 +200,7 @@ export default function ChetakChatInterface() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [mode, setMode] = useState<ChatMode>("general");
-  const [modelTier, setModelTier] = useState<ChetakModelTier>("chetak-1.1");
+  const [modelTier, setModelTier] = useState<ChetakModelTier>(SHOW_CHETAK_GO_IN_UI ? "chetak-go" : "chetak-1.1");
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [input, setInput] = useState("");
   const [attachment, setAttachment] = useState<{ name: string; content: string; meta?: string; preview?: string } | null>(null);
@@ -326,11 +327,11 @@ export default function ChetakChatInterface() {
     }
   }, []);
 
-  // Enforce login-first experience on initial visit when unauthenticated
+  // Enforce login-first popup only if free Chetak GO is hidden; otherwise let visitors chat immediately on Chetak GO
   useEffect(() => {
     if (!authChecked) return;
     if (!authUser) {
-      if (!autoPromptedLoginRef.current) {
+      if (!SHOW_CHETAK_GO_IN_UI && !autoPromptedLoginRef.current) {
         autoPromptedLoginRef.current = true;
         setAuthModalMode("login");
       }
@@ -842,7 +843,8 @@ export default function ChetakChatInterface() {
       dropMsgIds?: string[];
     }
   ) => {
-    if (!authUser) {
+    const effectiveModelTier = options?.modelTierOverride || modelTier;
+    if (!authUser && effectiveModelTier !== "chetak-go") {
       setAuthModalMode("login");
       return;
     }
@@ -859,7 +861,6 @@ export default function ChetakChatInterface() {
 
     const effectiveMode = overrideMode || mode;
     if (overrideMode) setMode(overrideMode);
-    const effectiveModelTier = options?.modelTierOverride || modelTier;
     const dropSet = new Set(options?.dropMsgIds || []);
 
     const effectiveAttachmentName =
@@ -2919,7 +2920,24 @@ export default function ChetakChatInterface() {
           }`}
         >
           <div className="max-w-3xl mx-auto">
-            {authChecked && !authUser && (
+            {authChecked && !authUser && modelTier === "chetak-go" && (
+              <div className="mb-2 px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-100">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="leading-snug">
+                    <strong>Chetak GO is free for everyone</strong> — No login needed. Sign in anytime for Chetak 1.1 &amp; 1.2.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalMode("login")}
+                  className="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-semibold text-xs shrink-0 transition"
+                >
+                  Sign In
+                </button>
+              </div>
+            )}
+            {authChecked && !authUser && modelTier !== "chetak-go" && (
               <div className="mb-2 px-3.5 py-2.5 rounded-xl bg-sky-500/12 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-100">
                 <div className="flex items-center gap-2 min-w-0">
                   <Lock className="w-3.5 h-3.5 text-sky-400 shrink-0" />

@@ -860,26 +860,29 @@ export async function POST(req: NextRequest) {
     }
 
     const isContinuation = Boolean(is_continuation);
+    const isChetakGoRequest = model_tier === "chetak-go";
 
-    // Mandatory login first: usage limits apply strictly according to the user's plan
+    // Chetak GO is 100% free & unlimited for all users (no login required, 0 credits used).
+    // Chetak 1.1 & Chetak 1.2 require sign-in so plan credits apply cleanly.
     const authUser = await getAuthenticatedUser(req);
-    if (!authUser) {
+    if (!authUser && !isChetakGoRequest) {
       return NextResponse.json(
         {
           code: "AUTH_REQUIRED",
           error:
-            "Please sign in to your Chetak account to use Chetak AI. Credits are granted strictly according to your plan (Free: 20/day, Pro: 100/3 hrs, Ultra: 220/1.5 hrs).",
+            "Chetak GO is free for everyone without login. Please sign in to use Chetak 1.1 or Chetak 1.2 (Free: 20/day, Pro: 100/3 hrs, Ultra: 220/1.5 hrs).",
           requiresAuth: true,
         },
         { status: 401 }
       );
     }
 
-    const accountKey = `user:${authUser.id}`;
-    const isUnlimitedAccount = isUnlimitedEmail(authUser.email);
-    const effectivePlan = getEffectivePlanId(authUser.plan, authUser.planExpiresAt);
-    const planCfg = getPlanConfig(effectivePlan, authUser.planExpiresAt);
-    const canUseChetak12 = isUnlimitedAccount || planCfg.allowsChetak12;
+    const accountKey = authUser ? `user:${authUser.id}` : "guest:chetak-go";
+    const isUserUnlimitedEmail = authUser ? isUnlimitedEmail(authUser.email) : false;
+    const isUnlimitedAccount = isChetakGoRequest || isUserUnlimitedEmail;
+    const effectivePlan = authUser ? getEffectivePlanId(authUser.plan, authUser.planExpiresAt) : "free";
+    const planCfg = getPlanConfig(effectivePlan, authUser?.planExpiresAt);
+    const canUseChetak12 = Boolean(authUser) && (isUserUnlimitedEmail || planCfg.allowsChetak12);
 
     // Enforce Chetak 1.2 model access (Pro ₹149 & Ultra ₹199 plans)
     const requestingChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
@@ -902,34 +905,37 @@ export async function POST(req: NextRequest) {
     const todayUtc = getTodayUtcDate();
     const persistentDb = hasPersistentChetakDb();
 
-    const dbUsed = await getDailyUsageCount(accountKey, usageWindowKey);
-    const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
-    const currentUsed = persistentDb ? dbUsed : Math.max(dbUsed, cookieUsed);
-    if (!isContinuation && !isUnlimitedAccount && currentUsed >= accountCreditLimit) {
-      const limitMsg = `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade to Pro (₹149 — 100 credits / 3 hrs) or Ultra (₹199 — 220 credits / 1.5 hrs) for higher credits and faster renewal.`;
-      return NextResponse.json(
-        {
-          code: "USAGE_LIMIT_REACHED",
-          error: limitMsg,
-          requiresAuth: false,
-          used: currentUsed,
-          limit: accountCreditLimit,
-          plan: effectivePlan,
-        },
-        { status: 429 }
-      );
+    let currentUsed = 0;
+    if (!isChetakGoRequest && authUser) {
+      const dbUsed = await getDailyUsageCount(accountKey, usageWindowKey);
+      const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
+      currentUsed = persistentDb ? dbUsed : Math.max(dbUsed, cookieUsed);
+      if (!isContinuation && !isUnlimitedAccount && currentUsed >= accountCreditLimit) {
+        const limitMsg = `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Switch to free unlimited Chetak GO, or upgrade to Pro (₹149 — 100 credits / 3 hrs) / Ultra (₹199 — 220 credits / 1.5 hrs).`;
+        return NextResponse.json(
+          {
+            code: "USAGE_LIMIT_REACHED",
+            error: limitMsg,
+            requiresAuth: false,
+            used: currentUsed,
+            limit: accountCreditLimit,
+            plan: effectivePlan,
+          },
+          { status: 429 }
+        );
+      }
     }
-    const nextUsed = isContinuation ? currentUsed : currentUsed + 1;
+    const nextUsed = isChetakGoRequest || isContinuation ? currentUsed : currentUsed + 1;
     const usagePayload = {
       date: todayUtc,
       windowKey: usageWindowKey,
       used: nextUsed,
       limit: accountCreditLimit,
       remaining: isUnlimitedAccount ? 999999 : Math.max(0, accountCreditLimit - nextUsed),
-      plan: isUnlimitedAccount ? "ultra" : effectivePlan,
-      planName: isUnlimitedAccount ? "Unlimited" : planCfg.name,
+      plan: isUserUnlimitedEmail ? "ultra" : effectivePlan,
+      planName: isChetakGoRequest ? "Free Unlimited" : isUserUnlimitedEmail ? "Unlimited" : planCfg.name,
       windowMinutes,
-      renewLabel: isUnlimitedAccount ? "No usage cap" : planCfg.renewLabel,
+      renewLabel: isChetakGoRequest ? "Always free • 0 credits" : isUserUnlimitedEmail ? "No usage cap" : planCfg.renewLabel,
       nextResetAt: getNextWindowResetIso(windowMinutes),
       allowsChetak12: canUseChetak12,
       unlimited: isUnlimitedAccount,
@@ -1503,8 +1509,8 @@ export async function POST(req: NextRequest) {
         collectDelta(refBlock);
       }
 
-      // Record personal account usage on first part/request only (multi-part continuations count as 1 credit)
-      if (succeeded && !isContinuation) {
+      // Record personal account usage on first part/request only (Chetak GO is always free: 0 credits)
+      if (succeeded && !isContinuation && !isChetakGoRequest && authUser) {
         await incrementDailyUsageCount(accountKey, usageWindowKey);
       }
 
@@ -1619,7 +1625,7 @@ export async function POST(req: NextRequest) {
         open_canvas: Boolean(openedCanvasTitle),
         usage: usagePayload,
       });
-      if (!isContinuation && !isUnlimitedAccount && !persistentDb) {
+      if (!isChetakGoRequest && authUser && !isContinuation && !isUnlimitedAccount && !persistentDb) {
         setSignedUsageCookie(resJson, accountKey, usageWindowKey, nextUsed, req);
       }
       return resJson;
@@ -1665,7 +1671,7 @@ export async function POST(req: NextRequest) {
             () => controller.enqueue(encoder.encode(sseRequestResearchDataEvent())),
             (parts, srcs, title) => controller.enqueue(encoder.encode(sseManuscriptPlanEvent(parts, srcs, title)))
           );
-          if (!res.usageLimitReached && !res.diagramGateTriggered && !isContinuation) {
+          if (!res.usageLimitReached && !res.diagramGateTriggered && !isContinuation && !isChetakGoRequest && authUser) {
             controller.enqueue(encoder.encode(sseUsageUpdateEvent(usagePayload)));
           }
         } catch (err: unknown) {
@@ -1687,7 +1693,7 @@ export async function POST(req: NextRequest) {
         Connection: "keep-alive",
       },
     });
-    if (!isContinuation && !persistentDb && !isUnlimitedAccount && !precheckPlan.diagramRequiresUpgrade) {
+    if (!isChetakGoRequest && authUser && !isContinuation && !persistentDb && !isUnlimitedAccount && !precheckPlan.diagramRequiresUpgrade) {
       setSignedUsageCookie(sseRes, accountKey, usageWindowKey, nextUsed, req);
     }
     return sseRes;

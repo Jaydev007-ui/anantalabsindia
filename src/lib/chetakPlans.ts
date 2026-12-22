@@ -29,7 +29,8 @@ export const CHETAK_PLANS: Record<ChetakPlanId, ChetakPlanConfig> = {
     allowsChetak12: false,
     features: [
       "20 credits per day (renews every 24 hours upon login)",
-      "Access to Chetak GO (7B) & Chetak 1.1 (General GPT, Research AI, Find Journal)",
+      "Unlimited free Chetak GO (0 credits used, no login required)",
+      "Access to Chetak 1.1 (General GPT, Research AI, Find Journal)",
       "Full Springer-format Manuscript Canvas & .docx / PDF / .tex exports",
       "Built-in Academic Humanizer & SymPy equation verification",
     ],
@@ -47,7 +48,7 @@ export const CHETAK_PLANS: Record<ChetakPlanId, ChetakPlanConfig> = {
     badge: "Most Popular",
     features: [
       "100 credits renewing every 3 hours",
-      "Full access to Chetak GO (7B), Chetak 1.1 & Chetak 1.2 (7B Hybrid • Low / Med / High)",
+      "Unlimited free Chetak GO (0 credits used) + Chetak 1.1 & Chetak 1.2 (7B Hybrid • Low / Med / High)",
       "Publication-grade Scientific Diagrams & Graphs (PNG + SVG + DOCX)",
       "Watermark-free Word (.docx), PDF & LaTeX exports",
     ],
@@ -65,7 +66,7 @@ export const CHETAK_PLANS: Record<ChetakPlanId, ChetakPlanConfig> = {
     badge: "Best Value",
     features: [
       "220 credits renewing every 1.5 hours",
-      "Full access to Chetak GO (7B), Chetak 1.1 & Chetak 1.2 (7B Hybrid • Low / Med / High)",
+      "Unlimited free Chetak GO (0 credits used) + Chetak 1.1 & Chetak 1.2 (7B Hybrid • Low / Med / High)",
       "Priority Chetak 1.2 High reasoning + Scientific Diagrams & Graphs",
       "Watermark-free Word (.docx), PDF, LaTeX & multi-format exports",
     ],
