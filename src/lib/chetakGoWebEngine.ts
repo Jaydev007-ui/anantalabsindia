@@ -879,8 +879,8 @@ export async function fetchOpenInternetForGo(
     return { query: "", rawCount: 0, rankedFacts: [], compactContext: "", sourcesUsed: [] };
   }
 
-  const perSourceBudgetMs = opts?.fastTimeoutMs ?? 2200;
-  const totalBudgetMs = perSourceBudgetMs + 400;
+  const perSourceBudgetMs = opts?.fastTimeoutMs ?? 1600;
+  const totalBudgetMs = perSourceBudgetMs + 300;
   const withTimeout = <T,>(promise: Promise<T>, fallback: T): Promise<T> =>
     Promise.race([
       promise,

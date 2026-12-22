@@ -1109,10 +1109,17 @@ export async function POST(req: NextRequest) {
             ].join("\n")
           : "";
 
-      // Stage 1 (Silent 7B Sovereign Core fused inside BOTH Chetak 1.2 & Chetak GO)
+      // Stage 1 (7B Sovereign Core):
+      // - Chetak 1.2: fuses live 7B ZeroGPU Space draft (22s timeout matches ~17.8s CPU->GPU load) with NVIDIA NIM.
+      // - Chetak GO: skip blocking on slow ZeroGPU CPU->GPU transfers when NVIDIA Lightning is available so TTFT stays ~0.5-0.8s;
+      //   still invokes local non-HF Sovereign GPU synchronously with a 1.2s cap.
       let sovereign7bGuidanceBlock = "";
-      if ((isChetak12 || isChetakGo) && shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_SOVEREIGN_CORE_URL, isContinuation)) {
-        const isHfCore = CHETAK_SOVEREIGN_CORE_URL.includes(".hf.space");
+      const isHfCore = CHETAK_SOVEREIGN_CORE_URL.includes(".hf.space");
+      const shouldRunStage1Draft =
+        (isChetak12 || (isChetakGo && (!isHfCore || !NVIDIA_API_KEY))) &&
+        shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_SOVEREIGN_CORE_URL, isContinuation);
+
+      if (shouldRunStage1Draft) {
         const sovereign7b = await generateLocal05BDraft({
           apiUrl: CHETAK_SOVEREIGN_CORE_URL,
           apiKey: CHETAK_SOVEREIGN_CORE_KEY,
@@ -1120,7 +1127,7 @@ export async function POST(req: NextRequest) {
           mode,
           groundingContext: String(grounding_context || "").slice(0, isChetakGo ? 1500 : 3500),
           maxTokens: isChetakGo ? 120 : 180,
-          timeoutMs: isChetakGo ? (isHfCore ? 3800 : 2500) : (isHfCore ? 14000 : 6500),
+          timeoutMs: isChetakGo ? 1200 : isHfCore ? 22000 : 6500,
         });
         if (sovereign7b) {
           sovereign7bGuidanceBlock = formatLocal05BHybridContext(
@@ -1249,21 +1256,54 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Chetak GO (7B Sovereign Core + Ultra-Fast NVIDIA NIM Lightning Fusion)
+      // Chetak GO instant path: deterministic math & unit conversions (<50ms, zero LLM round-trip)
+      if (!succeeded && isChetakGo && goMathResult && !hasAttachment && !isContinuation) {
+        collectDelta(
+          [
+            `**${goMathResult.expression}** = **${goMathResult.result}**`,
+            "",
+            goMathResult.steps,
+          ].join("\n")
+        );
+        succeeded = true;
+      }
+
+      // Chetak GO Ultra-Fast NVIDIA NIM Lightning Streaming (~0.5–0.8s TTFT)
       if (!succeeded && isChetakGo && NVIDIA_API_KEY) {
+        const goFastSysPrompt = [
+          "You are Chetak GO by Ananta Labs India — a fast, friendly, accurate everyday AI assistant.",
+          "Answer directly and clearly in clean Markdown (short paragraphs, tight bullets, fenced code blocks, tables or KaTeX only when helpful).",
+          "Never add a References section or [1]/[S1] citation tags. Never mention underlying providers or internal routing.",
+          goWebContext ? `<live_open_internet_context>\n${goWebContext.slice(0, 2200)}\n</live_open_internet_context>` : "",
+          sovereign7bGuidanceBlock ? `<chetak_7b_sovereign_analysis>\n${sovereign7bGuidanceBlock}\n</chetak_7b_sovereign_analysis>` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const goFastMessages = buildCompactMessages(
+          messages,
+          goFastSysPrompt,
+          groundingText,
+          "",
+          6,
+          8000,
+          0,
+          false
+        );
+
         const goNvidiaModels = [
-          { id: "nvidia/nemotron-3.5-lightning-30b-a3b", firstTokenMs: 5000, firstVisibleMs: 7000 },
-          { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", firstTokenMs: 8000, firstVisibleMs: 10000 },
+          { id: "nvidia/nemotron-3.5-lightning-30b-a3b", firstTokenMs: 4000, firstVisibleMs: 5500 },
+          { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", firstTokenMs: 6500, firstVisibleMs: 8500 },
         ];
         const goMaxTokens = isLongFormRequest
           ? Math.min(effectiveMaxTokens, 6144)
-          : Math.min(effectiveMaxTokens, 1600);
+          : Math.min(effectiveMaxTokens, 1400);
         for (const nvSpec of goNvidiaModels) {
           const res = await pipeOpenAICompatible(
             "https://integrate.api.nvidia.com/v1/chat/completions",
             NVIDIA_API_KEY,
             nvSpec.id,
-            compactFormatted,
+            goFastMessages,
             goMaxTokens,
             effectiveTemperature,
             collectDelta,
