@@ -968,6 +968,7 @@ export async function POST(req: NextRequest) {
       onRequestResearchData: () => void,
       onManuscriptPlan: (parts: ManuscriptPartSpec[], sources: VerifiedSource[], title: string) => void
     ): Promise<{ text: string; usageLimitReached: boolean; diagramGateTriggered?: boolean }> => {
+      const isSilentGoTier = model_tier === "chetak-go";
       const {
         plan,
         sources,
@@ -996,7 +997,7 @@ export async function POST(req: NextRequest) {
           partInfo: typedPartInfo,
           editChunkInfo: typedEditChunk,
           precomputedSources,
-          onStep,
+          onStep: isSilentGoTier ? () => {} : onStep,
         });
 
       // Gate scientific diagrams & graphs behind Chetak 1.2
@@ -1139,18 +1140,17 @@ export async function POST(req: NextRequest) {
             sovereign7b.math_audit?.mathematically_correct_count ??
             sovereign7b.math_audit?.valid_syntax_count ??
             0;
-          onStep({
-            id: "chetak_core",
-            agent: isChetakGo ? "Chetak GO • 7B Core" : "Chetak 1.2 • 7B Sovereign Core",
-            status: "done",
-            detail: isChetakGo
-              ? detected > 0
-                ? `7B fast draft verified (${verified}/${detected} eq)`
-                : "7B core fused for speed & accuracy"
-              : detected > 0
-              ? `7B symbolic & domain analysis verified (${verified}/${detected} eq)`
-              : "7B domain analysis fused with Chetak 1.2",
-          });
+          if (!isChetakGo) {
+            onStep({
+              id: "chetak_core",
+              agent: "Chetak 1.2 • 7B Sovereign Core",
+              status: "done",
+              detail:
+                detected > 0
+                  ? `7B symbolic & domain analysis verified (${verified}/${detected} eq)`
+                  : "7B domain analysis fused with Chetak 1.2",
+            });
+          }
         }
       }
 
@@ -1556,14 +1556,7 @@ export async function POST(req: NextRequest) {
       if (!succeeded && anyRateLimited) {
         const limitMsg =
           "Chetak's AI engines are under heavy load right now. This is not your account limit — your credits are untouched. Please retry in 30–60 seconds.";
-        if (isChetakGo) {
-          onStep({
-            id: "go_responder",
-            agent: "Chetak GO",
-            status: "skipped",
-            detail: "Temporarily busy — retry shortly",
-          });
-        } else {
+        if (!isChetakGo) {
           onStep({
             id: "synthesizer",
             agent: "Scientific Synthesis Agent",
@@ -1575,14 +1568,7 @@ export async function POST(req: NextRequest) {
         return { text: "", usageLimitReached: true };
       }
 
-      if (isChetakGo) {
-        onStep({
-          id: "go_responder",
-          agent: "Chetak GO",
-          status: "done",
-          detail: "Response ready",
-        });
-      } else {
+      if (!isChetakGo) {
         onStep({
           id: "synthesizer",
           agent:

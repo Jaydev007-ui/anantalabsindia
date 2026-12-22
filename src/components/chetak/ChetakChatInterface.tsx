@@ -2640,54 +2640,42 @@ export default function ChetakChatInterface() {
                             )}
                           </div>
 
-                          {/* Live Multi-Agent Pipeline Status */}
-                          {msg.agentSteps && msg.agentSteps.length > 0 && (() => {
-                            const isGoPipeline = msg.agentSteps.some((st) => st.id.startsWith("go_"));
-                            return (
-                              <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800/90 space-y-1.5">
-                                <div className={`flex items-center justify-between text-[11px] font-mono ${isGoPipeline ? "text-emerald-300/90" : "text-sky-300/90"}`}>
-                                  <span className="flex items-center gap-1.5 font-semibold">
-                                    {isGoPipeline ? (
-                                      <>
-                                        <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                                        Chetak GO • 4-Agent Pipeline
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Globe className="w-3.5 h-3.5 text-sky-400" />
-                                        Chetak AI Multi-Agent Research Pipeline
-                                      </>
-                                    )}
+                          {/* Live Multi-Agent Pipeline Status (hidden for Chetak GO — runs silently in backend for max speed) */}
+                          {msg.agentSteps && msg.agentSteps.length > 0 && !msg.agentSteps.some((st) => st.id.startsWith("go_")) && (
+                            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800/90 space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px] font-mono text-sky-300/90">
+                                <span className="flex items-center gap-1.5 font-semibold">
+                                  <Globe className="w-3.5 h-3.5 text-sky-400" />
+                                  Chetak AI Multi-Agent Research Pipeline
+                                </span>
+                                {msg.sources && msg.sources.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] text-sky-300">
+                                    {msg.sources.length} live sources
                                   </span>
-                                  {msg.sources && msg.sources.length > 0 && (
-                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] text-sky-300">
-                                      {msg.sources.length} live sources
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                  {msg.agentSteps.map((st) => (
-                                    <div
-                                      key={st.id}
-                                      className="flex items-start gap-2 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70 text-[11px]"
-                                    >
-                                      {st.status === "running" ? (
-                                        <span className="w-2 h-2 mt-1 rounded-full bg-sky-400 animate-pulse shrink-0" />
-                                      ) : st.status === "done" ? (
-                                        <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-emerald-400 shrink-0" />
-                                      ) : (
-                                        <span className="w-2 h-2 mt-1 rounded-full bg-slate-600 shrink-0" />
-                                      )}
-                                      <div className="min-w-0">
-                                        <div className="font-semibold text-slate-200 leading-tight">{st.agent}</div>
-                                        <div className="text-slate-400 truncate leading-tight mt-0.5">{st.detail}</div>
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
+                                )}
                               </div>
-                            );
-                          })()}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                {msg.agentSteps.map((st) => (
+                                  <div
+                                    key={st.id}
+                                    className="flex items-start gap-2 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70 text-[11px]"
+                                  >
+                                    {st.status === "running" ? (
+                                      <span className="w-2 h-2 mt-1 rounded-full bg-sky-400 animate-pulse shrink-0" />
+                                    ) : st.status === "done" ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-emerald-400 shrink-0" />
+                                    ) : (
+                                      <span className="w-2 h-2 mt-1 rounded-full bg-slate-600 shrink-0" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-slate-200 leading-tight">{st.agent}</div>
+                                      <div className="text-slate-400 truncate leading-tight mt-0.5">{st.detail}</div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
 
                           {/* Verified Live Sources Pills */}
                           {msg.sources && msg.sources.length > 0 && (
