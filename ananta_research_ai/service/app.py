@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = BASE_DIR / "config" / "model_config.json"
+V1_3_7B_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_3_7b"
 V1_2_3B_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_2_3b"
 V1_2_OPT_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_2_optimized"
 V1_2_MODEL_DIR = BASE_DIR / "models" / "ananta_research_ai_v1_2"
@@ -210,7 +211,9 @@ async def startup_event():
         model_variant = os.environ.get("CHETAK_MODEL_VARIANT", "auto").strip().lower()
         selected_adapter_dir: Optional[Path] = None
         if enable_lora:
-            if model_variant in ("3b", "auto") and (V1_2_3B_MODEL_DIR / "adapter_config.json").exists():
+            if model_variant in ("7b", "8b", "14b", "auto") and (V1_3_7B_MODEL_DIR / "adapter_config.json").exists():
+                selected_adapter_dir = V1_3_7B_MODEL_DIR
+            elif model_variant in ("3b", "auto") and (V1_2_3B_MODEL_DIR / "adapter_config.json").exists():
                 selected_adapter_dir = V1_2_3B_MODEL_DIR
             elif (V1_2_OPT_MODEL_DIR / "adapter_config.json").exists():
                 selected_adapter_dir = V1_2_OPT_MODEL_DIR
@@ -272,7 +275,9 @@ async def startup_event():
                     state["model"] = state["model"].to(dtype=compute_dtype, device=torch.device(device_str))
                 state["adapter_loaded"] = f"{selected_adapter_dir.name} (merged)"
 
-            if selected_adapter_dir == V1_2_3B_MODEL_DIR:
+            if selected_adapter_dir == V1_3_7B_MODEL_DIR:
+                state["model_name"] = "Chetak 1.3 (7B+ General & Engineering)"
+            elif selected_adapter_dir == V1_2_3B_MODEL_DIR:
                 state["model_name"] = "Chetak 1.2 (3B All-Eng)"
             elif selected_adapter_dir == V1_2_OPT_MODEL_DIR:
                 state["model_name"] = "Chetak 1.2 (0.5B Optimized)"

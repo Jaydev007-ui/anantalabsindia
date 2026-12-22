@@ -469,8 +469,8 @@ async function pipeGradioChetakGo(params: {
   let gotFirstToken = false;
   const firstTokenTimer = setTimeout(() => {
     if (!gotFirstToken) controller.abort();
-  }, 45000);
-  const totalTimer = setTimeout(() => controller.abort(), 145000);
+  }, 60000);
+  const totalTimer = setTimeout(() => controller.abort(), 160000);
   const thinkFilter = createThinkTagFilter(params.onDelta);
 
   const hfToken = (process.env.HF_TOKEN || "").trim();
@@ -488,9 +488,9 @@ async function pipeGradioChetakGo(params: {
         data: [
           params.apiKey || "",
           JSON.stringify(params.localMessages),
-          (params.combinedContext || "").slice(0, 900),
+          (params.combinedContext || "").slice(0, 2400),
           params.temperature,
-          Math.min(params.maxTokens, 512),
+          Math.min(params.maxTokens, 1024),
         ],
       }),
     });
@@ -647,9 +647,9 @@ async function pipeSovereignChetakGo(params: {
       baseUrl,
       apiKey: (params.apiKey || "").trim(),
       localMessages: compactGradioMessages,
-      combinedContext: combinedContext.slice(0, 900),
+      combinedContext: combinedContext.slice(0, 2400),
       temperature: params.temperature,
-      maxTokens: Math.min(params.maxTokens, 512),
+      maxTokens: Math.min(params.maxTokens, 1024),
       onDelta: params.onDelta,
     });
     if (gradioOk) return true;
@@ -814,6 +814,16 @@ export async function POST(req: NextRequest) {
   const CHETAK_API_KEY = (process.env.ANANTA_API_KEY || "").trim();
   const CHETAK_GO_SOVEREIGN_URL = (process.env.CHETAK_GO_SOVEREIGN_URL || CHETAK_API_URL).replace(/\/$/, "");
   const CHETAK_GO_SOVEREIGN_KEY = (process.env.CHETAK_GO_SOVEREIGN_KEY || CHETAK_API_KEY).trim();
+  const CHETAK_SOVEREIGN_CORE_URL = (
+    process.env.CHETAK_7B_CORE_URL ||
+    process.env.CHETAK_GO_SOVEREIGN_URL ||
+    CHETAK_API_URL
+  ).replace(/\/$/, "");
+  const CHETAK_SOVEREIGN_CORE_KEY = (
+    process.env.CHETAK_7B_CORE_KEY ||
+    process.env.CHETAK_GO_SOVEREIGN_KEY ||
+    CHETAK_API_KEY
+  ).trim();
   const CHETAK_GO_MODEL_NAME = (process.env.CHETAK_GO_MODEL_NAME || "chetak-go").trim();
   const PUTER_AUTH_TOKEN = (process.env.PUTER_AUTH_TOKEN || "").trim();
   const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
@@ -1094,32 +1104,32 @@ export async function POST(req: NextRequest) {
             ].join("\n")
           : "";
 
-      // Stage 1 (Silent Sovereign Core fused inside Chetak 1.2 Low / Medium / High)
-      let local05bGuidanceBlock = "";
-      if (isChetak12 && shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_API_URL, isContinuation)) {
-        const local05b = await generateLocal05BDraft({
-          apiUrl: CHETAK_API_URL,
-          apiKey: CHETAK_API_KEY,
+      // Stage 1 (Silent 7B Sovereign Core fused inside Chetak 1.2 Low / Medium / High)
+      let sovereign7bGuidanceBlock = "";
+      if (isChetak12 && shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_SOVEREIGN_CORE_URL, isContinuation)) {
+        const sovereign7b = await generateLocal05BDraft({
+          apiUrl: CHETAK_SOVEREIGN_CORE_URL,
+          apiKey: CHETAK_SOVEREIGN_CORE_KEY,
           prompt: String(lastUserPrompt),
           mode,
           groundingContext: String(grounding_context || "").slice(0, 3500),
-          timeoutMs: 6500,
+          timeoutMs: CHETAK_SOVEREIGN_CORE_URL.includes(".hf.space") ? 16000 : 6500,
         });
-        if (local05b) {
-          local05bGuidanceBlock = formatLocal05BHybridContext(local05b);
-          const detected = local05b.math_audit?.total_equations_detected ?? 0;
+        if (sovereign7b) {
+          sovereign7bGuidanceBlock = formatLocal05BHybridContext(sovereign7b);
+          const detected = sovereign7b.math_audit?.total_equations_detected ?? 0;
           const verified =
-            local05b.math_audit?.mathematically_correct_count ??
-            local05b.math_audit?.valid_syntax_count ??
+            sovereign7b.math_audit?.mathematically_correct_count ??
+            sovereign7b.math_audit?.valid_syntax_count ??
             0;
           onStep({
             id: "chetak_core",
-            agent: "Chetak 1.2 Sovereign Core",
+            agent: "Chetak 1.2 • 7B Sovereign Core",
             status: "done",
             detail:
               detected > 0
-                ? `Symbolic & domain analysis verified (${verified}/${detected} eq)`
-                : "Domain analysis fused with Chetak 1.2",
+                ? `7B symbolic & domain analysis verified (${verified}/${detected} eq)`
+                : "7B domain analysis fused with Chetak 1.2",
           });
         }
       }
@@ -1136,8 +1146,8 @@ export async function POST(req: NextRequest) {
         neuralGuidanceBlock
           ? `<neural_intelligence_analysis>\n${neuralGuidanceBlock}\n</neural_intelligence_analysis>`
           : "",
-        local05bGuidanceBlock
-          ? `<chetak_05b_sovereign_analysis>\n${local05bGuidanceBlock}\n</chetak_05b_sovereign_analysis>`
+        sovereign7bGuidanceBlock
+          ? `<chetak_7b_sovereign_analysis>\n${sovereign7bGuidanceBlock}\n</chetak_7b_sovereign_analysis>`
           : "",
       ]
         .filter(Boolean)

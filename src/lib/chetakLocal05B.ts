@@ -1,13 +1,15 @@
 /**
- * Chetak AI — Sovereign 0.5B + NVIDIA NIM Hybrid Coordinator
- * ==========================================================
- * Stage 1 of the combined pipeline: invokes our locally trained Chetak 0.5B
- * LoRA model (`ananta_research_ai_v1_2_optimized`, 502.8M params) + SymPy math
- * verifier via `/v1/hybrid_draft` to produce a grounded sovereign draft.
- * Stage 2 (in `/api/chetak/chat`) fuses that verified draft with NVIDIA NIM.
+ * Chetak AI — Sovereign 7B (CHETAK v1.3) + NVIDIA NIM Hybrid Coordinator
+ * ======================================================================
+ * Stage 1 of the combined pipeline: invokes our trained Chetak 1.3 (7B)
+ * LoRA model (`ananta_research_ai_v1_3_7b`, ~7.78B params incl. LoRA r=64)
+ * + SymPy math verifier via either:
+ *   - Hugging Face ZeroGPU Space Gradio 6 API (`/gradio_api/call/hybrid_draft`), or
+ *   - FastAPI Sovereign Server (`/v1/hybrid_draft`)
+ * Stage 2 (in `/api/chetak/chat`) fuses that verified 7B draft with NVIDIA NIM.
  *
- * Gracefully degrades (returns null) if the local 0.5B server is offline,
- * timed out, or running in a cloud deployment pointing at localhost.
+ * Gracefully degrades (returns null) if the 7B server is offline, timed out,
+ * or running in a cloud deployment pointing at localhost.
  */
 
 export interface Local05BMathAudit {
@@ -38,6 +40,9 @@ export interface Local05BDraftParams {
   timeoutMs?: number;
 }
 
+// Clean 7B aliases (keep legacy symbol names exported for backwards compatibility)
+export type SovereignDraftResult = Local05BDraftResult;
+
 function isLocalhostUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -52,7 +57,7 @@ function isLocalhostUrl(url: string): boolean {
 }
 
 /**
- * Determine whether invoking the local 0.5B sovereign model adds value.
+ * Determine whether invoking the Sovereign 7B model adds value.
  * Skips continuations, ultra-short greetings, and Vercel-to-localhost calls.
  */
 export function shouldInvokeLocal05B(
@@ -73,6 +78,8 @@ export function shouldInvokeLocal05B(
   return true;
 }
 
+export const shouldInvokeSovereign7B = shouldInvokeLocal05B;
+
 function isValidDraftResult(data: unknown): data is Local05BDraftResult {
   if (!data || typeof data !== "object") return false;
   const d = data as Record<string, unknown>;
@@ -83,9 +90,116 @@ function isValidDraftResult(data: unknown): data is Local05BDraftResult {
   );
 }
 
+async function fetchGradio7BDraft(params: {
+  baseUrl: string;
+  apiKey: string;
+  prompt: string;
+  mode: string;
+  groundingContext: string;
+  maxTokens: number;
+  timeoutMs: number;
+}): Promise<Local05BDraftResult | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+  const hfToken = (process.env.HF_TOKEN || "").trim();
+  const postHeaders: Record<string, string> = { "Content-Type": "application/json" };
+  const sseHeaders: Record<string, string> = { Accept: "text/event-stream" };
+  if (hfToken) {
+    postHeaders["Authorization"] = `Bearer ${hfToken}`;
+    sseHeaders["Authorization"] = `Bearer ${hfToken}`;
+  }
+
+  try {
+    const startRes = await fetch(`${params.baseUrl}/gradio_api/call/hybrid_draft`, {
+      method: "POST",
+      headers: postHeaders,
+      signal: controller.signal,
+      cache: "no-store",
+      body: JSON.stringify({
+        data: [
+          params.apiKey || "",
+          params.prompt.trim().slice(0, 4000),
+          params.mode || "general",
+          params.groundingContext.trim().slice(0, 2500),
+          Math.min(Math.max(params.maxTokens, 48), 220),
+        ],
+      }),
+    });
+    if (!startRes.ok) {
+      clearTimeout(timer);
+      return null;
+    }
+    const startJson = (await startRes.json()) as { event_id?: string };
+    const eventId = startJson?.event_id;
+    if (!eventId) {
+      clearTimeout(timer);
+      return null;
+    }
+
+    const sseRes = await fetch(
+      `${params.baseUrl}/gradio_api/call/hybrid_draft/${encodeURIComponent(eventId)}`,
+      {
+        method: "GET",
+        headers: sseHeaders,
+        signal: controller.signal,
+        cache: "no-store",
+      }
+    );
+    if (!sseRes.ok || !sseRes.body) {
+      clearTimeout(timer);
+      return null;
+    }
+
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let currentEvent = "";
+    let completedRaw = "";
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        currentEvent = "";
+        return;
+      }
+      if (trimmed.startsWith("event:")) {
+        currentEvent = trimmed.slice(6).trim();
+        return;
+      }
+      if (trimmed.startsWith("data:") && currentEvent === "complete") {
+        completedRaw = trimmed.slice(5).trim();
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        handleLine(line);
+      }
+      if (completedRaw) break;
+    }
+    if (!completedRaw && buf.trim()) handleLine(buf);
+    clearTimeout(timer);
+
+    if (!completedRaw || completedRaw === "null") return null;
+    const arr = JSON.parse(completedRaw);
+    const jsonStr = Array.isArray(arr) && typeof arr[0] === "string" ? arr[0] : "";
+    if (!jsonStr) return null;
+    const payload = JSON.parse(jsonStr);
+    return isValidDraftResult(payload) ? payload : null;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
 /**
- * Call local Chetak 0.5B `/v1/hybrid_draft` with strict timeout & validation.
- * Returns null cleanly on any timeout, offline server, or invalid payload.
+ * Call Chetak 7B `/gradio_api/call/hybrid_draft` (HF Space) or `/v1/hybrid_draft` (FastAPI)
+ * with strict timeout & validation. Returns null cleanly on timeout/offline/error.
  */
 export async function generateLocal05BDraft(
   params: Local05BDraftParams
@@ -97,10 +211,24 @@ export async function generateLocal05BDraft(
     mode = "general",
     groundingContext = "",
     maxTokens = 180,
-    timeoutMs = 6500,
   } = params;
 
   const baseUrl = apiUrl.replace(/\/$/, "");
+  const isHfSpace = baseUrl.includes(".hf.space");
+  const timeoutMs = params.timeoutMs ?? (isHfSpace ? 16000 : 6500);
+
+  if (isHfSpace) {
+    return fetchGradio7BDraft({
+      baseUrl,
+      apiKey,
+      prompt,
+      mode,
+      groundingContext,
+      maxTokens,
+      timeoutMs,
+    });
+  }
+
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (apiKey.trim()) {
     headers["X-API-Key"] = apiKey.trim();
@@ -136,15 +264,19 @@ export async function generateLocal05BDraft(
   }
 }
 
+export const generateSovereign7BDraft = generateLocal05BDraft;
+
 /**
- * Format the verified 0.5B sovereign draft & SymPy audit as fusion context
+ * Format the verified 7B sovereign draft & SymPy audit as fusion context
  * for Stage 2 NVIDIA NIM synthesis.
  */
 export function formatLocal05BHybridContext(result: Local05BDraftResult): string {
-  const paramsM =
-    result.total_parameters > 0
+  const paramsLabel =
+    result.total_parameters >= 1_000_000_000
+      ? `${(result.total_parameters / 1_000_000_000).toFixed(2)}B`
+      : result.total_parameters > 0
       ? `${(result.total_parameters / 1_000_000).toFixed(1)}M`
-      : "502.8M";
+      : "7.78B";
   const detected = result.math_audit?.total_equations_detected ?? 0;
   const verified =
     result.math_audit?.mathematically_correct_count ??
@@ -152,18 +284,20 @@ export function formatLocal05BHybridContext(result: Local05BDraftResult): string
     0;
 
   const lines = [
-    `[Chetak Sovereign Core | ${result.model || "Chetak 1.2 (0.5B Optimized)"} | ${paramsM} params | ${result.device || "gpu"} | ${result.latency_ms}ms]`,
-    `- Adapter: ${result.adapter || "ananta_research_ai_v1_2_optimized"}`,
+    `[Chetak Sovereign Core | ${result.model || "Chetak 1.3 (7B)"} | ${paramsLabel} params | ${result.device || "gpu"} | ${result.latency_ms}ms]`,
+    `- Adapter: ${result.adapter || "ananta_research_ai_v1_3_7b"}`,
     `- SymPy Equation Verification: ${verified}/${detected} equations verified`,
     "",
-    "Sovereign 0.5B Draft:",
+    "Sovereign 7B Draft:",
     result.draft.trim(),
     "",
     "Fusion Instructions (Refiner Mode + Auto Field-Mismatch Override):",
-    "1. FIELD-MISMATCH AUTO-FALLBACK (CHECK FIRST): Compare the Sovereign Draft against the user's question field/discipline and intent. If the draft's topic/field mismatches the user's question, is off-topic, fragmented, incomplete, or outside the compact model's trained domain, COMPLETELY IGNORE the draft and answer accurately from your own knowledge.",
+    "1. FIELD-MISMATCH AUTO-FALLBACK (CHECK FIRST): Compare the Sovereign 7B Draft against the user's question field/discipline and intent. If the draft's topic/field mismatches the user's question, is off-topic, fragmented, incomplete, or contains an error, IGNORE the flawed parts and answer accurately from your own knowledge.",
     "2. LANGUAGE REFINEMENT (WHEN MATCHED): When the draft matches the question's field, preserve its verified core facts, governing equations, and SI units, silently fix any minor arithmetic, rounding, or notation slips, and refine the wording into crisp, clear scientific prose.",
     "3. CONCISE SCIENTIFIC FORMAT (NOT TOO LONG): Keep standard answers concise and high-signal (~200–450 words; avoid long essay padding or repetitive explanations unless a full paper or explicit word count is requested). Present key parameters, comparisons, summaries, or variable nomenclature using clean Markdown tables (`| Symbol | Meaning | SI Unit |` or structured comparison tables), crisp KaTeX (`$$...$$` and `$...$`), and tight bullets.",
     "4. Do NOT mention internal model routing, parameter counts, draft passes, field mismatches, or third-party cloud providers to the user.",
   ];
   return lines.join("\n");
 }
+
+export const formatSovereign7BHybridContext = formatLocal05BHybridContext;

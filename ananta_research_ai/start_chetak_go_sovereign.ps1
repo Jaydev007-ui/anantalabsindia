@@ -17,7 +17,7 @@ $env:CHETAK_MODEL_VARIANT = $Variant
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host " Chetak GO Sovereign Model Server (Zero Third-Party APIs)" -ForegroundColor Cyan
-Write-Host " Variant : $Variant (auto-loads 3B if present, else 0.5B)" -ForegroundColor Green
+Write-Host " Variant : $Variant (auto-loads 7B if present, else 3B, else 0.5B)" -ForegroundColor Green
 Write-Host " Listen  : http://${BindHost}:${Port}" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Cyan
 

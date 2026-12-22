@@ -62,7 +62,7 @@ type ChetakModelTier = "chetak-go" | "chetak-1.1" | "chetak-1.2-low" | "chetak-1
 type ExportFormat = "docx" | "pdf" | "tex" | "csv" | "md" | "txt" | "json";
 
 // Toggle to re-enable Chetak GO in the live UI once the Sovereign model server is linked.
-const SHOW_CHETAK_GO_IN_UI = false;
+const SHOW_CHETAK_GO_IN_UI = true;
 
 const CHETAK_MODEL_OPTIONS: Array<{
   id: ChetakModelTier;
@@ -76,7 +76,7 @@ const CHETAK_MODEL_OPTIONS: Array<{
     id: "chetak-go",
     label: "Chetak GO",
     shortLabel: "Chetak GO",
-    description: "Fast everyday & all-purpose intelligence",
+    description: "Fast everyday & all-purpose 7B intelligence",
     group: "go",
   },
   {
