@@ -270,7 +270,10 @@ export const generateSovereign7BDraft = generateLocal05BDraft;
  * Format the verified 7B sovereign draft & SymPy audit as fusion context
  * for Stage 2 NVIDIA NIM synthesis.
  */
-export function formatLocal05BHybridContext(result: Local05BDraftResult): string {
+export function formatLocal05BHybridContext(
+  result: Local05BDraftResult,
+  style: "scientific" | "everyday" = "scientific"
+): string {
   const paramsLabel =
     result.total_parameters >= 1_000_000_000
       ? `${(result.total_parameters / 1_000_000_000).toFixed(2)}B`
@@ -282,6 +285,21 @@ export function formatLocal05BHybridContext(result: Local05BDraftResult): string
     result.math_audit?.mathematically_correct_count ??
     result.math_audit?.valid_syntax_count ??
     0;
+
+  if (style === "everyday") {
+    return [
+      `[Chetak GO Core | ${result.model || "Chetak 1.3 (7B)"} | ${paramsLabel} params | ${result.latency_ms}ms]`,
+      `- SymPy Check: ${verified}/${detected} equations verified`,
+      "",
+      "Sovereign 7B Draft:",
+      result.draft.trim(),
+      "",
+      "Fast Fusion Instructions (Chetak GO Everyday Mode):",
+      "1. Compare the Sovereign 7B Draft with the user's question. Keep accurate facts, equations, and helpful details; silently fix any minor errors, rounding slips, or gaps using your own knowledge.",
+      "2. Respond FAST, clearly, warmly, and naturally in crisp Markdown (short paragraphs, tight bullets, code blocks, or tables only when helpful). Do NOT force rigid academic Nomenclature tables or References sections.",
+      "3. Do NOT mention internal model routing, parameter counts, draft passes, or third-party cloud providers.",
+    ].join("\n");
+  }
 
   const lines = [
     `[Chetak Sovereign Core | ${result.model || "Chetak 1.3 (7B)"} | ${paramsLabel} params | ${result.device || "gpu"} | ${result.latency_ms}ms]`,

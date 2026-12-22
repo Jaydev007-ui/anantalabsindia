@@ -1104,19 +1104,24 @@ export async function POST(req: NextRequest) {
             ].join("\n")
           : "";
 
-      // Stage 1 (Silent 7B Sovereign Core fused inside Chetak 1.2 Low / Medium / High)
+      // Stage 1 (Silent 7B Sovereign Core fused inside BOTH Chetak 1.2 & Chetak GO)
       let sovereign7bGuidanceBlock = "";
-      if (isChetak12 && shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_SOVEREIGN_CORE_URL, isContinuation)) {
+      if ((isChetak12 || isChetakGo) && shouldInvokeLocal05B(String(lastUserPrompt), CHETAK_SOVEREIGN_CORE_URL, isContinuation)) {
+        const isHfCore = CHETAK_SOVEREIGN_CORE_URL.includes(".hf.space");
         const sovereign7b = await generateLocal05BDraft({
           apiUrl: CHETAK_SOVEREIGN_CORE_URL,
           apiKey: CHETAK_SOVEREIGN_CORE_KEY,
           prompt: String(lastUserPrompt),
           mode,
-          groundingContext: String(grounding_context || "").slice(0, 3500),
-          timeoutMs: CHETAK_SOVEREIGN_CORE_URL.includes(".hf.space") ? 16000 : 6500,
+          groundingContext: String(grounding_context || "").slice(0, isChetakGo ? 1500 : 3500),
+          maxTokens: isChetakGo ? 120 : 180,
+          timeoutMs: isChetakGo ? (isHfCore ? 3800 : 2500) : (isHfCore ? 14000 : 6500),
         });
         if (sovereign7b) {
-          sovereign7bGuidanceBlock = formatLocal05BHybridContext(sovereign7b);
+          sovereign7bGuidanceBlock = formatLocal05BHybridContext(
+            sovereign7b,
+            isChetakGo ? "everyday" : "scientific"
+          );
           const detected = sovereign7b.math_audit?.total_equations_detected ?? 0;
           const verified =
             sovereign7b.math_audit?.mathematically_correct_count ??
@@ -1124,12 +1129,15 @@ export async function POST(req: NextRequest) {
             0;
           onStep({
             id: "chetak_core",
-            agent: "Chetak 1.2 • 7B Sovereign Core",
+            agent: isChetakGo ? "Chetak GO • 7B Core" : "Chetak 1.2 • 7B Sovereign Core",
             status: "done",
-            detail:
-              detected > 0
-                ? `7B symbolic & domain analysis verified (${verified}/${detected} eq)`
-                : "7B domain analysis fused with Chetak 1.2",
+            detail: isChetakGo
+              ? detected > 0
+                ? `7B fast draft verified (${verified}/${detected} eq)`
+                : "7B core fused for speed & accuracy"
+              : detected > 0
+              ? `7B symbolic & domain analysis verified (${verified}/${detected} eq)`
+              : "7B domain analysis fused with Chetak 1.2",
           });
         }
       }
@@ -1236,8 +1244,37 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Chetak GO (7B Sovereign Core + Ultra-Fast NVIDIA NIM Lightning Fusion)
+      if (!succeeded && isChetakGo && NVIDIA_API_KEY) {
+        const goNvidiaModels = [
+          { id: "nvidia/nemotron-3.5-lightning-30b-a3b", firstTokenMs: 5000, firstVisibleMs: 7000 },
+          { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", firstTokenMs: 8000, firstVisibleMs: 10000 },
+        ];
+        const goMaxTokens = isLongFormRequest
+          ? Math.min(effectiveMaxTokens, 6144)
+          : Math.min(effectiveMaxTokens, 1600);
+        for (const nvSpec of goNvidiaModels) {
+          const res = await pipeOpenAICompatible(
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            NVIDIA_API_KEY,
+            nvSpec.id,
+            compactFormatted,
+            goMaxTokens,
+            effectiveTemperature,
+            collectDelta,
+            {
+              extraBody: { chat_template_kwargs: { enable_thinking: false } },
+              firstTokenMs: nvSpec.firstTokenMs,
+              firstVisibleMs: nvSpec.firstVisibleMs,
+            }
+          );
+          if (res.rateLimited) anyRateLimited = true;
+          if (res.ok) { succeeded = true; break; }
+        }
+      }
+
       // Chetak 1.1: Groq ONLY (also serves as failover if Chetak 1.2 NVIDIA is unavailable).
-      // Chetak GO is 100% zero-third-party-API and NEVER calls Groq or NVIDIA.
+      // Chetak GO uses NVIDIA Lightning + 7B Space fusion (never calls Groq).
       if (!succeeded && !isChetakGo && GROQ_API_KEY) {
         const isDeepTask =
           plan.taskType === "math_derivation" ||
@@ -1291,8 +1328,8 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Chetak GO (Option 2 — 100% Zero Third-Party APIs):
-      // 1. Sovereign Chetak 0.5B / 3B Model (via CHETAK_GO_SOVEREIGN_URL or CHETAK_API_URL)
+      // Chetak GO Automatic Failovers (if NVIDIA NIM is unavailable):
+      // 1. Direct Sovereign Chetak 7B Model (via CHETAK_GO_SOVEREIGN_URL or CHETAK_API_URL)
       // 2. Clean Zero-API Open-Internet Composer fallback if sovereign server is offline
       let goUsedSovereignModel = false;
       if (!succeeded && isChetakGo) {

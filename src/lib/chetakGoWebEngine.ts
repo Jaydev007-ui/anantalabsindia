@@ -373,23 +373,19 @@ export function shouldFetchOpenInternetForGo(
   const p = prompt.trim().toLowerCase();
   if (p.length < 4) return false;
 
-  if (
-    hasAttachment &&
-    !/\b(latest|current|today|news|compare with|online|internet|web|search|price)\b/i.test(p)
-  ) {
+  // With Chetak 7B + NVIDIA NIM Lightning fused in Chetak GO, skip slow web scraping
+  // on general knowledge, coding, writing, and explanations; ONLY hit the open internet
+  // when the question genuinely requires live/current/real-time facts.
+  const needsLiveLookup =
+    /\b(latest|current|today|tonight|now|news|breaking|price|cost|weather|forecast|score|live|stock|share\s+price|exchange\s+rate|2025|2026|2027|recent|release\s+date|update|who\s+won|who\s+is\s+the\s+(ceo|president|prime\s+minister|pm|cm)|search\s+(the\s+)?web|look\s+up|online)\b/i.test(
+      p
+    );
+
+  if (hasAttachment && !needsLiveLookup) {
     return false;
   }
 
-  // Pure personal drafting / rewriting tasks rarely benefit from web scraping
-  if (
-    profile.wantsDraft &&
-    /\b(email|letter|leave\s+application|message|whatsapp|apology|invitation|rewrite|fix\s+grammar|paraphrase|proofread|caption|bio|tweet|translate)\b/i.test(p) &&
-    !/\b(latest|current|facts?|stats?|data|about\s+[A-Z])\b/.test(prompt)
-  ) {
-    return false;
-  }
-
-  return true;
+  return needsLiveLookup;
 }
 
 function isSafePublicHttpsUrl(rawUrl: string): boolean {
@@ -876,26 +872,39 @@ export function rankAndCompressGoFacts(
 
 export async function fetchOpenInternetForGo(
   prompt: string,
-  opts?: { isCoding?: boolean; maxChars?: number }
+  opts?: { isCoding?: boolean; maxChars?: number; fastTimeoutMs?: number }
 ): Promise<GoWebRetrievalResult> {
   const query = buildOpenWebQuery(prompt);
   if (!query) {
     return { query: "", rawCount: 0, rankedFacts: [], compactContext: "", sourcesUsed: [] };
   }
 
+  const perSourceBudgetMs = opts?.fastTimeoutMs ?? 2200;
+  const totalBudgetMs = perSourceBudgetMs + 400;
+  const withTimeout = <T,>(promise: Promise<T>, fallback: T): Promise<T> =>
+    Promise.race([
+      promise,
+      new Promise<T>((resolve) => setTimeout(() => resolve(fallback), perSourceBudgetMs)),
+    ]);
+
   const tasks: Array<Promise<GoWebSnippet[]>> = [
-    fetchDuckDuckGoInstant(query),
-    fetchDuckDuckGoHtml(query),
-    fetchWikipediaSummaries(query),
+    withTimeout(fetchDuckDuckGoInstant(query), []),
+    withTimeout(fetchDuckDuckGoHtml(query), []),
+    withTimeout(fetchWikipediaSummaries(query), []),
   ];
   if (opts?.isCoding) {
-    tasks.push(fetchStackOverflowAnswers(query));
+    tasks.push(withTimeout(fetchStackOverflowAnswers(query), []));
   }
   if ((process.env.SEARXNG_URL || "").trim()) {
-    tasks.push(fetchSearxng(query));
+    tasks.push(withTimeout(fetchSearxng(query), []));
   }
 
-  const settled = await Promise.allSettled(tasks);
+  const settled = await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise<PromiseSettledResult<GoWebSnippet[]>[]>((resolve) =>
+      setTimeout(() => resolve([]), totalBudgetMs)
+    ),
+  ]);
   let allSnippets: GoWebSnippet[] = [];
   for (const res of settled) {
     if (res.status === "fulfilled" && Array.isArray(res.value)) {
@@ -903,9 +912,8 @@ export async function fetchOpenInternetForGo(
     }
   }
 
-  // Optional clean page extraction when snippets are sparse
-  const totalLen = allSnippets.reduce((acc, s) => acc + s.text.length, 0);
-  if (allSnippets.length < 4 || totalLen < 900) {
+  // Only do a secondary HTML page crawl if zero snippets came back from primary search
+  if (allSnippets.length === 0) {
     const candidateUrls = Array.from(
       new Set(
         allSnippets
@@ -913,11 +921,11 @@ export async function fetchOpenInternetForGo(
           .map((s) => s.url)
           .filter((u) => isSafePublicHttpsUrl(u))
       )
-    ).slice(0, 2);
+    ).slice(0, 1);
 
     if (candidateUrls.length > 0) {
       const pages = await Promise.allSettled(
-        candidateUrls.map((u) => fetchPublicPageExcerpt(u, query))
+        candidateUrls.map((u) => withTimeout(fetchPublicPageExcerpt(u, query), []))
       );
       for (const p of pages) {
         if (p.status === "fulfilled" && p.value.length > 0) {
