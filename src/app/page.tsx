@@ -9,7 +9,6 @@ import Hero from "@/components/sections/Hero";
 import Manifesto from "@/components/sections/Manifesto";
 import RDProcessArc from "@/components/sections/RDProcessArc";
 import Capabilities from "@/components/sections/Capabilities";
-import FlagshipSystems from "@/components/sections/FlagshipSystems";
 import StoreSection from "@/components/sections/StoreSection";
 import Patents from "@/components/sections/Patents";
 import Contact from "@/components/sections/Contact";
@@ -37,7 +36,6 @@ export default function Home() {
         <Manifesto />
         <RDProcessArc />
         <Capabilities />
-        <FlagshipSystems />
         <StoreSection />
         <Patents />
         <Contact />

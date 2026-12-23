@@ -99,7 +99,7 @@ export default function StoreSection() {
   return (
     <section
       id="store"
-      className="relative py-20 sm:py-28 bg-[#F4F7FA] border-t border-slate-200/70 overflow-hidden"
+      className="relative py-20 sm:py-28 bg-white border-t border-slate-200/70 overflow-hidden"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 relative z-10">
         {/* Centered Corporate Section Header */}

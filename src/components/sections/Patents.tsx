@@ -45,15 +45,6 @@ const seals = [
   },
 ];
 
-const ecosystemPartners = [
-  { name: "Parul University", subtitle: "Academic Co-Authorship" },
-  { name: "GATI 4.0 Framework", subtitle: "National Pilot Guidelines" },
-  { name: "IEEE Xplore", subtitle: "Peer-Reviewed Research" },
-  { name: "iCreate Gujarat", subtitle: "Deep-Tech Incubation" },
-  { name: "Indian Patent Office", subtitle: "Domestic IP Filings" },
-  { name: "WIPO PCT", subtitle: "International Filings" },
-];
-
 export default function Patents() {
   const containerRef = useRef<HTMLDivElement>(null);
   const { content } = useSiteContent();
@@ -208,32 +199,6 @@ export default function Patents() {
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ==================== PART B: INSTITUTIONAL & ACADEMIC ECOSYSTEM STRIP ==================== */}
-      <section className="bg-white py-14 sm:py-16 border-b border-slate-200/70">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <h3 className="text-center font-display text-2xl sm:text-3xl font-bold text-[#0B172A] mb-8 sm:mb-10">
-            Institutional &amp; Academic{" "}
-            <span className="text-[#EA7C14]">Ecosystem</span>
-          </h3>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-            {ecosystemPartners.map((partner) => (
-              <div
-                key={partner.name}
-                className="flex flex-col items-center justify-center text-center border border-slate-200 rounded-lg px-4 py-5 bg-white hover:border-[#0D9488] hover:shadow-sm transition-all duration-200"
-              >
-                <span className="font-display text-xs sm:text-sm font-bold text-[#0B172A] leading-tight">
-                  {partner.name}
-                </span>
-                <span className="font-mono text-[9px] text-slate-500 mt-1.5 leading-snug">
-                  {partner.subtitle}
-                </span>
-              </div>
-            ))}
           </div>
         </div>
       </section>

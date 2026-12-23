@@ -3,7 +3,6 @@
 const footerLinks = [
   { name: "Home", href: "#home" },
   { name: "Manifesto", href: "#manifesto" },
-  { name: "Flagship", href: "#flagship-systems" },
   { name: "Products", href: "/products" },
   { name: "Knowledge Hub", href: "/knowledge-hub" },
   { name: "Capabilities", href: "#capabilities" },

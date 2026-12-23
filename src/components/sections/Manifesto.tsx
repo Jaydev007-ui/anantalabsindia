@@ -39,8 +39,8 @@ export default function Manifesto() {
     return () => ctx.revert();
   }, []);
 
-  const handleScrollToFlagship = () => {
-    const el = document.getElementById("flagship-systems");
+  const handleScrollToCapabilities = () => {
+    const el = document.getElementById("capabilities");
     if (el) {
       const targetPosition = el.getBoundingClientRect().top + window.scrollY - 80;
       window.scrollTo({ top: targetPosition, behavior: "smooth" });
@@ -139,10 +139,10 @@ export default function Manifesto() {
             <div className="pt-2">
               <button
                 type="button"
-                onClick={handleScrollToFlagship}
+                onClick={handleScrollToCapabilities}
                 className="inline-flex items-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-7 py-3 rounded-md font-sans text-sm font-semibold tracking-wide transition-colors cursor-pointer shadow-sm"
               >
-                Explore Flagship Systems
+                Explore Capabilities
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>

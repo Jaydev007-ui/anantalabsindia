@@ -51,7 +51,10 @@ export default function Hero() {
   const description =
     heroData?.description ||
     "Developing state-of-the-art computer vision models, medical diagnostics hardware, and automated manufacturing pipelines for industry and academia.";
-  const primaryCtaText = heroData?.primaryCtaText || "View Flagship Systems";
+  const primaryCtaText =
+    !heroData?.primaryCtaText || heroData.primaryCtaText === "View Flagship Systems"
+      ? "Explore Capabilities"
+      : heroData.primaryCtaText;
   const secondaryCtaText = heroData?.secondaryCtaText || "Patents & Recognition";
 
   return (
@@ -241,7 +244,7 @@ export default function Hero() {
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4 pt-2 sm:pt-3">
               <button
                 type="button"
-                onClick={() => handleScrollTo("flagship-systems")}
+                onClick={() => handleScrollTo("capabilities")}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer shadow-lg"
               >
                 {primaryCtaText}

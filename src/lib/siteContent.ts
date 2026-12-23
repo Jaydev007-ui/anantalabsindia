@@ -180,7 +180,7 @@ export const INITIAL_SITE_CONTENT: SiteContentData = {
     titleLine2: "for real-world systems.",
     description: "Developing state-of-the-art computer vision models, medical diagnostics hardware, and automated manufacturing pipelines for industry and academia.",
     location: "Vadodara, Gujarat, India",
-    primaryCtaText: "View Flagship Systems",
+    primaryCtaText: "Explore Capabilities",
     secondaryCtaText: "Patents & Recognition",
   },
   manifesto: {

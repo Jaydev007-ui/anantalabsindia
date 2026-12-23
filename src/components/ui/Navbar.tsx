@@ -7,7 +7,6 @@ import { Menu, X, Phone } from "lucide-react";
 const navItems = [
   { name: "Home", href: "#home" },
   { name: "Manifesto", href: "#manifesto" },
-  { name: "Flagship", href: "#flagship-systems" },
   { name: "Store", href: "#store" },
   { name: "Capabilities", href: "#capabilities" },
   { name: "Patents", href: "#patents" },
