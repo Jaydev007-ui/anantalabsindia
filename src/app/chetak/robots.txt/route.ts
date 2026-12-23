@@ -6,6 +6,7 @@ export async function GET() {
   const body = `User-agent: *
 Allow: /
 Disallow: /api/
+Disallow: /chetak/admin
 
 Sitemap: https://chetak.anantalabsindia.org/sitemap.xml
 `;

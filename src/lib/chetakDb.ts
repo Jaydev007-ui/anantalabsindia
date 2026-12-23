@@ -2,6 +2,7 @@
 // Uses Node.js built-in `node:sqlite` (WAL ACID SQL, unlimited rows/tables on disk)
 // with automatic MongoDB persistence when MONGODB_URI is configured (e.g. on Vercel).
 
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { getCollection, getMysqlPool } from "./db";
@@ -105,6 +106,7 @@ export function getTodayUtcDate(): string {
 type SqliteStatement = {
   run: (...args: unknown[]) => unknown;
   get: (...args: unknown[]) => Record<string, unknown> | undefined;
+  all: (...args: unknown[]) => Record<string, unknown>[];
 };
 type SqliteDb = {
   exec: (sql: string) => void;
@@ -198,6 +200,7 @@ function getSqliteDb(): SqliteDb | null {
 interface JsonStoreShape {
   users: Record<string, ChetakUser>;
   usage: Record<string, number>; // `${accountKey}::${YYYY-MM-DD}` -> count
+  orders?: ChetakPaymentOrder[];
 }
 
 function getJsonStorePath(): string {
@@ -526,7 +529,19 @@ export async function recordPaymentOrder(order: ChetakPaymentOrder): Promise<voi
       order.status,
       order.createdAt
     );
+    return;
   }
+
+  const store = readJsonStore();
+  const list = Array.isArray(store.orders) ? store.orders : [];
+  const idx = list.findIndex((o) => o.orderId === order.orderId);
+  if (idx >= 0) {
+    list[idx] = order;
+  } else {
+    list.unshift(order);
+  }
+  store.orders = list;
+  writeJsonStore(store);
 }
 
 export async function getDailyUsageCount(accountKey: string, date = getTodayUtcDate()): Promise<number> {
@@ -627,4 +642,279 @@ export async function getUserUsageSummary(user: ChetakUser): Promise<UserUsageSu
     hasPersonalKey: Boolean(user.personalApiKeyEnc),
     personalProvider: user.personalApiProvider || null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Admin Operations (Live User Listing, Subscription Management & Reset)
+// ---------------------------------------------------------------------------
+export async function getChetakDbBackendInfo(): Promise<{
+  backend: "tidb" | "mongodb" | "sqlite" | "json";
+  persistent: boolean;
+}> {
+  const tidb = await getChetakTidbPool();
+  if (tidb) return { backend: "tidb", persistent: true };
+  const mongoCol = await getCollection("chetak_users");
+  if (mongoCol) return { backend: "mongodb", persistent: true };
+  const db = getSqliteDb();
+  if (db) return { backend: "sqlite", persistent: false };
+  return { backend: "json", persistent: false };
+}
+
+export async function listAllChetakUsers(): Promise<ChetakUser[]> {
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    const [rows] = await tidb.query("SELECT * FROM chetak_users ORDER BY created_at DESC");
+    return (rows as Record<string, unknown>[]).map(rowToUser);
+  }
+
+  const mongoCol = await getCollection("chetak_users");
+  if (mongoCol) {
+    const docs = await mongoCol.find({}).sort({ createdAt: -1 }).toArray();
+    return docs.map((doc) => {
+      const d = doc as Record<string, unknown>;
+      return {
+        id: String(d.id),
+        email: String(d.email),
+        name: String(d.name || String(d.email).split("@")[0]),
+        avatar: d.avatar ? String(d.avatar) : null,
+        provider: d.provider === "google" ? "google" : "local",
+        googleId: d.googleId ? String(d.googleId) : null,
+        passwordHash: d.passwordHash ? String(d.passwordHash) : null,
+        dailyLimit: Number(d.dailyLimit || DEFAULT_DAILY_LIMIT),
+        plan: normalizePlanId(d.plan),
+        planExpiresAt: d.planExpiresAt ? String(d.planExpiresAt) : null,
+        personalApiKeyEnc: d.personalApiKeyEnc ? String(d.personalApiKeyEnc) : null,
+        personalApiProvider: (d.personalApiProvider as ChetakUser["personalApiProvider"]) || null,
+        createdAt: String(d.createdAt || new Date().toISOString()),
+        updatedAt: String(d.updatedAt || new Date().toISOString()),
+      };
+    });
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    const rows = db.prepare("SELECT * FROM chetak_users ORDER BY created_at DESC").all();
+    return rows.map(rowToUser);
+  }
+
+  const store = readJsonStore();
+  return Object.values(store.users).sort((a, b) =>
+    String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
+  );
+}
+
+export async function listAllChetakOrders(limit = 200): Promise<ChetakPaymentOrder[]> {
+  const safeLimit = Math.max(1, Math.min(500, Math.round(limit)));
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    const [rows] = await tidb.query(
+      "SELECT * FROM chetak_orders ORDER BY created_at DESC LIMIT ?",
+      [safeLimit]
+    );
+    return (rows as Record<string, unknown>[]).map((r) => ({
+      orderId: String(r.order_id),
+      paymentId: String(r.payment_id),
+      userId: String(r.user_id),
+      email: String(r.email),
+      plan: normalizePlanId(r.plan),
+      amountPaise: Number(r.amount_paise || 0),
+      currency: String(r.currency || "INR"),
+      status: r.status === "failed" ? "failed" : "paid",
+      createdAt: String(r.created_at || ""),
+    }));
+  }
+
+  const mongoCol = await getCollection("chetak_orders");
+  if (mongoCol) {
+    const docs = await mongoCol.find({}).sort({ createdAt: -1 }).limit(safeLimit).toArray();
+    return docs.map((d) => {
+      const r = d as Record<string, unknown>;
+      return {
+        orderId: String(r.orderId || ""),
+        paymentId: String(r.paymentId || ""),
+        userId: String(r.userId || ""),
+        email: String(r.email || ""),
+        plan: normalizePlanId(r.plan),
+        amountPaise: Number(r.amountPaise || 0),
+        currency: String(r.currency || "INR"),
+        status: r.status === "failed" ? "failed" : "paid",
+        createdAt: String(r.createdAt || ""),
+      };
+    });
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    const rows = db
+      .prepare("SELECT * FROM chetak_orders ORDER BY created_at DESC LIMIT ?")
+      .all(safeLimit);
+    return rows.map((r) => ({
+      orderId: String(r.order_id),
+      paymentId: String(r.payment_id),
+      userId: String(r.user_id),
+      email: String(r.email),
+      plan: normalizePlanId(r.plan),
+      amountPaise: Number(r.amount_paise || 0),
+      currency: String(r.currency || "INR"),
+      status: r.status === "failed" ? "failed" : "paid",
+      createdAt: String(r.created_at || ""),
+    }));
+  }
+
+  const store = readJsonStore();
+  return (Array.isArray(store.orders) ? store.orders : [])
+    .slice()
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+    .slice(0, safeLimit);
+}
+
+export async function resetUserCurrentUsage(user: ChetakUser): Promise<void> {
+  const effectivePlan = getEffectivePlanId(user.plan, user.planExpiresAt);
+  const planCfg = getPlanConfig(effectivePlan, user.planExpiresAt);
+  const windowKey = getUsageWindowKey(planCfg.windowMinutes);
+  const accountKey = `user:${user.id}`;
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query(
+      "DELETE FROM chetak_daily_usage WHERE account_key = ? AND usage_date = ?",
+      [accountKey, windowKey]
+    );
+    return;
+  }
+
+  const mongoCol = await getCollection("chetak_daily_usage");
+  if (mongoCol) {
+    await mongoCol.deleteOne({ accountKey, usageDate: windowKey });
+    return;
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    db.prepare(
+      "DELETE FROM chetak_daily_usage WHERE account_key = ? AND usage_date = ?"
+    ).run(accountKey, windowKey);
+    return;
+  }
+
+  const store = readJsonStore();
+  delete store.usage[`${accountKey}::${windowKey}`];
+  writeJsonStore(store);
+}
+
+export async function adminUpdateUserSubscription(params: {
+  userId: string;
+  plan: ChetakPlanId;
+  durationDays?: number;
+  planExpiresAt?: string | null;
+  resetUsage?: boolean;
+}): Promise<ChetakUser | null> {
+  const existing = await findUserById(params.userId);
+  if (!existing) return null;
+
+  const targetPlan = normalizePlanId(params.plan);
+  let nextExpiresAt: string | null = null;
+  if (targetPlan !== "free") {
+    if (params.planExpiresAt !== undefined && params.planExpiresAt !== null && params.planExpiresAt.trim() !== "") {
+      const parsedMs = Date.parse(params.planExpiresAt);
+      if (!Number.isNaN(parsedMs)) {
+        nextExpiresAt = new Date(parsedMs).toISOString();
+      }
+    }
+    if (!nextExpiresAt) {
+      const safeDays = Math.max(1, Math.min(3650, Math.round(params.durationDays ?? 30)));
+      nextExpiresAt = new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000).toISOString();
+    }
+  }
+
+  const planCfg = getPlanConfig(targetPlan);
+  const updated = await upsertUser({
+    ...existing,
+    plan: targetPlan,
+    planExpiresAt: nextExpiresAt,
+    dailyLimit: isUnlimitedEmail(existing.email) ? 999999 : planCfg.credits,
+  });
+
+  if (params.resetUsage) {
+    await resetUserCurrentUsage(existing);
+    await resetUserCurrentUsage(updated);
+  }
+
+  return updated;
+}
+
+export async function adminGrantSubscriptionByEmail(params: {
+  email: string;
+  name?: string;
+  plan: ChetakPlanId;
+  durationDays?: number;
+}): Promise<ChetakUser> {
+  const normalized = params.email.trim().toLowerCase();
+  const existing = await findUserByEmail(normalized);
+  const targetPlan = normalizePlanId(params.plan);
+  const safeDays = Math.max(1, Math.min(3650, Math.round(params.durationDays ?? 30)));
+  const expiresAt =
+    targetPlan === "free"
+      ? null
+      : new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000).toISOString();
+  const planCfg = getPlanConfig(targetPlan);
+  const now = new Date().toISOString();
+
+  return upsertUser({
+    id: existing?.id || `usr_${crypto.randomBytes(12).toString("hex")}`,
+    email: normalized,
+    name: params.name?.trim() || existing?.name || normalized.split("@")[0] || "Chetak User",
+    avatar: existing?.avatar || null,
+    provider: existing?.provider || "local",
+    googleId: existing?.googleId || null,
+    passwordHash: existing?.passwordHash || null,
+    dailyLimit: isUnlimitedEmail(normalized) ? 999999 : planCfg.credits,
+    plan: targetPlan,
+    planExpiresAt: expiresAt,
+    personalApiKeyEnc: existing?.personalApiKeyEnc || null,
+    personalApiProvider: existing?.personalApiProvider || null,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  });
+}
+
+export async function adminDeleteUser(userId: string): Promise<boolean> {
+  const existing = await findUserById(userId);
+  if (!existing) return false;
+  const accountKey = `user:${userId}`;
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query("DELETE FROM chetak_daily_usage WHERE account_key = ?", [accountKey]);
+    await tidb.query("DELETE FROM chetak_users WHERE id = ?", [userId]);
+    return true;
+  }
+
+  const mongoUsers = await getCollection("chetak_users");
+  if (mongoUsers) {
+    const mongoUsage = await getCollection("chetak_daily_usage");
+    if (mongoUsage) {
+      await mongoUsage.deleteMany({ accountKey });
+    }
+    await mongoUsers.deleteOne({ id: userId });
+    return true;
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    db.prepare("DELETE FROM chetak_daily_usage WHERE account_key = ?").run(accountKey);
+    db.prepare("DELETE FROM chetak_users WHERE id = ?").run(userId);
+    return true;
+  }
+
+  const store = readJsonStore();
+  delete store.users[userId];
+  for (const k of Object.keys(store.usage)) {
+    if (k.startsWith(`${accountKey}::`)) {
+      delete store.usage[k];
+    }
+  }
+  writeJsonStore(store);
+  return true;
 }

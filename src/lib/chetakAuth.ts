@@ -2,7 +2,7 @@
 
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { ChetakUser, findUserById, isUnlimitedEmail, upsertUser } from "./chetakDb";
+import { ChetakUser, findUserById, hasPersistentChetakDb, isUnlimitedEmail, upsertUser } from "./chetakDb";
 import { ChetakPlanId, getEffectivePlanId, getPlanConfig } from "./chetakPlans";
 import { findActiveRazorpayPlanByEmail } from "./chetakRazorpaySync";
 
@@ -253,16 +253,21 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
 
   let resolvedUser: ChetakUser;
   if (existing) {
-    const dbPlan = getEffectivePlanId(existing.plan, existing.planExpiresAt);
-    if (rank[cookiePlan] > rank[dbPlan]) {
-      resolvedUser = {
-        ...existing,
-        plan: cookiePlan,
-        planExpiresAt: payload.planExpiresAt || existing.planExpiresAt || null,
-        dailyLimit: isUnlimitedEmail(existing.email) ? 999999 : getPlanConfig(cookiePlan).credits,
-      };
-    } else {
+    if (hasPersistentChetakDb()) {
+      // Authoritative DB mode: always honor live admin upgrades/downgrades immediately
       resolvedUser = existing;
+    } else {
+      const dbPlan = getEffectivePlanId(existing.plan, existing.planExpiresAt);
+      if (rank[cookiePlan] > rank[dbPlan]) {
+        resolvedUser = {
+          ...existing,
+          plan: cookiePlan,
+          planExpiresAt: payload.planExpiresAt || existing.planExpiresAt || null,
+          dailyLimit: isUnlimitedEmail(existing.email) ? 999999 : getPlanConfig(cookiePlan).credits,
+        };
+      } else {
+        resolvedUser = existing;
+      }
     }
   } else {
     // Serverless cold-start resilience: re-hydrate verified user from the HMAC-signed 30-day session cookie

@@ -3,5 +3,6 @@ Allow: /
 Allow: /chetak
 Disallow: /api/
 Disallow: /admin
+Disallow: /chetak/admin
 
 Sitemap: https://anantalabsindia.org/sitemap.xml

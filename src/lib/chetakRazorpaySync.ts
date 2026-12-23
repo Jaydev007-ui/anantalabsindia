@@ -124,3 +124,47 @@ export async function findActiveRazorpayPlanByEmail(
 
   return best;
 }
+
+export interface SanitizedRazorpayPayment {
+  id: string;
+  orderId: string | null;
+  amountPaise: number;
+  status: string;
+  email: string;
+  plan: ChetakPlanId | "other";
+  createdAt: string;
+}
+
+/**
+ * Returns sanitized recent Razorpay payments (last 30 days) for the Chetak Admin Console.
+ */
+export async function listRecentRazorpayPayments(
+  forceRefresh = false
+): Promise<SanitizedRazorpayPayment[]> {
+  const items = await fetchRecentRazorpayPayments(forceRefresh);
+  return items
+    .map((p) => {
+      const notesObj =
+        p.notes && !Array.isArray(p.notes) && typeof p.notes === "object"
+          ? (p.notes as Record<string, string>)
+          : {};
+      const email = String(notesObj.email || p.email || "").trim().toLowerCase();
+      const amountPaise = Number(p.amount || 0);
+      const notePlan = String(notesObj.plan || "").toLowerCase();
+      let plan: ChetakPlanId | "other" = "other";
+      if (notePlan === "ultra" || amountPaise >= 19900) plan = "ultra";
+      else if (notePlan === "pro" || amountPaise >= 14900) plan = "pro";
+      const createdMs = Number(p.created_at || 0) * 1000;
+      return {
+        id: String(p.id || ""),
+        orderId: p.order_id ? String(p.order_id) : null,
+        amountPaise,
+        status: String(p.status || "unknown").toLowerCase(),
+        email,
+        plan,
+        createdAt: createdMs ? new Date(createdMs).toISOString() : "",
+      };
+    })
+    .filter((p) => p.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}

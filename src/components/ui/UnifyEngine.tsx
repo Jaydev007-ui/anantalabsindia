@@ -35,7 +35,12 @@ export default function UnifyEngine() {
 
   useEffect(() => {
     // Exempt admin routes so administrator can manage CMS comfortably
-    if (pathname && (pathname.startsWith("/admin") || pathname.startsWith("/research/admin"))) {
+    if (
+      pathname &&
+      (pathname.startsWith("/admin") ||
+        pathname.startsWith("/research/admin") ||
+        pathname.startsWith("/chetak/admin"))
+    ) {
       return;
     }
 
