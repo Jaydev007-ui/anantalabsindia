@@ -143,7 +143,7 @@ export default function Navbar() {
         className={`fixed top-0 left-0 right-0 z-40 transition-all duration-300 border-b ${
           isScrolled
             ? "bg-white/95 backdrop-blur-md border-slate-200/90 py-2.5 shadow-sm"
-            : "bg-white border-slate-200/70 py-3"
+            : "bg-white border-slate-200/70 py-2.5 sm:py-3"
         }`}
       >
         <div className="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8">
@@ -250,7 +250,7 @@ export default function Navbar() {
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden flex h-9 w-9 items-center justify-center border border-slate-200 bg-white text-[#0B172A] hover:border-[#EA7C14] hover:text-[#EA7C14] rounded-md focus:outline-none cursor-pointer shadow-2xs shrink-0"
+                className="lg:hidden flex h-10 w-10 items-center justify-center border border-slate-200 bg-white text-[#0B172A] hover:border-[#EA7C14] hover:text-[#EA7C14] rounded-md focus:outline-none cursor-pointer shadow-2xs shrink-0"
                 aria-label="Open Navigation Menu"
               >
                 <Menu className="h-5 w-5" />
@@ -269,7 +269,7 @@ export default function Navbar() {
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`fixed inset-y-0 right-0 w-full max-w-sm sm:max-w-md bg-white shadow-2xl flex flex-col h-full transition-transform duration-300 ease-out ${
+          className={`fixed inset-y-0 right-0 w-full max-w-sm sm:max-w-md bg-white shadow-2xl flex flex-col h-[100dvh] transition-transform duration-300 ease-out ${
             mobileMenuOpen ? "translate-x-0" : "translate-x-full"
           }`}
         >
@@ -292,7 +292,7 @@ export default function Navbar() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#0B172A] transition-colors cursor-pointer shrink-0"
+              className="flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#0B172A] transition-colors cursor-pointer shrink-0"
               aria-label="Close menu"
             >
               <X className="h-5 w-5" />
@@ -334,6 +334,29 @@ export default function Navbar() {
                 </a>
               );
             })}
+
+            {/* Extra Mobile Quick Links */}
+            <div className="pt-3 mt-2 border-t border-slate-100 space-y-1">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold px-3 py-1">
+                Resources
+              </div>
+              <a
+                href="/products"
+                onClick={(e) => handleNavClick(e, "/products")}
+                className="flex items-center justify-between px-3.5 py-2.5 rounded-lg font-sans text-xs uppercase tracking-wider transition-colors cursor-pointer text-[#0B172A] hover:bg-slate-50 font-semibold"
+              >
+                <span>Products</span>
+                <span className="text-slate-300 font-mono text-xs">→</span>
+              </a>
+              <a
+                href="/knowledge-hub"
+                onClick={(e) => handleNavClick(e, "/knowledge-hub")}
+                className="flex items-center justify-between px-3.5 py-2.5 rounded-lg font-sans text-xs uppercase tracking-wider transition-colors cursor-pointer text-[#0B172A] hover:bg-slate-50 font-semibold"
+              >
+                <span>Knowledge Hub</span>
+                <span className="text-slate-300 font-mono text-xs">→</span>
+              </a>
+            </div>
 
             {/* Quick Action Buttons & Footer Info */}
             <div className="pt-5 pb-8 space-y-3 border-t border-slate-100 mt-4">

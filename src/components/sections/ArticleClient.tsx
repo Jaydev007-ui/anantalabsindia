@@ -19,7 +19,7 @@ export default function ArticleClient({ article, relatedArticles }: ArticleClien
     <div className="relative min-h-screen bg-[#F4F7FA] text-[#0F172A] selection:bg-[#0D9488]/20 selection:text-[#0F172A]">
       <Navbar />
 
-      <main className="pt-24 sm:pt-28 pb-20">
+      <main className="pt-20 sm:pt-28 pb-14 sm:pb-20">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
           {/* Back Link */}
           <div className="mb-6">
@@ -33,7 +33,7 @@ export default function ArticleClient({ article, relatedArticles }: ArticleClien
           </div>
 
           {/* Crisp White Editorial Article Container */}
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sm:p-10 lg:p-12">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 sm:p-10 lg:p-12">
             {/* Article Header */}
             <header className="space-y-5 text-left mb-8 pb-6 border-b border-slate-200">
               <div className="flex flex-wrap items-center gap-3">

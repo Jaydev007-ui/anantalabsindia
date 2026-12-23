@@ -97,7 +97,7 @@ export default function Capabilities() {
     <section
       id="capabilities"
       ref={containerRef}
-      className="relative bg-[#F4F7FA] py-20 sm:py-28 border-t border-slate-200/70 overflow-hidden"
+      className="relative bg-[#F4F7FA] py-14 sm:py-24 lg:py-28 border-t border-slate-200/70 overflow-hidden"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Centered Two-Tone Section Heading */}
@@ -123,7 +123,7 @@ export default function Capabilities() {
                 className="group flex flex-col bg-white rounded-xl border border-slate-200/90 overflow-hidden shadow-xs hover:shadow-xl hover:border-[#EA7C14]/50 transition-all duration-300"
               >
                 {/* Edge-to-Edge Photograph */}
-                <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-200">
+                <div className="relative aspect-[16/10] sm:aspect-[4/3] w-full overflow-hidden bg-slate-200">
                   <Image
                     src={imageSrc}
                     alt={item.title}

@@ -140,7 +140,7 @@ export default function Products() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center max-w-6xl mx-auto">
             {/* Left Column: Elevated White Studio Frame */}
             <div className="lg:col-span-6 flex flex-col items-center">
-              <div className="relative w-full max-w-[460px] aspect-square rounded-2xl border border-slate-200 bg-white p-6 shadow-md flex items-center justify-center overflow-hidden">
+              <div className="relative w-full max-w-[300px] sm:max-w-[440px] aspect-square rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-md flex items-center justify-center overflow-hidden">
                 <img
                   src="/embalming_machine.jpg"
                   alt="Ananta Preserv-1 Embalming Machine Chassis"
@@ -199,18 +199,18 @@ export default function Products() {
               </div>
 
               {/* Dual Corporate CTAs */}
-              <div className="pt-4 border-t border-slate-200 flex flex-wrap gap-3 sm:gap-4">
+              <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row flex-wrap gap-3 sm:gap-4">
                 <button
                   type="button"
                   onClick={() => setIsOrdering(true)}
-                  className="inline-flex items-center justify-center gap-2 rounded-md bg-[#EA7C14] hover:bg-[#D96B08] px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide text-white transition-all active:scale-95 cursor-pointer shadow-sm"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-[#EA7C14] hover:bg-[#D96B08] px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide text-white transition-all active:scale-95 cursor-pointer shadow-sm"
                 >
                   <ShoppingCart className="h-4 w-4" />
                   Order / Requisition
                 </button>
                 <a
                   href="/#contact"
-                  className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white hover:border-[#0D9488] hover:text-[#0D9488] px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide text-[#0B172A] transition-all cursor-pointer shadow-2xs"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white hover:border-[#0D9488] hover:text-[#0D9488] px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide text-[#0B172A] transition-all cursor-pointer shadow-2xs"
                 >
                   Request Technical Info
                   <ArrowRight className="h-4 w-4" />
@@ -281,7 +281,7 @@ export default function Products() {
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
               transition={{ type: "spring", damping: 28, stiffness: 220 }}
-              className="fixed top-0 right-0 bottom-0 z-50 w-full max-w-lg bg-white shadow-2xl border-l border-slate-200 flex flex-col"
+              className="fixed top-0 right-0 bottom-0 z-50 w-full max-w-lg h-[100dvh] bg-white shadow-2xl border-l border-slate-200 flex flex-col"
             >
               {/* Drawer Header */}
               <div className="p-6 border-b border-slate-200 bg-[#0B172A] text-white flex items-center justify-between">
@@ -393,7 +393,7 @@ export default function Products() {
                         type="number"
                         min={1}
                         {...register("quantity", { required: "Quantity required", min: 1 })}
-                        className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 font-sans text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-[#0D9488]"
+                        className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 font-sans text-base sm:text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-[#0D9488]"
                       />
                     </div>
 
@@ -406,7 +406,7 @@ export default function Products() {
                         type="text"
                         {...register("customerName", { required: "Contact name is required" })}
                         placeholder="Dr. Rajesh Sharma"
-                        className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
+                        className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
                           errors.customerName ? "border-red-500" : "border-slate-300"
                         }`}
                       />
@@ -426,7 +426,7 @@ export default function Products() {
                         type="text"
                         {...register("organization", { required: "Organization name is required" })}
                         placeholder="Dept. of Anatomy / Medical College"
-                        className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
+                        className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
                           errors.organization ? "border-red-500" : "border-slate-300"
                         }`}
                       />
@@ -450,7 +450,7 @@ export default function Products() {
                             pattern: { value: /^\S+@\S+$/i, message: "Invalid email" },
                           })}
                           placeholder="contact@hospital.org"
-                          className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
+                          className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
                             errors.email ? "border-red-500" : "border-slate-300"
                           }`}
                         />
@@ -469,7 +469,7 @@ export default function Products() {
                           type="text"
                           {...register("phone", { required: "Phone is required" })}
                           placeholder="+91 98765 43210"
-                          className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
+                          className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
                             errors.phone ? "border-red-500" : "border-slate-300"
                           }`}
                         />
@@ -490,7 +490,7 @@ export default function Products() {
                         rows={3}
                         {...register("address", { required: "Shipping address is required" })}
                         placeholder="Complete lab or hospital delivery address..."
-                        className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
+                        className={`w-full rounded-lg border bg-slate-50 px-4 py-2.5 font-sans text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] ${
                           errors.address ? "border-red-500" : "border-slate-300"
                         }`}
                       />
@@ -510,7 +510,7 @@ export default function Products() {
                         rows={2}
                         {...register("comments")}
                         placeholder="Any custom voltage or accessory requirements..."
-                        className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 font-sans text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488]"
+                        className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 font-sans text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488]"
                       />
                     </div>
 

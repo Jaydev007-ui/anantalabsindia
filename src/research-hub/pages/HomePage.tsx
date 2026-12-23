@@ -108,7 +108,7 @@ export const HomePage: React.FC = () => {
       />
 
       {/* Hero Section */}
-      <section className="relative min-h-[580px] lg:min-h-[640px] flex items-center justify-center border-b border-slate-200 bg-[#0B172A] overflow-hidden px-4 sm:px-6 lg:px-8 py-16">
+      <section className="relative min-h-[480px] sm:min-h-[580px] lg:min-h-[640px] flex items-center justify-center border-b border-slate-200 bg-[#0B172A] overflow-hidden px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
         {/* Full-bleed Corporate Facility Photograph */}
         <img
           src="/images/home/hero-slide-2-facility.jpg"
@@ -136,7 +136,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* Large Headline */}
-          <h1 className="text-4xl sm:text-6xl lg:text-7xl font-extrabold text-white tracking-tight leading-[1.1] drop-shadow-sm">
+          <h1 className="text-3xl sm:text-6xl lg:text-7xl font-extrabold text-white tracking-tight leading-[1.1] drop-shadow-sm">
             Research. Engineer. <br />
             <span className="text-[#EA7C14]">
               Innovate.
@@ -211,8 +211,8 @@ export const HomePage: React.FC = () => {
 
       {/* Strategic Technology Alliance Trust Strip */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="p-6 bg-[#0B172A] text-white rounded-2xl shadow-md flex flex-col md:flex-row items-center justify-between gap-6 border border-[#13233F]">
-          <div className="flex items-center gap-4">
+        <div className="p-5 sm:p-6 bg-[#0B172A] text-white rounded-2xl shadow-md flex flex-col text-center md:flex-row md:text-left items-center justify-between gap-5 sm:gap-6 border border-[#13233F]">
+          <div className="flex flex-col sm:flex-row items-center gap-4">
             <div className="w-16 h-16 rounded-xl overflow-hidden bg-white p-1.5 shrink-0 shadow-md">
               <img src="/intel-partner.jpg" alt="Intel Partner Alliance Official Badge" className="w-full h-full object-contain" />
             </div>

@@ -251,16 +251,35 @@ export default function PrivacyPolicy() {
 
         {/* Right Column: Legal Clauses */}
         <main className="lg:col-span-9 space-y-5 text-left print:col-span-12">
-          {/* Mobile search bar */}
-          <div className="relative lg:hidden print:hidden mb-4">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#0D9488]"
-              placeholder="Search policy..."
-            />
+          {/* Mobile search & section jump */}
+          <div className="lg:hidden print:hidden mb-4 space-y-2.5">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-4 py-2.5 text-base sm:text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#0D9488]"
+                placeholder="Search policy..."
+              />
+            </div>
+            <select
+              aria-label="Jump to policy section"
+              defaultValue=""
+              onChange={(e) => {
+                if (!e.target.value) return;
+                const el = document.getElementById(e.target.value);
+                if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-[#0B172A] focus:outline-none focus:border-[#0D9488]"
+            >
+              <option value="">Jump to section...</option>
+              {sections.map((sec) => (
+                <option key={sec.id} value={sec.id}>
+                  {sec.title}
+                </option>
+              ))}
+            </select>
           </div>
 
           {filteredSections.length === 0 ? (

@@ -123,7 +123,7 @@ export default function KnowledgeHub() {
 
                     <Link
                       href={`/knowledge-hub/${featuredArticle.slug}`}
-                      className="inline-flex items-center gap-2 rounded-md bg-[#EA7C14] hover:bg-[#D96B08] px-6 py-2.5 font-sans text-xs font-semibold uppercase tracking-wider text-white transition-all active:scale-95 cursor-pointer shadow-sm"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-[#EA7C14] hover:bg-[#D96B08] px-6 py-2.5 font-sans text-xs font-semibold uppercase tracking-wider text-white transition-all active:scale-95 cursor-pointer shadow-sm"
                     >
                       Read Article
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -145,7 +145,7 @@ export default function KnowledgeHub() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search articles, keywords, or topics..."
-                className="block w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-lg font-sans text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] transition-all"
+                className="block w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-lg font-sans text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488] transition-all"
               />
             </div>
 

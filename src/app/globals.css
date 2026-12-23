@@ -33,8 +33,12 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   font-family: var(--font-ibm-plex-sans), sans-serif;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
+}
+
+button, a {
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* Custom Scrollbar (Sharp & technical) */
@@ -61,6 +65,7 @@ body {
 html {
   scroll-behavior: smooth;
   scroll-padding-top: 80px;
+  overflow-x: clip;
 }
 
 /* Keyboard focus indicators */

@@ -138,9 +138,9 @@ export default function Footer() {
         <div className="absolute inset-0 bg-gradient-to-b from-[#060C19]/40 via-transparent to-[#040812]/80" />
       </div>
 
-      <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-16 sm:pt-20 pb-10">
+      <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-12 sm:pt-20 pb-8 sm:pb-10">
         {/* Centered Corporate Brand Stack */}
-        <div className="flex flex-col items-center text-center space-y-6 pb-12">
+        <div className="flex flex-col items-center text-center space-y-5 sm:space-y-6 pb-10 sm:pb-12">
           {/* White Corporate Logo Plaque */}
           <a
             href="#home"
@@ -179,7 +179,7 @@ export default function Footer() {
                 key={link.name}
                 href={link.href}
                 onClick={(e) => handleLinkClick(e, link.href)}
-                className="bg-white/10 hover:bg-[#EA7C14] backdrop-blur-sm border border-white/10 hover:border-[#EA7C14] text-white font-sans text-xs font-medium px-4 py-2 rounded-sm transition-colors duration-200"
+                className="bg-white/10 hover:bg-[#EA7C14] backdrop-blur-sm border border-white/10 hover:border-[#EA7C14] text-white font-sans text-[11px] sm:text-xs font-medium px-3 sm:px-4 py-1.5 sm:py-2 rounded-sm transition-colors duration-200"
               >
                 {link.name}
               </a>

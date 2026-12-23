@@ -93,7 +93,7 @@ export default function Contact() {
     <section
       id="contact"
       ref={sectionRef}
-      className="relative py-20 sm:py-28 bg-[#F4F7FA] overflow-hidden"
+      className="relative py-14 sm:py-24 lg:py-28 bg-[#F4F7FA] overflow-hidden"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 w-full">
         {/* Section Eyebrow */}
@@ -129,7 +129,7 @@ export default function Contact() {
                   <span className="font-mono text-[10px] text-[#EA7C14] uppercase tracking-wider font-bold block">
                     LAB ENQUIRIES
                   </span>
-                  <span className="font-sans text-sm font-semibold text-[#0B172A] truncate block">
+                  <span className="font-sans text-sm font-semibold text-[#0B172A] break-all sm:truncate block">
                     anantalabsindia@gmail.com
                   </span>
                 </div>

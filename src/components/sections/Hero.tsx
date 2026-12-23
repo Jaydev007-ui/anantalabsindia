@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Image from "next/image";
 import { ChevronLeft, ChevronRight, ArrowRight } from "lucide-react";
 import { useSiteContent } from "@/lib/useSiteContent";
@@ -14,6 +14,7 @@ export default function Hero() {
 
   const [activeSlide, setActiveSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const touchStartX = useRef<number | null>(null);
 
   const nextSlide = useCallback(() => {
     setActiveSlide((prev) => (prev + 1) % SLIDE_COUNT);
@@ -22,6 +23,21 @@ export default function Hero() {
   const prevSlide = useCallback(() => {
     setActiveSlide((prev) => (prev - 1 + SLIDE_COUNT) % SLIDE_COUNT);
   }, []);
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    if (touchStartX.current === null) return;
+    const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
+    const diff = endX - touchStartX.current;
+    touchStartX.current = null;
+    if (Math.abs(diff) > 45) {
+      if (diff < 0) nextSlide();
+      else prevSlide();
+    }
+  };
 
   useEffect(() => {
     const prefersReducedMotion =
@@ -60,11 +76,13 @@ export default function Hero() {
   return (
     <section
       id="home"
-      className="relative w-full pt-[64px] sm:pt-[68px] bg-[#0B172A] overflow-hidden"
+      className="relative w-full pt-[60px] sm:pt-[68px] bg-[#0B172A] overflow-hidden"
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
     >
-      <div className="relative w-full min-h-[580px] h-[82vh] max-h-[820px] overflow-hidden">
+      <div className="relative w-full min-h-[540px] sm:min-h-[600px] sm:h-[82vh] max-h-[820px] overflow-hidden">
         {/* ==================== SLIDE 1: 3-Panel Slanted Engineering Triptych ==================== */}
         <div
           className={`absolute inset-0 transition-opacity duration-700 ease-in-out ${
@@ -168,6 +186,12 @@ export default function Hero() {
           {/* Rich warm-navy atmospheric overlay */}
           <div className="absolute inset-0 bg-gradient-to-r from-[#0B172A]/88 via-[#13233F]/72 to-[#0B172A]/55" />
 
+          {/* Subtle mobile top-right geometric diamond accent */}
+          <div
+            aria-hidden="true"
+            className="lg:hidden absolute -top-6 -right-6 w-24 h-24 rotate-45 bg-[#EA7C14]/85 border-2 border-white/50 shadow-lg pointer-events-none z-20"
+          />
+
           {/* Right-side geometric diamond photo collage (desktop) */}
           <div className="hidden lg:block absolute right-[-60px] xl:right-[-20px] top-1/2 -translate-y-1/2 w-[430px] h-[520px] pointer-events-none z-20">
             {/* Decorative amber diamond accent */}
@@ -221,31 +245,31 @@ export default function Hero() {
         </div>
 
         {/* ==================== SHARED FOREGROUND HERO COPY ==================== */}
-        <div className="relative z-40 h-full w-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 flex flex-col items-center justify-center text-center">
-          <div className="max-w-4xl space-y-5 sm:space-y-6">
+        <div className="relative z-40 h-full min-h-[540px] sm:min-h-[600px] w-full max-w-7xl mx-auto px-4 sm:px-10 lg:px-12 py-12 pb-20 sm:py-16 flex flex-col items-center justify-center text-center">
+          <div className="max-w-4xl space-y-4 sm:space-y-6 w-full">
             {/* Eyebrow badge */}
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/25 text-white font-mono text-[10px] sm:text-xs uppercase tracking-[0.16em] font-semibold">
-              <span className="w-2 h-2 rounded-full bg-[#EA7C14] animate-pulse" />
-              <span>{eyebrow}</span>
+            <div className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/25 text-white font-mono text-[9px] sm:text-xs uppercase tracking-[0.12em] sm:tracking-[0.16em] font-semibold max-w-full">
+              <span className="w-2 h-2 rounded-full bg-[#EA7C14] animate-pulse shrink-0" />
+              <span className="truncate sm:whitespace-normal">{eyebrow}</span>
             </div>
 
             {/* Corporate Headline */}
-            <h1 className="font-display text-3xl sm:text-5xl md:text-6xl lg:text-[64px] font-bold tracking-tight text-white leading-[1.08] uppercase drop-shadow-md">
+            <h1 className="font-display text-[26px] xs:text-[30px] sm:text-5xl md:text-6xl lg:text-[64px] font-bold tracking-tight text-white leading-[1.12] sm:leading-[1.08] uppercase drop-shadow-md">
               <span className="block">{titleLine1}</span>
               <span className="block text-[#EA7C14] mt-1">{titleLine2}</span>
             </h1>
 
             {/* Description */}
-            <p className="font-sans text-slate-100 text-sm sm:text-base md:text-lg max-w-2xl mx-auto leading-relaxed drop-shadow-sm">
+            <p className="font-sans text-slate-100 text-[13px] sm:text-base md:text-lg max-w-2xl mx-auto leading-relaxed drop-shadow-sm px-1 sm:px-0">
               {description}
             </p>
 
-            {/* Corporate CTAs */}
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4 pt-2 sm:pt-3">
+            {/* Corporate CTAs: 1 full-width primary + 2 side-by-side secondary on mobile */}
+            <div className="grid grid-cols-2 sm:flex sm:flex-row items-center justify-center gap-2.5 sm:gap-4 pt-2 sm:pt-3 w-full sm:w-auto max-w-md sm:max-w-none mx-auto">
               <button
                 type="button"
                 onClick={() => handleScrollTo("capabilities")}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer shadow-lg"
+                className="col-span-2 sm:col-span-1 w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-6 sm:px-7 py-3 sm:py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer shadow-lg"
               >
                 {primaryCtaText}
                 <ArrowRight className="w-4 h-4" />
@@ -253,14 +277,14 @@ export default function Hero() {
               <button
                 type="button"
                 onClick={() => handleScrollTo("store")}
-                className="w-full sm:w-auto inline-flex items-center justify-center bg-[#0D9488] hover:bg-[#0F766E] text-white px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer shadow-lg"
+                className="w-full sm:w-auto inline-flex items-center justify-center bg-[#0D9488] hover:bg-[#0F766E] text-white px-3 sm:px-7 py-3 sm:py-3.5 font-sans text-[11px] sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer shadow-lg whitespace-nowrap"
               >
                 Hardware Store
               </button>
               <button
                 type="button"
                 onClick={() => handleScrollTo("patents")}
-                className="w-full sm:w-auto inline-flex items-center justify-center border border-white/60 bg-white/10 hover:bg-white hover:text-[#0B172A] backdrop-blur-sm text-white px-6 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center border border-white/60 bg-white/10 hover:bg-white hover:text-[#0B172A] backdrop-blur-sm text-white px-3 sm:px-6 py-3 sm:py-3.5 font-sans text-[11px] sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer whitespace-nowrap"
               >
                 {secondaryCtaText}
               </button>
@@ -287,21 +311,41 @@ export default function Hero() {
           <ChevronRight className="w-5 h-5" />
         </button>
 
-        {/* Bottom Progress Indicator Pills */}
-        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5">
-          {[0, 1, 2].map((index) => (
-            <button
-              key={index}
-              type="button"
-              onClick={() => setActiveSlide(index)}
-              aria-label={`Show slide ${index + 1}`}
-              className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
-                activeSlide === index
-                  ? "w-10 bg-[#EA7C14]"
-                  : "w-2.5 bg-white/50 hover:bg-white/80"
-              }`}
-            />
-          ))}
+        {/* Bottom Progress Indicator Pills + Compact Mobile Arrows */}
+        <div className="absolute bottom-5 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={prevSlide}
+            aria-label="Previous slide"
+            className="sm:hidden flex h-8 w-8 items-center justify-center rounded-full bg-[#0B172A]/55 border border-white/25 text-white backdrop-blur-sm active:bg-[#EA7C14]"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <div className="flex items-center gap-2">
+            {[0, 1, 2].map((index) => (
+              <button
+                key={index}
+                type="button"
+                onClick={() => setActiveSlide(index)}
+                aria-label={`Show slide ${index + 1}`}
+                className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                  activeSlide === index
+                    ? "w-9 sm:w-10 bg-[#EA7C14]"
+                    : "w-2.5 bg-white/50 hover:bg-white/80"
+                }`}
+              />
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={nextSlide}
+            aria-label="Next slide"
+            className="sm:hidden flex h-8 w-8 items-center justify-center rounded-full bg-[#0B172A]/55 border border-white/25 text-white backdrop-blur-sm active:bg-[#EA7C14]"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
         </div>
       </div>
     </section>

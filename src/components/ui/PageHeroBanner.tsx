@@ -31,8 +31,8 @@ export default function PageHeroBanner({
   rightSlot,
 }: PageHeroBannerProps) {
   return (
-    <section className="relative pt-[64px] sm:pt-[68px] bg-[#0B172A] overflow-hidden">
-      <div className="relative min-h-[240px] sm:min-h-[280px] flex items-center py-12 sm:py-16">
+    <section className="relative pt-[60px] sm:pt-[68px] bg-[#0B172A] overflow-hidden">
+      <div className="relative min-h-[200px] sm:min-h-[270px] flex items-center py-9 sm:py-16">
         {/* Background Photograph */}
         <Image
           src={imageSrc}
@@ -92,7 +92,7 @@ export default function PageHeroBanner({
               </div>
 
               {/* Two-Tone Corporate Display Heading */}
-              <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.1]">
+              <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.12]">
                 {title}
                 {highlight ? (
                   <>

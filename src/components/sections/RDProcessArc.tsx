@@ -157,27 +157,54 @@ export default function RDProcessArc() {
           </div>
         </div>
 
-        {/* Tablet & Mobile Clean Responsive Stepper */}
-        <div className="lg:hidden grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5">
-          {processSteps.map((step) => {
-            const Icon = step.icon;
-            return (
-              <div
-                key={step.num}
-                className="flex flex-col items-center text-center rounded-xl border border-slate-200 bg-[#F4F8FB] p-6 shadow-xs"
-              >
-                <span className="font-display text-xl font-bold text-[#EA7C14]">
-                  {step.num}
-                </span>
-                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#16274B] border-4 border-[#243B6B] text-[#EA7C14] my-3 shadow-md">
-                  <Icon className="h-7 w-7 stroke-[1.75]" />
+        {/* Tablet & Mobile Connected Vertical Process Timeline + Semicircle Hub */}
+        <div className="lg:hidden space-y-6 max-w-md sm:max-w-xl mx-auto">
+          <div className="relative pl-4 sm:pl-6 space-y-4">
+            {/* Dashed vertical timeline rail */}
+            <div
+              aria-hidden="true"
+              className="absolute left-[42px] sm:left-[50px] top-6 bottom-6 w-[2px] border-l-2 border-dashed border-slate-300"
+            />
+            {processSteps.map((step) => {
+              const Icon = step.icon;
+              return (
+                <div
+                  key={step.num}
+                  className="relative flex items-center gap-4 rounded-xl border border-slate-200 bg-[#F4F8FB] p-3.5 sm:p-4 shadow-2xs"
+                >
+                  <div className="relative z-10 flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[#16274B] border-[4px] border-[#243B6B] text-[#EA7C14] shadow-md">
+                    <Icon className="h-6 w-6 stroke-[1.75]" />
+                  </div>
+                  <div className="flex flex-col text-left">
+                    <span className="font-display text-sm font-bold text-[#EA7C14] leading-none">
+                      STEP {step.num}
+                    </span>
+                    <h3 className="font-display text-base font-bold text-[#0B172A] mt-1 leading-snug">
+                      {step.title}
+                    </h3>
+                  </div>
                 </div>
-                <h3 className="font-display text-sm font-bold text-[#0B172A]">
-                  {step.title}
-                </h3>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+
+          {/* Compact Centered Rising Semicircle Brand Hub */}
+          <div className="mx-auto w-full max-w-[340px] h-[165px] rounded-t-full bg-[#F4F8FB] border border-b-0 border-slate-200/90 shadow-[0_-6px_22px_rgba(11,23,42,0.06)] flex flex-col items-center justify-center pt-5 px-6 text-center">
+            <div className="h-11 w-11 rounded-lg overflow-hidden border border-slate-200 bg-white shadow-xs mb-2">
+              <img
+                src="/logo.jpg?v=2"
+                alt="Ananta Labs India"
+                className="h-full w-full object-cover"
+              />
+            </div>
+            <div className="w-24 h-[2px] bg-[#EA7C14] rounded-full mb-2" />
+            <span className="font-display text-lg font-bold tracking-[0.06em] text-[#EA7C14] leading-none">
+              ANANTA LABS
+            </span>
+            <span className="font-sans text-xs font-bold text-[#0B172A] mt-1">
+              India · Deep-Tech R&amp;D Lab
+            </span>
+          </div>
         </div>
       </div>
     </section>

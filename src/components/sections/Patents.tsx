@@ -84,7 +84,7 @@ export default function Patents() {
   return (
     <div id="patents" ref={containerRef} className="w-full">
       {/* ==================== PART A: FLOATING WHITE IP & QUALITY CARD ==================== */}
-      <section className="relative py-24 sm:py-32 overflow-hidden bg-[#0B172A]">
+      <section className="relative py-20 sm:py-28 overflow-hidden bg-[#0B172A]">
         {/* Blurred Laboratory Background */}
         <div className="absolute inset-0 pointer-events-none">
           <Image
@@ -97,11 +97,11 @@ export default function Patents() {
           <div className="absolute inset-0 bg-[#0B172A]/45" />
         </div>
 
-        <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-6">
+        <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-8 sm:pt-6">
           {/* Grand White Corporate Card */}
-          <div className="relative bg-white rounded-2xl shadow-2xl p-6 sm:p-10 lg:p-12">
+          <div className="relative bg-white rounded-2xl shadow-2xl p-5 pt-12 sm:p-10 sm:pt-12 lg:p-12">
             {/* Overlapping Top-Center Corporate Logo Tab */}
-            <div className="absolute left-1/2 -translate-x-1/2 -top-10 sm:-top-11 bg-white px-7 py-3 rounded-t-2xl shadow-md border border-b-0 border-slate-100 flex items-center gap-3 whitespace-nowrap">
+            <div className="absolute left-1/2 -translate-x-1/2 -top-9 sm:-top-11 bg-white px-5 sm:px-7 py-2.5 sm:py-3 rounded-t-2xl shadow-md border border-b-0 border-slate-100 flex items-center gap-2.5 sm:gap-3 whitespace-nowrap">
               <div className="h-9 w-9 rounded-lg overflow-hidden border border-slate-200 shrink-0">
                 <img
                   src="/logo.jpg?v=2"
@@ -167,7 +167,7 @@ export default function Patents() {
               </div>
 
               {/* Right 5 Cols: Dual Tall Vertical Metrology & QA Photos */}
-              <div className="lg:col-span-5 grid grid-cols-2 gap-4 lg:pt-2">
+              <div className="lg:col-span-5 grid grid-cols-2 gap-3 sm:gap-4 lg:pt-2">
                 <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden shadow-md border border-slate-200 bg-slate-100">
                   <Image
                     src="/images/home/hero-slide-1-center.jpg"
@@ -190,10 +190,10 @@ export default function Patents() {
             </div>
 
             {/* Bottom Centered Corporate CTA */}
-            <div className="mt-10 text-center">
+            <div className="mt-8 sm:mt-10 text-center">
               <Link
                 href="/research"
-                className="inline-flex items-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-8 py-3 rounded-md font-sans text-sm font-semibold tracking-wide transition-colors shadow-sm"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-8 py-3 rounded-md font-sans text-sm font-semibold tracking-wide transition-colors shadow-sm"
               >
                 Explore Research Hub
                 <ArrowRight className="w-4 h-4" />

@@ -51,17 +51,17 @@ export default function Manifesto() {
     <section
       id="manifesto"
       ref={sectionRef}
-      className="relative bg-white py-20 sm:py-28 overflow-hidden"
+      className="relative bg-white py-14 sm:py-24 lg:py-28 overflow-hidden"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-center">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-16 items-center">
           {/* Left Column: Signature Oval Visual with Amber Crescent & Pill Badge */}
           <div className="lg:col-span-5 flex justify-center">
-            <div className="relative w-full max-w-[380px] aspect-[4/5]">
+            <div className="relative w-full max-w-[260px] sm:max-w-[340px] lg:max-w-[380px] aspect-[4/5] mx-auto">
               {/* Sweeping amber-orange right crescent border */}
               <div
                 aria-hidden="true"
-                className="absolute inset-0 rounded-[50%/45%] bg-[#EA7C14] translate-x-3.5 translate-y-1.5"
+                className="absolute inset-0 rounded-[50%/45%] bg-[#EA7C14] translate-x-2.5 sm:translate-x-3.5 translate-y-1.5"
               />
 
               {/* Tall oval-masked lab image */}
@@ -75,8 +75,8 @@ export default function Manifesto() {
                 />
               </div>
 
-              {/* Overlapping bottom-left amber pill badge */}
-              <div className="absolute bottom-7 left-0 sm:-left-3 z-20 inline-flex items-center gap-2 rounded-full bg-[#EA7C14] px-6 py-2.5 text-white font-sans text-xs sm:text-sm font-semibold shadow-lg">
+              {/* Overlapping amber pill badge */}
+              <div className="absolute bottom-4 sm:bottom-7 left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 sm:-left-3 z-20 inline-flex items-center gap-2 rounded-full bg-[#EA7C14] px-4 sm:px-6 py-2 sm:py-2.5 text-white font-sans text-[11px] sm:text-sm font-semibold shadow-lg whitespace-nowrap">
                 <span>Founder-Led Deep-Tech R&amp;D</span>
               </div>
             </div>
@@ -149,7 +149,7 @@ export default function Manifesto() {
               <button
                 type="button"
                 onClick={handleScrollToCapabilities}
-                className="inline-flex items-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-7 py-3 rounded-md font-sans text-sm font-semibold tracking-wide transition-colors cursor-pointer shadow-sm"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-7 py-3 rounded-md font-sans text-sm font-semibold tracking-wide transition-colors cursor-pointer shadow-sm"
               >
                 Explore Capabilities
                 <ArrowRight className="w-4 h-4" />

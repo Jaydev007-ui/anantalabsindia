@@ -99,7 +99,7 @@ export default function StoreSection() {
   return (
     <section
       id="store"
-      className="relative py-20 sm:py-28 bg-white border-t border-slate-200/70 overflow-hidden"
+      className="relative py-14 sm:py-24 lg:py-28 bg-white border-t border-slate-200/70 overflow-hidden"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 relative z-10">
         {/* Centered Corporate Section Header */}
@@ -230,7 +230,7 @@ export default function StoreSection() {
                   </div>
 
                   {/* Bottom Price & Purchase CTA */}
-                  <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-4 mt-auto">
+                  <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 mt-auto">
                     <div>
                       <div className="text-[10px] font-mono text-slate-500 uppercase font-medium">
                         Unit Price
