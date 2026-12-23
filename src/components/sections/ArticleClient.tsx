@@ -1,15 +1,11 @@
 "use client";
 
-import { useState } from "react";
-import Navbar from "@/components/ui/Navbar";
-import BackgroundParticles from "@/components/ui/BackgroundParticles";
-import LoadingScreen from "@/components/ui/LoadingScreen";
-import BackToTop from "@/components/ui/BackToTop";
-import Footer from "@/components/ui/Footer";
-import { Article } from "@/lib/articles";
 import Link from "next/link";
-import { motion } from "framer-motion";
 import { Calendar, User, Clock, ArrowLeft, ArrowRight, Tag } from "lucide-react";
+import Navbar from "@/components/ui/Navbar";
+import Footer from "@/components/ui/Footer";
+import BackToTop from "@/components/ui/BackToTop";
+import { Article } from "@/lib/articles";
 
 interface ArticleClientProps {
   article: Article;
@@ -17,172 +13,131 @@ interface ArticleClientProps {
 }
 
 export default function ArticleClient({ article, relatedArticles }: ArticleClientProps) {
-  const [loading, setLoading] = useState(true);
+  const isWhiteProductCutout = article.image === "/embalming_machine.jpg";
 
   return (
-    <>
-      {/* Premium Loading Preloader */}
-      <LoadingScreen onComplete={() => setLoading(false)} />
+    <div className="relative min-h-screen bg-[#F4F7FA] text-[#0F172A] selection:bg-[#0D9488]/20 selection:text-[#0F172A]">
+      <Navbar />
 
-      {!loading && (
-        <div className="relative min-h-screen bg-background text-primary selection:bg-primary/20 selection:text-white">
-          {/* Futuristic Interactive Backdrop */}
-          <BackgroundParticles />
+      <main className="pt-24 sm:pt-28 pb-20">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+          {/* Back Link */}
+          <div className="mb-6">
+            <Link
+              href="/knowledge-hub"
+              className="inline-flex items-center gap-2 text-xs font-mono font-bold tracking-wider text-[#0B172A] hover:text-[#EA7C14] transition-colors"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              BACK TO KNOWLEDGE HUB
+            </Link>
+          </div>
 
-          {/* Core Sticky Navbar */}
-          <Navbar />
-
-          {/* Main Article Content */}
-          <main className="pt-28 pb-24 md:pb-32 relative z-10">
-            {/* Background glowing aura */}
-            <div className="absolute top-0 left-1/3 h-[600px] w-[600px] rounded-full bg-primary/5 blur-[150px] pointer-events-none" />
-
-            <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
-              
-              {/* Back to Hub navigation */}
-              <motion.div
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                className="mb-8"
-              >
-                <Link
-                  href="/knowledge-hub"
-                  className="inline-flex items-center gap-2 text-xs font-mono tracking-wider text-slate-400 hover:text-white transition-colors"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                  BACK TO KNOWLEDGE HUB
-                </Link>
-              </motion.div>
-
-              {/* Article Header */}
-              <div className="space-y-6 text-left mb-12">
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="flex flex-wrap items-center gap-3"
-                >
-                  <span className="px-3 py-1 rounded-full border border-primary/20 bg-primary/5 text-[9px] font-mono font-bold tracking-widest text-primary uppercase">
-                    {article.category}
-                  </span>
-                  <span className="flex items-center gap-1 text-[10px] font-mono text-slate-500">
-                    <Clock className="h-3.5 w-3.5" />
-                    {article.readTime}
-                  </span>
-                </motion.div>
-
-                <motion.h1
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.1 }}
-                  className="font-display text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-tight"
-                >
-                  {article.title}
-                </motion.h1>
-
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ delay: 0.2 }}
-                  className="flex flex-wrap items-center gap-4 text-xs text-slate-500 font-mono pt-4 border-t border-white/5"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <User className="h-3.5 w-3.5 text-slate-600" />
-                    <span>{article.author}</span>
-                  </div>
-                  <span className="text-slate-700">•</span>
-                  <div className="flex items-center gap-1.5">
-                    <Calendar className="h-3.5 w-3.5 text-slate-600" />
-                    <span>{article.date}</span>
-                  </div>
-                </motion.div>
+          {/* Crisp White Editorial Article Container */}
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sm:p-10 lg:p-12">
+            {/* Article Header */}
+            <header className="space-y-5 text-left mb-8 pb-6 border-b border-slate-200">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="px-3 py-1 rounded-full border border-[#0D9488]/30 bg-[#0D9488]/10 text-[10px] font-mono font-bold tracking-wider text-[#0D9488] uppercase">
+                  {article.category}
+                </span>
+                <span className="flex items-center gap-1 text-xs font-mono text-slate-500">
+                  <Clock className="h-3.5 w-3.5" />
+                  {article.readTime}
+                </span>
               </div>
 
-              {/* Featured Image */}
-              <motion.div
-                initial={{ opacity: 0, scale: 0.98 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: 0.3 }}
-                className="relative aspect-video w-full rounded-2xl overflow-hidden border border-white/10 shadow-xl mb-12"
-              >
-                <img
-                  src={article.image}
-                  alt={article.title}
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />
-              </motion.div>
+              <h1 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight text-[#0B172A] leading-tight">
+                {article.title}
+              </h1>
 
-              {/* Article Content Text body */}
-              <motion.article
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.4 }}
-                className="font-sans text-sm sm:text-base leading-relaxed text-slate-300 space-y-6 max-w-3xl text-left"
-                dangerouslySetInnerHTML={{ __html: article.content }}
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono">
+                <div className="flex items-center gap-1.5">
+                  <User className="h-3.5 w-3.5 text-[#EA7C14]" />
+                  <span>{article.author}</span>
+                </div>
+                <span className="text-slate-300">•</span>
+                <div className="flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5 text-[#0D9488]" />
+                  <span>{article.date}</span>
+                </div>
+              </div>
+            </header>
+
+            {/* Featured Cover Image */}
+            <div
+              className={`relative aspect-video w-full rounded-xl overflow-hidden border border-slate-200 shadow-xs mb-10 ${
+                isWhiteProductCutout ? "bg-white p-4" : "bg-slate-100"
+              }`}
+            >
+              <img
+                src={article.image}
+                alt={article.title}
+                className={`w-full h-full ${
+                  isWhiteProductCutout ? "object-contain" : "object-cover"
+                }`}
               />
-
-              {/* Tags Section */}
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.5 }}
-                className="mt-12 pt-8 border-t border-white/5 text-left"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Tag className="h-3.5 w-3.5 text-slate-500 mr-2" />
-                  {article.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="px-2.5 py-1 rounded bg-white/[0.03] border border-white/5 text-[10px] font-mono text-slate-400 uppercase tracking-wider"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
-              </motion.div>
-
-              {/* Related Articles Section */}
-              <div className="mt-24 pt-16 border-t border-white/5 text-left">
-                <h3 className="font-display text-xs tracking-[0.25em] text-[#0088FF] uppercase font-bold mb-8">
-                  RELATED ARTICLES & INSIGHTS
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {relatedArticles.map((rel) => (
-                    <Link
-                      href={`/knowledge-hub/${rel.slug}`}
-                      key={rel.slug}
-                      className="glass-card border border-white/5 rounded-xl p-5 flex flex-col justify-between hover:border-primary/20 transition-all duration-300 group shadow-sm"
-                    >
-                      <div className="space-y-3">
-                        <span className="font-mono text-[8px] tracking-wider text-slate-500 uppercase font-bold">
-                          {rel.category}
-                        </span>
-                        <h4 className="font-display text-sm font-bold text-white group-hover:text-primary transition-colors line-clamp-2">
-                          {rel.title}
-                        </h4>
-                      </div>
-                      <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-[8px] font-mono text-slate-500">
-                        <span>{rel.readTime}</span>
-                        <span className="group-hover:text-primary transition-colors flex items-center gap-0.5">
-                          READ <ArrowRight className="h-2 w-2" />
-                        </span>
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              </div>
-
             </div>
-          </main>
 
-          {/* Unified Footer */}
-          <Footer />
+            {/* Article Prose Body */}
+            <article
+              className="font-sans text-sm sm:text-base leading-relaxed text-slate-700 space-y-5 max-w-none text-left [&_p]:text-slate-700 [&_h2]:text-[#0B172A] [&_h2]:font-display [&_h2]:font-bold [&_h3]:text-[#0B172A] [&_h3]:font-display [&_h3]:font-bold [&_strong]:text-[#0B172A]"
+              dangerouslySetInnerHTML={{ __html: article.content }}
+            />
 
-          {/* Floating Back To Top Indicator */}
-          <BackToTop />
+            {/* Tags */}
+            <div className="mt-10 pt-6 border-t border-slate-200 text-left">
+              <div className="flex flex-wrap items-center gap-2">
+                <Tag className="h-3.5 w-3.5 text-[#EA7C14] mr-1" />
+                {article.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-3 py-1 rounded-md bg-[#F4F7FA] border border-slate-200 text-[10px] font-mono font-semibold text-[#0B172A] uppercase tracking-wider"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Related Articles Grid */}
+          {relatedArticles.length > 0 && (
+            <section className="mt-14">
+              <h2 className="font-display text-xs tracking-[0.22em] text-[#EA7C14] uppercase font-bold mb-6">
+                RELATED ARTICLES &amp; INSIGHTS
+              </h2>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                {relatedArticles.map((rel) => (
+                  <Link
+                    href={`/knowledge-hub/${rel.slug}`}
+                    key={rel.slug}
+                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between hover:border-[#EA7C14] hover:shadow-md transition-all duration-200 group shadow-xs"
+                  >
+                    <div className="space-y-2.5">
+                      <span className="font-mono text-[9px] tracking-wider text-[#0D9488] uppercase font-bold">
+                        {rel.category}
+                      </span>
+                      <h3 className="font-display text-sm font-bold text-[#0B172A] group-hover:text-[#EA7C14] transition-colors line-clamp-2 leading-snug">
+                        {rel.title}
+                      </h3>
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] font-mono text-slate-500">
+                      <span>{rel.readTime}</span>
+                      <span className="text-[#EA7C14] font-bold flex items-center gap-1">
+                        READ <ArrowRight className="h-3 w-3" />
+                      </span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
-      )}
-    </>
+      </main>
+
+      <Footer />
+      <BackToTop />
+    </div>
   );
 }

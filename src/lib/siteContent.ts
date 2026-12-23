@@ -340,7 +340,7 @@ export const INITIAL_SITE_CONTENT: SiteContentData = {
         tagline: "Compact Industrial CCTV AI Inference Unit",
         description: "Edge computer equipped with optimized neural processing for real-world civic compliance monitoring, multi-stream RTSP processing, and instant automated alert triggering.",
         price: 18500,
-        imageUrl: "/hero_engineering.jpg",
+        imageUrl: "/images/home/hero-slide-1-right.jpg",
         inStock: true,
         featured: false,
         specs: [

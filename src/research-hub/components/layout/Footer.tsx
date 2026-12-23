@@ -13,8 +13,8 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLeadModal }) => {
       <div className="border-b border-slate-200 bg-white py-12 px-4 sm:px-6 lg:px-8">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="space-y-1.5 text-center md:text-left">
-            <span className="text-xs font-mono text-sky-600 uppercase tracking-wider font-semibold">Applied Engineering & Industrial R&D</span>
-            <h3 className="text-2xl font-bold text-slate-900 tracking-tight">
+            <span className="text-xs font-mono text-[#0D9488] uppercase tracking-wider font-semibold">Applied Engineering & Industrial R&D</span>
+            <h3 className="text-2xl font-bold text-[#0B172A] tracking-tight">
               Ready to engineer innovative hardware or vision systems?
             </h3>
             <p className="text-sm text-slate-600 max-w-xl">
@@ -24,14 +24,14 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLeadModal }) => {
           <div className="flex flex-wrap items-center gap-3">
             <button
               onClick={onOpenLeadModal}
-              className="px-5 py-2.5 bg-gradient-to-r from-sky-600 to-blue-700 hover:from-sky-500 hover:to-blue-600 text-white rounded-xl text-sm font-semibold shadow-md shadow-sky-600/20 transition flex items-center gap-2"
+              className="px-5 py-2.5 bg-[#EA7C14] hover:bg-[#D96B08] text-white rounded-md text-sm font-semibold shadow-sm transition flex items-center gap-2 cursor-pointer"
             >
               <span>Collaborate With Us</span>
               <ArrowRight className="w-4 h-4" />
             </button>
             <Link
               to="/research/contact"
-              className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl text-sm font-medium text-slate-700 transition"
+              className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-sm font-medium text-[#0B172A] transition"
             >
               Need R&D Support?
             </Link>
@@ -140,7 +140,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLeadModal }) => {
         </div>
 
         {/* UNIFY Security Engine Official Brand Banner */}
-        <div className="mt-12 p-5 sm:p-6 bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 rounded-3xl border border-slate-800 text-white flex flex-col sm:flex-row items-center justify-between gap-6 shadow-md">
+        <div className="mt-12 p-5 sm:p-6 bg-[#0B172A] rounded-2xl border border-[#13233F] text-white flex flex-col sm:flex-row items-center justify-between gap-6 shadow-md">
           <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4">
             <div className="w-16 h-16 rounded-2xl bg-white p-1 shrink-0 shadow-lg flex items-center justify-center overflow-hidden">
               <img
@@ -151,7 +151,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLeadModal }) => {
             </div>
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-mono font-bold uppercase tracking-wider border border-sky-400/30">
+                <span className="px-2 py-0.5 rounded bg-[#EA7C14]/20 text-[#EA7C14] text-[10px] font-mono font-bold uppercase tracking-wider border border-[#EA7C14]/40">
                   Infrastructure Defense
                 </span>
                 <span className="text-xs font-mono text-emerald-400 font-semibold flex items-center gap-1">

@@ -1,8 +1,11 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ArrowLeft, Search, Link2, Printer, Check, ChevronRight } from "lucide-react";
-import UnifyEngine from "@/components/ui/UnifyEngine";
+import { Search, Link2, Printer, Check } from "lucide-react";
+import Navbar from "@/components/ui/Navbar";
+import PageHeroBanner from "@/components/ui/PageHeroBanner";
+import Footer from "@/components/ui/Footer";
+import BackToTop from "@/components/ui/BackToTop";
 
 type Section = {
   id: string;
@@ -123,7 +126,6 @@ export default function PrivacyPolicy() {
   const [scrollProgress, setScrollProgress] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Monitor scroll progress for top indicator bar
   useEffect(() => {
     const handleScroll = () => {
       const totalScroll = document.documentElement.scrollHeight - window.innerHeight;
@@ -131,7 +133,7 @@ export default function PrivacyPolicy() {
         setScrollProgress((window.scrollY / totalScroll) * 100);
       }
     };
-    window.addEventListener("scroll", handleScroll);
+    window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
@@ -150,7 +152,6 @@ export default function PrivacyPolicy() {
     }
   };
 
-  // Filter sections by search text
   const filteredSections = sections.filter(
     (sec) =>
       sec.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -159,8 +160,7 @@ export default function PrivacyPolicy() {
   );
 
   return (
-    <div className="min-h-screen bg-[#080808] text-slate-200 font-sans selection:bg-primary/10 relative">
-      
+    <div className="min-h-screen bg-[#F4F7FA] text-[#0F172A] font-sans selection:bg-[#0D9488]/20 relative">
       {/* JSON-LD Legal Schema */}
       <script
         type="application/ld+json"
@@ -178,124 +178,93 @@ export default function PrivacyPolicy() {
         }}
       />
 
-      {/* Top scroll progress bar */}
+      {/* Top Scroll Progress Bar */}
       <div
-        className="fixed top-0 left-0 h-1 bg-[#2563EB] z-50 transition-all duration-75 print:hidden"
+        className="fixed top-0 left-0 h-1 bg-[#EA7C14] z-50 transition-all duration-75 print:hidden"
         style={{ width: `${scrollProgress}%` }}
       />
 
-      {/* Navigation Header */}
-      <header className="sticky top-0 bg-[#0B0F19]/90 backdrop-blur-md border-b border-white/10 z-40 py-4 print:hidden">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between">
-          <a
-            href="/"
-            className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-slate-400 hover:text-white transition-colors"
+      <div className="print:hidden">
+        <Navbar />
+      </div>
+
+      <PageHeroBanner
+        eyebrow="Legal & Data Governance"
+        title="Privacy"
+        highlight="Policy"
+        subtitle="Your privacy is important to us. Last Updated: July 31, 2026 · Jurisdiction: India."
+        imageSrc="/images/home/hero-slide-2-facility.jpg"
+        imageAlt="Ananta Labs India research headquarters"
+        breadcrumbs={[
+          { label: "Home", href: "/" },
+          { label: "Legal" },
+          { label: "Privacy Policy" },
+        ]}
+        rightSlot={
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="inline-flex items-center gap-2 rounded-md bg-white/10 hover:bg-[#EA7C14] border border-white/25 hover:border-[#EA7C14] px-4 py-2.5 text-xs font-semibold text-white backdrop-blur-sm transition-colors cursor-pointer print:hidden"
+            title="Print Document"
           >
-            <ArrowLeft className="h-4 w-4" />
-            Back to Home
-          </a>
+            <Printer className="h-4 w-4" />
+            <span>Print Policy</span>
+          </button>
+        }
+      />
 
-          <div className="flex items-center gap-3">
-            <span className="text-[10px] font-mono font-bold text-slate-500 uppercase tracking-widest">
-              Ananta Labs India // LEGAL
-            </span>
-            <button
-              onClick={handlePrint}
-              className="h-8 w-8 rounded-lg border border-white/10 bg-[#0B0F19] flex items-center justify-center text-slate-500 hover:text-slate-200 shadow-xs cursor-pointer"
-              title="Print Document"
-            >
-              <Printer className="h-4 w-4" />
-            </button>
+      {/* Main Content Body */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10">
+        {/* Left Sidebar: Search & Table of Contents */}
+        <aside className="lg:col-span-3 lg:block hidden sticky top-28 h-fit space-y-5 print:hidden">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-5">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-slate-50 pl-9 pr-4 py-2 text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0D9488]"
+                placeholder="Search policy..."
+              />
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="text-[10px] font-mono font-bold text-[#EA7C14] uppercase tracking-widest border-b border-slate-200 pb-2">
+                Table of Contents
+              </h3>
+              <ul className="text-xs space-y-2 font-sans">
+                {sections.map((sec) => (
+                  <li key={sec.id}>
+                    <a
+                      href={`#${sec.id}`}
+                      className="block text-slate-600 hover:text-[#0D9488] transition-colors leading-snug font-medium"
+                    >
+                      {sec.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
-        </div>
-      </header>
-
-      {/* Hero section */}
-      <section className="border-b border-white/5 bg-[#0B0F19]/50 py-16 print:bg-[#0B0F19] print:border-none print:py-4">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4">
-          
-          {/* Breadcrumb */}
-          <nav className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-600 uppercase tracking-wider print:hidden">
-            <a href="/" className="hover:text-slate-400">Home</a>
-            <ChevronRight className="h-3 w-3" />
-            <span className="text-slate-400">Legal</span>
-            <ChevronRight className="h-3 w-3" />
-            <span className="text-slate-200">Privacy Policy</span>
-          </nav>
-
-          <div className="space-y-2">
-            <h1 className="font-display text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-white">
-              Privacy Policy
-            </h1>
-            <p className="font-sans text-sm text-slate-500 font-semibold uppercase tracking-wider">
-              Your privacy is important to us.
-            </p>
-          </div>
-
-          <div className="pt-2 flex flex-wrap items-center gap-6 text-[10px] font-mono text-slate-600">
-            <span>LAST UPDATED: JULY 31, 2026</span>
-            <span>JURISDICTION: INDIA</span>
-          </div>
-
-        </div>
-      </section>
-
-      {/* Main page content body */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 grid grid-cols-1 lg:grid-cols-12 gap-12">
-        
-        {/* Left Column: Floating Table of Contents & Search (Desktop only) */}
-        <aside className="lg:col-span-3 lg:block hidden sticky top-28 h-fit space-y-8 print:hidden">
-          
-          {/* Search Bar */}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-600" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-white/10 bg-[#0B0F19] pl-9 pr-4 py-2 text-xs text-slate-200 placeholder-neutral-400 focus:outline-none focus:border-primary/50"
-              placeholder="Search policy..."
-            />
-          </div>
-
-          {/* Table of Contents */}
-          <div className="space-y-3">
-            <h3 className="text-[10px] font-mono font-bold text-slate-500 uppercase tracking-widest border-b border-white/10 pb-2">
-              Table of Contents
-            </h3>
-            <ul className="text-xs space-y-2.5 font-sans">
-              {sections.map((sec) => (
-                <li key={sec.id}>
-                  <a
-                    href={`#${sec.id}`}
-                    className="block text-slate-500 hover:text-primary transition-colors leading-tight font-semibold"
-                  >
-                    {sec.title}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-
         </aside>
 
-        {/* Right Column: Legal Clauses Content */}
-        <main className="lg:col-span-9 space-y-12 text-left print:col-span-12">
-          
+        {/* Right Column: Legal Clauses */}
+        <main className="lg:col-span-9 space-y-5 text-left print:col-span-12">
           {/* Mobile search bar */}
-          <div className="relative lg:hidden print:hidden mb-8">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-600" />
+          <div className="relative lg:hidden print:hidden mb-4">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-white/10 bg-[#0B0F19] pl-9 pr-4 py-2.5 text-xs text-slate-200 focus:outline-none"
+              className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#0D9488]"
               placeholder="Search policy..."
             />
           </div>
 
           {filteredSections.length === 0 ? (
-            <div className="text-center py-12 text-slate-600 font-mono text-xs">
+            <div className="bg-white border border-slate-200 rounded-xl text-center py-12 text-slate-500 font-mono text-xs">
               NO MATCHES FOUND FOR YOUR SEARCH QUERY.
             </div>
           ) : (
@@ -303,57 +272,51 @@ export default function PrivacyPolicy() {
               <article
                 key={sec.id}
                 id={sec.id}
-                className="scroll-mt-32 space-y-4 pb-8 border-b border-white/5 last:border-none print:pb-4 print:border-white/10"
+                className="scroll-mt-28 bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-xs space-y-4 print:shadow-none print:border-slate-300"
               >
-                {/* Heading row */}
-                <div className="flex items-center justify-between group">
-                  <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                <div className="flex items-center justify-between gap-3 group">
+                  <h2 className="font-display text-lg sm:text-xl font-bold text-[#0B172A]">
                     {sec.title}
                   </h2>
                   <button
+                    type="button"
                     onClick={() => handleCopyLink(sec.id)}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity h-7 w-7 rounded bg-white/5 border border-white/5 flex items-center justify-center text-slate-500 hover:text-slate-200 cursor-pointer shadow-xs print:hidden"
+                    className="opacity-70 group-hover:opacity-100 transition-opacity h-8 w-8 rounded-md bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-500 hover:text-[#0D9488] hover:border-[#0D9488] cursor-pointer print:hidden shrink-0"
                     title="Copy Anchor Link"
                   >
                     {copiedId === sec.id ? (
-                      <Check className="h-3.5 w-3.5 text-green-600" />
+                      <Check className="h-3.5 w-3.5 text-[#0D9488]" />
                     ) : (
                       <Link2 className="h-3.5 w-3.5" />
                     )}
                   </button>
                 </div>
 
-                {/* Core description text */}
-                <p className="font-sans text-sm text-slate-300 leading-relaxed">
+                <p className="font-sans text-sm text-slate-700 leading-relaxed">
                   {sec.content}
                 </p>
 
-                {/* Details list */}
-                <ul className="space-y-2.5 pl-4 border-l border-white/10">
+                <ul className="space-y-2.5 pl-4 border-l-2 border-[#0D9488]/40">
                   {sec.details.map((detail, idx) => (
                     <li key={idx} className="flex gap-2.5 items-start">
-                      <span className="h-1.5 w-1.5 rounded-full bg-primary mt-1.5 shrink-0 print:bg-black" />
-                      <span className="font-sans text-xs text-slate-400 leading-relaxed">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#0D9488] mt-2 shrink-0 print:bg-black" />
+                      <span className="font-sans text-xs sm:text-[13px] text-slate-600 leading-relaxed">
                         {detail}
                       </span>
                     </li>
                   ))}
                 </ul>
-
               </article>
             ))
           )}
-
-          {/* Footer copyright */}
-          <div className="pt-8 border-t border-white/10 text-center text-[10px] font-mono text-slate-600">
-            © 2026 Ananta Labs India. All Rights Reserved.
-          </div>
-
         </main>
-
       </div>
 
-      {/* Inline styles for custom print styling */}
+      <div className="print:hidden">
+        <Footer />
+        <BackToTop />
+      </div>
+
       <style jsx global>{`
         @media print {
           body {
@@ -363,14 +326,11 @@ export default function PrivacyPolicy() {
           h1, h2, h3, h4, h5, h6 {
             color: #000000 !important;
           }
-          /* Remove borders of card grids */
           article {
             page-break-inside: avoid;
           }
         }
       `}</style>
-
-      <UnifyEngine />
     </div>
   );
 }

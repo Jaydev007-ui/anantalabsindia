@@ -17,7 +17,7 @@ export default function BackToTop() {
       }
     };
 
-    window.addEventListener("scroll", handleScroll);
+    window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
@@ -28,27 +28,26 @@ export default function BackToTop() {
     });
   };
 
-  // SVG parameters for scroll progress ring
   const radius = 20;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (scrollProgress / 100) * circumference;
 
   return (
     <button
+      type="button"
       onClick={scrollToTop}
-      className={`fixed right-6 bottom-6 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-neutral-900/80 text-white border border-white/5 backdrop-blur-md transition-all duration-300 hover:scale-110 active:scale-95 ${
+      className={`fixed right-6 bottom-6 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-[#0B172A] text-white border border-white/15 shadow-lg transition-all duration-300 hover:bg-[#13233F] hover:scale-105 active:scale-95 cursor-pointer print:hidden ${
         isVisible ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 pointer-events-none"
       }`}
       aria-label="Back to top"
     >
-      {/* SVG Progress Ring */}
-      <svg className="absolute h-full w-full -rotate-90" viewBox="0 0 50 50">
+      <svg className="absolute h-full w-full -rotate-90" viewBox="0 0 50 50" aria-hidden="true">
         <circle
           cx="25"
           cy="25"
           r={radius}
           fill="transparent"
-          stroke="rgba(255, 255, 255, 0.05)"
+          stroke="rgba(255, 255, 255, 0.12)"
           strokeWidth="3"
         />
         <circle
@@ -56,14 +55,14 @@ export default function BackToTop() {
           cy="25"
           r={radius}
           fill="transparent"
-          stroke="#00D4FF"
+          stroke="#EA7C14"
           strokeWidth="3"
           strokeDasharray={circumference}
           strokeDashoffset={strokeDashoffset}
           strokeLinecap="round"
         />
       </svg>
-      <ArrowUp className="h-5 w-5 text-white transition-transform duration-300 hover:-translate-y-0.5" />
+      <ArrowUp className="h-5 w-5 text-white relative z-10" />
     </button>
   );
 }

@@ -108,34 +108,47 @@ export const HomePage: React.FC = () => {
       />
 
       {/* Hero Section */}
-      <section className="relative min-h-[580px] lg:min-h-[640px] flex items-center justify-center border-b border-slate-200 bg-gradient-to-b from-white via-sky-50/30 to-slate-50 overflow-hidden px-4 sm:px-6 lg:px-8 py-16">
-        {/* Subtle CAD / Particle Interactive Canvas */}
-        <InteractiveCanvas />
+      <section className="relative min-h-[580px] lg:min-h-[640px] flex items-center justify-center border-b border-slate-200 bg-[#0B172A] overflow-hidden px-4 sm:px-6 lg:px-8 py-16">
+        {/* Full-bleed Corporate Facility Photograph */}
+        <img
+          src="/images/home/hero-slide-2-facility.jpg"
+          alt="Ananta Labs India research headquarters"
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
 
-        {/* Ambient Glow */}
-        <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[350px] bg-gradient-to-tr from-sky-400/10 via-blue-500/10 to-indigo-500/5 blur-3xl pointer-events-none rounded-full" />
+        {/* Deep Corporate Navy Gradient Scrim */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-b from-[#0B172A]/88 via-[#13233F]/80 to-[#0B172A]/90"
+        />
+
+        {/* Subtle bottom accent hairline */}
+        <div
+          aria-hidden="true"
+          className="absolute bottom-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#EA7C14] via-[#0D9488] to-[#0B172A]"
+        />
 
         <div className="relative z-10 max-w-5xl mx-auto text-center space-y-7">
           {/* Institutional Badge */}
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white border border-sky-200 text-xs font-mono text-sky-700 shadow-xs font-medium">
-            <span className="w-2 h-2 rounded-full bg-sky-500 animate-ping" />
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 backdrop-blur-md border border-white/25 text-xs font-mono text-white shadow-xs font-medium">
+            <span className="w-2 h-2 rounded-full bg-[#EA7C14] animate-pulse" />
             <span>Ananta Labs India • Digital R&D Platform</span>
           </div>
 
           {/* Large Headline */}
-          <h1 className="text-4xl sm:text-6xl lg:text-7xl font-extrabold text-slate-900 tracking-tight leading-[1.1]">
+          <h1 className="text-4xl sm:text-6xl lg:text-7xl font-extrabold text-white tracking-tight leading-[1.1] drop-shadow-sm">
             Research. Engineer. <br />
-            <span className="bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-600 bg-clip-text text-transparent">
+            <span className="text-[#EA7C14]">
               Innovate.
             </span>
           </h1>
 
           {/* Supporting Text */}
-          <p className="text-base sm:text-xl text-slate-600 max-w-3xl mx-auto leading-relaxed font-normal">
-            Explore the research, experiments, engineering projects and emerging technology work developed by <strong className="text-slate-900 font-semibold">Ananta Labs India</strong>.
+          <p className="text-base sm:text-xl text-slate-200 max-w-3xl mx-auto leading-relaxed font-normal">
+            Explore the research, experiments, engineering projects and emerging technology work developed by <strong className="text-white font-semibold">Ananta Labs India</strong>.
           </p>
 
-          <p className="text-xs sm:text-sm font-mono text-slate-500 max-w-xl mx-auto">
+          <p className="text-xs sm:text-sm font-mono text-slate-300 max-w-xl mx-auto">
             Exploring ideas. Engineering solutions. Documenting innovation.
           </p>
 
@@ -143,7 +156,7 @@ export const HomePage: React.FC = () => {
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4 max-w-md sm:max-w-none mx-auto w-full">
             <Link
               to="/research/projects"
-              className="w-full sm:w-auto px-7 py-3.5 bg-gradient-to-r from-sky-600 via-blue-600 to-blue-700 hover:from-sky-500 hover:to-blue-600 text-white font-semibold rounded-xl text-sm shadow-md shadow-sky-600/20 transition-all transform hover:-translate-y-0.5 flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-7 py-3.5 bg-[#EA7C14] hover:bg-[#D96B08] text-white font-semibold rounded-md text-sm shadow-lg transition-all transform hover:-translate-y-0.5 flex items-center justify-center gap-2"
             >
               <span>Explore Research</span>
               <ArrowRight className="w-4 h-4" />
@@ -151,26 +164,26 @@ export const HomePage: React.FC = () => {
 
             <Link
               to="/research/tools"
-              className="w-full sm:w-auto px-7 py-3.5 bg-white hover:bg-slate-50 border border-slate-300 hover:border-slate-400 text-slate-700 font-semibold rounded-xl text-sm shadow-xs transition-all flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-7 py-3.5 bg-white/10 hover:bg-white hover:text-[#0B172A] backdrop-blur-sm border border-white/40 text-white font-semibold rounded-md text-sm shadow-xs transition-all flex items-center justify-center gap-2"
             >
-              <Wrench className="w-4 h-4 text-emerald-600" />
+              <Wrench className="w-4 h-4 text-[#0D9488]" />
               <span>Explore Engineering Tools</span>
             </Link>
           </div>
 
           {/* Intel Partner Alliance Ecosystem Badge */}
           <div className="pt-2 flex items-center justify-center">
-            <div className="inline-flex items-center gap-3 px-4 py-2 bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200 shadow-xs hover:shadow-md transition">
+            <div className="inline-flex items-center gap-3 px-4 py-2 bg-white rounded-xl border border-white/80 shadow-lg">
               <img
                 src="/intel-partner.jpg"
                 alt="Intel Partner Alliance Badge"
                 className="w-8 h-8 rounded-lg object-contain shadow-2xs shrink-0"
               />
               <div className="text-left font-sans">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block font-bold leading-tight">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 block font-bold leading-tight">
                   Computing Ecosystem
                 </span>
-                <span className="text-xs font-extrabold text-slate-800 leading-tight flex items-center gap-1.5">
+                <span className="text-xs font-extrabold text-[#0B172A] leading-tight flex items-center gap-1.5">
                   Intel Partner Alliance
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
                 </span>
@@ -179,17 +192,17 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* Technical Specs Ticker */}
-          <div className="pt-6 border-t border-slate-200/80 max-w-3xl mx-auto flex flex-wrap items-center justify-around gap-4 text-xs font-mono text-slate-600">
+          <div className="pt-6 border-t border-white/15 max-w-3xl mx-auto flex flex-wrap items-center justify-around gap-4 text-xs font-mono text-slate-200">
             <span className="flex items-center gap-1.5 font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5 text-sky-600" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-[#0D9488]" />
               Edge AI & Computer Vision
             </span>
             <span className="flex items-center gap-1.5 font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-[#EA7C14]" />
               Medical Electromechanics
             </span>
             <span className="flex items-center gap-1.5 font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-[#0D9488]" />
               Microchannel Thermal Systems
             </span>
           </div>
@@ -198,17 +211,17 @@ export const HomePage: React.FC = () => {
 
       {/* Strategic Technology Alliance Trust Strip */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="p-6 bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 text-white rounded-3xl shadow-sm flex flex-col md:flex-row items-center justify-between gap-6 border border-slate-800">
+        <div className="p-6 bg-[#0B172A] text-white rounded-2xl shadow-md flex flex-col md:flex-row items-center justify-between gap-6 border border-[#13233F]">
           <div className="flex items-center gap-4">
-            <div className="w-16 h-16 rounded-2xl overflow-hidden bg-white p-1.5 shrink-0 shadow-md">
+            <div className="w-16 h-16 rounded-xl overflow-hidden bg-white p-1.5 shrink-0 shadow-md">
               <img src="/intel-partner.jpg" alt="Intel Partner Alliance Official Badge" className="w-full h-full object-contain" />
             </div>
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-mono font-semibold uppercase tracking-wider border border-sky-400/30">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded bg-[#EA7C14]/20 text-[#EA7C14] text-[10px] font-mono font-semibold uppercase tracking-wider border border-[#EA7C14]/40">
                   Global Hardware Alliance
                 </span>
-                <span className="text-xs font-mono text-slate-400">Edge AI & OpenVINO Acceleration</span>
+                <span className="text-xs font-mono text-slate-300">Edge AI & OpenVINO Acceleration</span>
               </div>
               <h3 className="text-lg font-bold text-white tracking-tight">
                 Ananta Labs is an Official Intel Partner Alliance Member
@@ -220,7 +233,7 @@ export const HomePage: React.FC = () => {
           </div>
           <Link
             to="/research/about"
-            className="px-5 py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-xl text-xs font-mono font-semibold transition shrink-0 whitespace-nowrap"
+            className="px-5 py-2.5 bg-[#0D9488] hover:bg-[#0F766E] text-white rounded-md text-xs font-mono font-semibold transition shrink-0 whitespace-nowrap"
           >
             Learn About Lab Alliances →
           </Link>

@@ -1,73 +1,70 @@
 "use client";
 
-import { motion } from "framer-motion";
-import { ArrowLeft, ShieldAlert } from "lucide-react";
+import Link from "next/link";
+import { ArrowLeft, Compass } from "lucide-react";
+import Navbar from "@/components/ui/Navbar";
+import Footer from "@/components/ui/Footer";
+
+const quickLinks = [
+  { label: "Products", href: "/products" },
+  { label: "Knowledge Hub", href: "/knowledge-hub" },
+  { label: "Research Hub", href: "/research" },
+  { label: "Chetak AI", href: "/chetak" },
+];
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-[#050505] flex items-center justify-center relative overflow-hidden font-display">
-      
-      {/* Background cybernetic grid */}
-      <div className="absolute inset-0 grid-overlay opacity-30 pointer-events-none" />
-      <div className="absolute h-96 w-96 rounded-full bg-[#0A84FF]/5 blur-[120px] pointer-events-none animate-pulse-glow" />
+    <div className="min-h-screen flex flex-col bg-[#F4F7FA] text-[#0F172A]">
+      <Navbar />
 
-      <div className="relative z-10 text-center max-w-md px-6 space-y-8">
-        
-        {/* Animated Warning Icon */}
-        <motion.div
-          initial={{ scale: 0.8, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={{ duration: 0.6 }}
-          className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-red-500/20 bg-red-500/5 shadow-[0_0_15px_rgba(239,68,68,0.2)]"
-        >
-          <ShieldAlert className="h-8 w-8 text-red-500 animate-pulse" />
-        </motion.div>
+      <main className="flex-1 flex items-center justify-center px-4 pt-28 pb-20">
+        <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-lg p-8 sm:p-12 text-center space-y-6">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-xl bg-[#EA7C14]/10 border border-[#EA7C14]/30 text-[#EA7C14]">
+            <Compass className="h-7 w-7" />
+          </div>
 
-        {/* Header content */}
-        <div className="space-y-3">
-          <motion.h1
-            initial={{ y: 15, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.1, duration: 0.5 }}
-            className="text-5xl font-extrabold tracking-widest text-white font-mono"
-          >
-            404
-          </motion.h1>
-          <motion.h2
-            initial={{ y: 15, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.2, duration: 0.5 }}
-            className="text-xs uppercase tracking-[0.3em] text-[#00D4FF] font-bold"
-          >
-            ACCESS RESTRICTED
-          </motion.h2>
-          <motion.p
-            initial={{ y: 15, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.3, duration: 0.5 }}
-            className="font-sans text-xs text-neutral-400 leading-relaxed pt-2"
-          >
-            The deep-tech resource coordinate you are attempting to locate is either archived, under diagnostic maintenance, or restricted.
-          </motion.p>
+          <div className="space-y-2">
+            <span className="inline-block font-mono text-[11px] uppercase tracking-[0.2em] text-[#EA7C14] font-bold">
+              Page Not Found
+            </span>
+            <h1 className="font-display text-6xl font-extrabold tracking-tight text-[#0B172A]">
+              404
+            </h1>
+            <p className="font-sans text-sm text-slate-600 leading-relaxed pt-2">
+              The deep-tech resource you are looking for may have moved, been archived, or does not exist at this URL.
+            </p>
+          </div>
+
+          <div className="pt-2">
+            <Link
+              href="/"
+              className="inline-flex items-center justify-center gap-2 rounded-md bg-[#EA7C14] hover:bg-[#D96B08] px-7 py-3 font-sans text-xs sm:text-sm font-semibold text-white transition-colors shadow-sm"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Return to Home
+            </Link>
+          </div>
+
+          <div className="pt-6 border-t border-slate-100">
+            <span className="block font-mono text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-3">
+              Explore Ananta Labs India
+            </span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {quickLinks.map((link) => (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  className="px-3.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:border-[#0D9488] hover:text-[#0D9488] text-xs font-semibold text-[#0B172A] transition-colors"
+                >
+                  {link.label}
+                </Link>
+              ))}
+            </div>
+          </div>
         </div>
+      </main>
 
-        {/* Back to Home CTA */}
-        <motion.div
-          initial={{ y: 15, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ delay: 0.4, duration: 0.5 }}
-          className="pt-4"
-        >
-          <a
-            href="/"
-            className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-primary to-secondary px-8 py-3.5 font-sans text-xs font-bold uppercase tracking-widest text-white hover:shadow-[0_0_20px_rgba(10,132,255,0.3)] transition-all active:scale-95"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            RETURN TO NEXUS
-          </a>
-        </motion.div>
-
-      </div>
+      <Footer />
     </div>
   );
 }

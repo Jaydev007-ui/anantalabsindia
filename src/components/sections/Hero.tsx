@@ -1,78 +1,37 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import gsap from "gsap";
+import { useEffect, useState, useCallback } from "react";
+import Image from "next/image";
+import { ChevronLeft, ChevronRight, ArrowRight } from "lucide-react";
+import { useSiteContent } from "@/lib/useSiteContent";
+
+const SLIDE_COUNT = 3;
+const AUTO_INTERVAL_MS = 6500;
 
 export default function Hero() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const eyebrowRef = useRef<HTMLDivElement>(null);
-  const titleLine1Ref = useRef<HTMLSpanElement>(null);
-  const titleLine2Ref = useRef<HTMLSpanElement>(null);
-  const subheadRef = useRef<HTMLParagraphElement>(null);
-  const ctaRef = useRef<HTMLDivElement>(null);
-  const scrollCueRef = useRef<HTMLDivElement>(null);
+  const { content } = useSiteContent();
+  const heroData = content?.hero;
+
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+
+  const nextSlide = useCallback(() => {
+    setActiveSlide((prev) => (prev + 1) % SLIDE_COUNT);
+  }, []);
+
+  const prevSlide = useCallback(() => {
+    setActiveSlide((prev) => (prev - 1 + SLIDE_COUNT) % SLIDE_COUNT);
+  }, []);
 
   useEffect(() => {
-    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (isPaused || prefersReducedMotion) return;
 
-    if (prefersReducedMotion) {
-      gsap.set(
-        [
-          eyebrowRef.current,
-          titleLine1Ref.current,
-          titleLine2Ref.current,
-          subheadRef.current,
-          ctaRef.current,
-          scrollCueRef.current,
-        ],
-        {
-          y: 0,
-          opacity: 1,
-        }
-      );
-      return;
-    }
-
-    const tl = gsap.timeline({ delay: 0.1 });
-
-    tl.fromTo(
-      eyebrowRef.current,
-      { y: 15, opacity: 0 },
-      { y: 0, opacity: 1, duration: 0.5, ease: "power2.out" }
-    )
-      .fromTo(
-        [titleLine1Ref.current, titleLine2Ref.current],
-        { y: "105%" },
-        { y: "0%", duration: 0.7, stagger: 0.12, ease: "power3.out" },
-        "-=0.2"
-      )
-      .fromTo(
-        subheadRef.current,
-        { y: 15, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.5, ease: "power2.out" },
-        "-=0.3"
-      )
-      .fromTo(
-        ctaRef.current,
-        { y: 15, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.5, ease: "power2.out" },
-        "-=0.3"
-      )
-      .fromTo(
-        scrollCueRef.current,
-        { opacity: 0 },
-        { opacity: 1, duration: 0.6, ease: "power2.out" },
-        "-=0.2"
-      );
-
-    if (scrollCueRef.current) {
-      gsap.fromTo(
-        scrollCueRef.current.querySelector("span:first-child"),
-        { y: 0 },
-        { y: 4, duration: 1.5, repeat: -1, yoyo: true, ease: "power1.inOut" }
-      );
-    }
-  }, []);
+    const timer = setInterval(nextSlide, AUTO_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [isPaused, nextSlide]);
 
   const handleScrollTo = (id: string) => {
     const el = document.getElementById(id);
@@ -86,90 +45,260 @@ export default function Hero() {
     }
   };
 
+  const eyebrow = heroData?.eyebrow || "Deep-Tech R&D · Vadodara, Gujarat, India";
+  const titleLine1 = heroData?.titleLine1 || "Engineering intelligence";
+  const titleLine2 = heroData?.titleLine2 || "for real-world systems.";
+  const description =
+    heroData?.description ||
+    "Developing state-of-the-art computer vision models, medical diagnostics hardware, and automated manufacturing pipelines for industry and academia.";
+  const primaryCtaText = heroData?.primaryCtaText || "View Flagship Systems";
+  const secondaryCtaText = heroData?.secondaryCtaText || "Patents & Recognition";
+
   return (
     <section
       id="home"
-      ref={containerRef}
-      className="relative min-h-[90dvh] sm:min-h-screen flex flex-col justify-between pt-24 sm:pt-32 pb-12 sm:pb-16 bg-transparent overflow-hidden"
+      className="relative w-full pt-[64px] sm:pt-[68px] bg-[#0B172A] overflow-hidden"
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
     >
-      {/* Decorative vertical lines on sides (hidden on mobile, visible on desktop) */}
-      <div className="hidden md:block absolute left-4 md:left-8 top-32 bottom-16 w-[1px] bg-slate-200 pointer-events-none" />
-      <div className="hidden md:block absolute right-4 md:right-8 top-32 bottom-16 w-[1px] bg-slate-200 pointer-events-none" />
+      <div className="relative w-full min-h-[580px] h-[82vh] max-h-[820px] overflow-hidden">
+        {/* ==================== SLIDE 1: 3-Panel Slanted Engineering Triptych ==================== */}
+        <div
+          className={`absolute inset-0 transition-opacity duration-700 ease-in-out ${
+            activeSlide === 0 ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
+          }`}
+          aria-hidden={activeSlide !== 0}
+        >
+          <div className="relative w-full h-full bg-[#0B172A]">
+            {/* Desktop 3-panel slanted triptych */}
+            <div className="hidden md:block absolute inset-0">
+              {/* Left panel */}
+              <div className="absolute inset-y-0 left-0 w-[39%] hero-slant-left overflow-hidden z-10">
+                <Image
+                  src="/images/home/hero-slide-1-left.jpg"
+                  alt="Optical machine-vision calibration lens array"
+                  fill
+                  priority
+                  sizes="40vw"
+                  className="object-cover object-center"
+                />
+              </div>
 
-      <div className="flex-1 flex items-center w-full max-w-7xl mx-auto px-4 sm:px-8 md:px-12 z-10 py-6 sm:py-0">
-        <div className="max-w-4xl space-y-6 sm:space-y-8">
-          {/* Eyebrow */}
-          <div
-            ref={eyebrowRef}
-            className="font-mono text-[10px] sm:text-xs uppercase tracking-widest text-[#B45309] font-semibold flex items-center gap-2"
-          >
-            <span className="w-2 h-2 rounded-full bg-[#B45309] animate-pulse" />
-            <span>Deep-Tech R&D · Vadodara, Gujarat, India</span>
-          </div>
+              {/* Center panel */}
+              <div className="absolute inset-y-0 left-[29%] w-[42%] hero-slant-center overflow-hidden z-20">
+                <Image
+                  src="/images/home/hero-slide-1-center.jpg"
+                  alt="Precision stainless-steel medical fluidics manifold"
+                  fill
+                  priority
+                  sizes="44vw"
+                  className="object-cover object-center"
+                />
+              </div>
 
-          {/* Masked Headline */}
-          <h1 className="font-display text-3xl xs:text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-bold tracking-tight text-slate-900 leading-[1.15] sm:leading-[1.05] uppercase break-words">
-            <span className="block overflow-hidden pb-1">
-              <span ref={titleLine1Ref} className="block">
-                Engineering intelligence
-              </span>
-            </span>
-            <span className="block overflow-hidden pb-1 text-[#0D9488]">
-              <span ref={titleLine2Ref} className="block">
-                for real-world systems.
-              </span>
-            </span>
-          </h1>
+              {/* Right panel */}
+              <div className="absolute inset-y-0 right-0 w-[39%] hero-slant-right overflow-hidden z-10">
+                <Image
+                  src="/images/home/hero-slide-1-right.jpg"
+                  alt="Embedded AI circuit board and robotic optical sensor head"
+                  fill
+                  priority
+                  sizes="40vw"
+                  className="object-cover object-center"
+                />
+              </div>
+            </div>
 
-          {/* Subheadline */}
-          <p
-            ref={subheadRef}
-            className="font-sans text-slate-600 text-sm sm:text-base md:text-lg max-w-2xl leading-relaxed font-normal"
-          >
-            Developing state-of-the-art computer vision models, medical diagnostics hardware, and automated manufacturing pipelines for industry and academia.
-          </p>
+            {/* Mobile stacked triptych background */}
+            <div className="md:hidden grid grid-cols-3 absolute inset-0 gap-1 bg-[#0B172A]">
+              <div className="relative h-full overflow-hidden">
+                <Image
+                  src="/images/home/hero-slide-1-left.jpg"
+                  alt="Optical vision array"
+                  fill
+                  priority
+                  sizes="34vw"
+                  className="object-cover"
+                />
+              </div>
+              <div className="relative h-full overflow-hidden">
+                <Image
+                  src="/images/home/hero-slide-1-center.jpg"
+                  alt="Medical fluidics hardware"
+                  fill
+                  priority
+                  sizes="34vw"
+                  className="object-cover"
+                />
+              </div>
+              <div className="relative h-full overflow-hidden">
+                <Image
+                  src="/images/home/hero-slide-1-right.jpg"
+                  alt="Embedded AI circuit board"
+                  fill
+                  priority
+                  sizes="34vw"
+                  className="object-cover"
+                />
+              </div>
+            </div>
 
-          {/* Responsive CTAs (full width on small phones, auto on tablet/desktop) */}
-          <div
-            ref={ctaRef}
-            className="flex flex-col sm:flex-row gap-3 sm:gap-4 pt-2 sm:pt-4"
-          >
-            <button
-              type="button"
-              onClick={() => handleScrollTo("flagship-systems")}
-              className="w-full sm:w-auto inline-flex items-center justify-center border border-[#0D9488] bg-[#0D9488] text-white hover:bg-[#0F766E] px-6 sm:px-8 py-3 sm:py-3.5 font-mono text-xs uppercase tracking-widest transition-all duration-300 rounded-xl cursor-pointer shadow-xs font-semibold text-center"
-            >
-              View Flagship Systems
-            </button>
-            <button
-              type="button"
-              onClick={() => handleScrollTo("store")}
-              className="w-full sm:w-auto inline-flex items-center justify-center border border-slate-300 bg-white hover:border-[#0D9488] hover:text-[#0D9488] px-6 sm:px-8 py-3 sm:py-3.5 font-mono text-xs uppercase tracking-widest text-slate-700 transition-all duration-300 rounded-xl cursor-pointer shadow-xs text-center"
-            >
-              Hardware Store
-            </button>
-            <button
-              type="button"
-              onClick={() => handleScrollTo("patents")}
-              className="w-full sm:w-auto inline-flex items-center justify-center border border-slate-200 bg-slate-50 hover:border-[#B45309] hover:text-[#B45309] px-5 sm:px-6 py-3 sm:py-3.5 font-mono text-xs uppercase tracking-widest text-slate-600 transition-all duration-300 rounded-xl cursor-pointer text-center"
-            >
-              Patents & IP
-            </button>
+            {/* Scrim for crisp centered white typography */}
+            <div className="absolute inset-0 z-30 bg-gradient-to-t from-[#0B172A]/90 via-[#0B172A]/45 to-[#0B172A]/35" />
           </div>
         </div>
-      </div>
 
-      {/* Bottom section with scroll cue */}
-      <div className="w-full max-w-7xl mx-auto px-4 sm:px-8 md:px-12 z-10 flex items-end">
+        {/* ==================== SLIDE 2: Facility Architecture + Diamond Collage ==================== */}
         <div
-          ref={scrollCueRef}
-          onClick={() => handleScrollTo("manifesto")}
-          className="group inline-flex items-center gap-2 sm:gap-3 font-mono text-[9px] sm:text-[10px] uppercase tracking-widest text-slate-500 hover:text-[#0D9488] transition-colors cursor-pointer select-none"
+          className={`absolute inset-0 transition-opacity duration-700 ease-in-out ${
+            activeSlide === 1 ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
+          }`}
+          aria-hidden={activeSlide !== 1}
         >
-          <span className="w-4 h-4 flex items-center justify-center border border-slate-300 group-hover:border-[#0D9488] transition-colors rounded-full text-[9px] font-bold">
-            ↓
-          </span>
-          <span>Scroll to Explore</span>
+          <Image
+            src="/images/home/hero-slide-2-facility.jpg"
+            alt="Modern deep-tech R&D headquarters and cleanroom laboratories"
+            fill
+            sizes="100vw"
+            className="object-cover object-center"
+          />
+          {/* Rich warm-navy atmospheric overlay */}
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0B172A]/88 via-[#13233F]/72 to-[#0B172A]/55" />
+
+          {/* Right-side geometric diamond photo collage (desktop) */}
+          <div className="hidden lg:block absolute right-[-60px] xl:right-[-20px] top-1/2 -translate-y-1/2 w-[430px] h-[520px] pointer-events-none z-20">
+            {/* Decorative amber diamond accent */}
+            <div className="absolute top-[10px] right-[120px] w-28 h-28 rotate-45 bg-[#EA7C14] shadow-xl" />
+            <div className="absolute top-[30px] right-[210px] w-28 h-28 rotate-45 border-2 border-white/50" />
+
+            {/* Primary large diamond photo */}
+            <div className="absolute top-[95px] right-[45px] w-[260px] h-[260px] rotate-45 border-[5px] border-white shadow-2xl overflow-hidden bg-[#0B172A]">
+              <div className="relative w-[142%] h-[142%] -top-[21%] -left-[21%] -rotate-45">
+                <Image
+                  src="/images/home/cap-medtech.jpg"
+                  alt="Medical technology diagnostics bench"
+                  fill
+                  sizes="400px"
+                  className="object-cover"
+                />
+              </div>
+            </div>
+
+            {/* Lower secondary diamond photo */}
+            <div className="absolute bottom-[-10px] right-[115px] w-[190px] h-[190px] rotate-45 border-[5px] border-white shadow-2xl overflow-hidden bg-[#0B172A]">
+              <div className="relative w-[142%] h-[142%] -top-[21%] -left-[21%] -rotate-45">
+                <Image
+                  src="/images/home/hero-slide-1-right.jpg"
+                  alt="Embedded AI hardware sensor"
+                  fill
+                  sizes="300px"
+                  className="object-cover"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ==================== SLIDE 3: Minimalist Studio Hardware Showcase ==================== */}
+        <div
+          className={`absolute inset-0 transition-opacity duration-700 ease-in-out ${
+            activeSlide === 2 ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
+          }`}
+          aria-hidden={activeSlide !== 2}
+        >
+          <Image
+            src="/images/home/hero-slide-3-hardware-studio.jpg"
+            alt="Precision medical valves, optical lenses, and edge-AI enclosures"
+            fill
+            sizes="100vw"
+            className="object-cover object-center"
+          />
+          {/* Subtle central navy radial scrim so centered white typography pops cleanly */}
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(11,23,42,0.82)_0%,rgba(11,23,42,0.52)_55%,rgba(11,23,42,0.28)_100%)]" />
+        </div>
+
+        {/* ==================== SHARED FOREGROUND HERO COPY ==================== */}
+        <div className="relative z-40 h-full w-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 flex flex-col items-center justify-center text-center">
+          <div className="max-w-4xl space-y-5 sm:space-y-6">
+            {/* Eyebrow badge */}
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/25 text-white font-mono text-[10px] sm:text-xs uppercase tracking-[0.16em] font-semibold">
+              <span className="w-2 h-2 rounded-full bg-[#EA7C14] animate-pulse" />
+              <span>{eyebrow}</span>
+            </div>
+
+            {/* Corporate Headline */}
+            <h1 className="font-display text-3xl sm:text-5xl md:text-6xl lg:text-[64px] font-bold tracking-tight text-white leading-[1.08] uppercase drop-shadow-md">
+              <span className="block">{titleLine1}</span>
+              <span className="block text-[#EA7C14] mt-1">{titleLine2}</span>
+            </h1>
+
+            {/* Description */}
+            <p className="font-sans text-slate-100 text-sm sm:text-base md:text-lg max-w-2xl mx-auto leading-relaxed drop-shadow-sm">
+              {description}
+            </p>
+
+            {/* Corporate CTAs */}
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4 pt-2 sm:pt-3">
+              <button
+                type="button"
+                onClick={() => handleScrollTo("flagship-systems")}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#EA7C14] hover:bg-[#D96B08] text-white px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer shadow-lg"
+              >
+                {primaryCtaText}
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleScrollTo("store")}
+                className="w-full sm:w-auto inline-flex items-center justify-center bg-[#0D9488] hover:bg-[#0F766E] text-white px-7 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer shadow-lg"
+              >
+                Hardware Store
+              </button>
+              <button
+                type="button"
+                onClick={() => handleScrollTo("patents")}
+                className="w-full sm:w-auto inline-flex items-center justify-center border border-white/60 bg-white/10 hover:bg-white hover:text-[#0B172A] backdrop-blur-sm text-white px-6 py-3.5 font-sans text-xs sm:text-sm font-semibold tracking-wide transition-all duration-200 rounded-md cursor-pointer"
+              >
+                {secondaryCtaText}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* ==================== CAROUSEL CONTROLS ==================== */}
+        <button
+          type="button"
+          onClick={prevSlide}
+          aria-label="Previous hero slide"
+          className="hidden sm:flex absolute left-4 lg:left-6 top-1/2 -translate-y-1/2 z-40 h-11 w-11 items-center justify-center rounded-full bg-[#0B172A]/45 hover:bg-[#EA7C14] border border-white/25 text-white backdrop-blur-sm transition-colors cursor-pointer"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={nextSlide}
+          aria-label="Next hero slide"
+          className="hidden sm:flex absolute right-4 lg:right-6 top-1/2 -translate-y-1/2 z-40 h-11 w-11 items-center justify-center rounded-full bg-[#0B172A]/45 hover:bg-[#EA7C14] border border-white/25 text-white backdrop-blur-sm transition-colors cursor-pointer"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+
+        {/* Bottom Progress Indicator Pills */}
+        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5">
+          {[0, 1, 2].map((index) => (
+            <button
+              key={index}
+              type="button"
+              onClick={() => setActiveSlide(index)}
+              aria-label={`Show slide ${index + 1}`}
+              className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                activeSlide === index
+                  ? "w-10 bg-[#EA7C14]"
+                  : "w-2.5 bg-white/50 hover:bg-white/80"
+              }`}
+            />
+          ))}
         </div>
       </div>
     </section>

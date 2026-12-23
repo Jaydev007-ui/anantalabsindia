@@ -1,45 +1,31 @@
 "use client";
 
-import { useState } from "react";
 import Navbar from "@/components/ui/Navbar";
-import BackgroundParticles from "@/components/ui/BackgroundParticles";
-import LoadingScreen from "@/components/ui/LoadingScreen";
-import BackToTop from "@/components/ui/BackToTop";
-import UnifyEngine from "@/components/ui/UnifyEngine";
+import PageHeroBanner from "@/components/ui/PageHeroBanner";
 import Products from "@/components/sections/Products";
 import Footer from "@/components/ui/Footer";
+import BackToTop from "@/components/ui/BackToTop";
 
 export default function ProductsPage() {
-  const [loading, setLoading] = useState(true);
-
   return (
-    <>
-      {/* Premium Loading Preloader */}
-      <LoadingScreen onComplete={() => setLoading(false)} />
+    <div className="relative min-h-screen bg-white text-[#0F172A] selection:bg-[#0D9488]/20 selection:text-[#0F172A]">
+      <Navbar />
 
-      {!loading && (
-        <div className="relative min-h-screen bg-background text-primary selection:bg-primary/20 selection:text-white">
-          {/* Futuristic Interactive Backdrop */}
-          <BackgroundParticles />
-          
-          {/* Core Sticky Navbar */}
-          <Navbar />
+      <main>
+        <PageHeroBanner
+          eyebrow="Commercial Medical & R&D Hardware"
+          title="Flagship"
+          highlight="Products"
+          subtitle="Laboratory-grade fluidics preservation and precision engineering systems built in Vadodara, India."
+          imageSrc="/images/home/hero-slide-3-hardware-studio.jpg"
+          imageAlt="Precision medical valves, optical lenses, and edge-AI enclosures"
+          breadcrumbs={[{ label: "Home", href: "/" }, { label: "Products" }]}
+        />
+        <Products />
+      </main>
 
-          {/* Dedicated Products Page Content */}
-          <main className="pt-20">
-            <Products />
-          </main>
-
-          {/* Unified Footer with Newsletter */}
-          <Footer />
-
-          {/* Floating Back To Top Indicator */}
-          <BackToTop />
-
-          {/* Unify Content Protection Engine */}
-          <UnifyEngine />
-        </div>
-      )}
-    </>
+      <Footer />
+      <BackToTop />
+    </div>
   );
 }
