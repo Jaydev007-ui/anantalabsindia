@@ -192,7 +192,6 @@ export const INITIAL_SITE_CONTENT: SiteContentData = {
     specs: [
       { label: "BASE LOCATION", value: "VADODARA, GUJARAT, IN" },
       { label: "FOCUS AREAS", value: "AI, CV, MED-TECH, MANUFACTURING" },
-      { label: "ACADEMIC ALIGNMENT", value: "PARUL UNIVERSITY CO-AUTHORSHIP" },
       { label: "INTELLECTUAL PROPERTY", value: "ACTIVE INDIAN & INTERNATIONAL FILINGS" },
       { label: "DEPLOYMENT MODEL", value: "EDGE EMBEDDED & INDUSTRIAL HARDWARE" },
     ],

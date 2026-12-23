@@ -117,23 +117,32 @@ export default function Manifesto() {
             </div>
 
             {/* Compact Specification Grid */}
-            {manifestoData?.specs && manifestoData.specs.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
-                {manifestoData.specs.map((spec, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-lg border border-slate-200 bg-[#F4F7FA] px-3.5 py-2.5"
-                  >
-                    <span className="block font-mono text-[9px] tracking-wider text-[#0D9488] uppercase font-bold">
-                      {spec.label}
-                    </span>
-                    <span className="block font-sans text-[11px] font-semibold text-[#0B172A] mt-0.5 leading-snug">
-                      {spec.value}
-                    </span>
+            {(() => {
+              const filteredSpecs = (manifestoData?.specs || []).filter(
+                (spec) =>
+                  !/academic alignment/i.test(spec.label) &&
+                  !/parul university/i.test(spec.value)
+              );
+              return (
+                filteredSpecs.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    {filteredSpecs.map((spec, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border border-slate-200 bg-[#F4F7FA] px-3.5 py-2.5"
+                      >
+                        <span className="block font-mono text-[9px] tracking-wider text-[#0D9488] uppercase font-bold">
+                          {spec.label}
+                        </span>
+                        <span className="block font-sans text-[11px] font-semibold text-[#0B172A] mt-0.5 leading-snug">
+                          {spec.value}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
+                )
+              );
+            })()}
 
             {/* CTA */}
             <div className="pt-2">
