@@ -56,6 +56,15 @@ import {
   countReadableWords,
   stripDuplicateContinuationPreamble,
 } from "@/lib/chetakChunker";
+import {
+  BlockAuditResult,
+  ParsedDocBlock,
+  PlagiarismAuditReport,
+  computeDocumentPlagiarismReport,
+  groupProseBlocksIntoBatches,
+  parseDocumentBlocks,
+  reassembleDocumentBlocks,
+} from "@/lib/chetakPlagiarismEngine";
 
 type ChatMode = "general" | "research" | "find_journal";
 type ChetakModelTier = "chetak-go" | "chetak-1.1" | "chetak-1.2-low" | "chetak-1.2-medium" | "chetak-1.2-high";
@@ -242,6 +251,22 @@ export default function ChetakChatInterface() {
   const [canvasMsgId, setCanvasMsgId] = useState<string | null>(null);
   const [canvasProgressLabel, setCanvasProgressLabel] = useState<string | null>(null);
   const [uploadingCanvasFile, setUploadingCanvasFile] = useState(false);
+  const [isRemovingPlagiarism, setIsRemovingPlagiarism] = useState(false);
+  const [canvasSourceFile, setCanvasSourceFile] = useState<{
+    file: File;
+    name: string;
+    kind: "docx" | "pdf" | "other";
+    tableCount: number;
+    imageCount: number;
+    equationCount: number;
+    docxProseParagraphs?: Array<{ id: string; text: string }>;
+    docxPreviewBlocks?: ParsedDocBlock[];
+    inlineXmlDisplayMap?: Record<string, string>;
+  } | null>(null);
+  const [canvasDocxRewrittenMap, setCanvasDocxRewrittenMap] = useState<Record<string, string> | null>(null);
+  const [canvasDocxManualEdited, setCanvasDocxManualEdited] = useState(false);
+  const [canvasPlagiarismReport, setCanvasPlagiarismReport] = useState<PlagiarismAuditReport | null>(null);
+  const [canvasPrePlagiarismSnapshot, setCanvasPrePlagiarismSnapshot] = useState<string | null>(null);
   const [researchFindings, setResearchFindings] = useState<Array<{ name: string; content: string; pages: number }>>([]);
   const [extractingFindings, setExtractingFindings] = useState(false);
   const [isChetakSubdomain, setIsChetakSubdomain] = useState(false);
@@ -622,12 +647,41 @@ export default function ChetakChatInterface() {
     }
   };
 
-  const handleUploadToCanvas = async (file: File) => {
-    if (!file || uploadingCanvasFile || isStreaming || humanizingId) return;
+  const replaceInlineXmlTokensForDisplay = (
+    blockId: string,
+    text: string,
+    displayMap?: Record<string, string>
+  ): string => {
+    if (!text.includes("⟦X")) return text;
+    return text.replace(/⟦X\d+⟧/g, (tok) => displayMap?.[`${blockId}:${tok}`] ?? "");
+  };
+
+  const canUseChetak12 = Boolean(
+    authUsage?.allowsChetak12 ||
+      authUser?.allowsChetak12 ||
+      authUsage?.unlimited ||
+      authUser?.unlimited
+  );
+
+  const handleUploadToCanvas = async (
+    file: File,
+    options?: { autoRemovePlagiarism?: boolean }
+  ) => {
+    if (!authUser) {
+      setAuthModalMode("login");
+      return;
+    }
+    if (!file || uploadingCanvasFile || isStreaming || humanizingId || isRemovingPlagiarism) return;
     setUploadingCanvasFile(true);
     setCanvasOpen(true);
     setSidebarOpen(false);
-    setCanvasProgressLabel(`Extracting "${file.name}" (up to 100 pages with figures & tables)...`);
+    setCanvasPlagiarismReport(null);
+    setCanvasDocxRewrittenMap(null);
+    setCanvasDocxManualEdited(false);
+    setCanvasPrePlagiarismSnapshot(null);
+    setCanvasProgressLabel(
+      `Extracting "${file.name}" (locking diagrams, tables & equations)...`
+    );
     try {
       const formData = new FormData();
       formData.append("file", file);
@@ -636,11 +690,16 @@ export default function ChetakChatInterface() {
         body: formData,
       });
       const data = await res.json();
+      if (res.status === 401 || data?.code === "AUTH_REQUIRED") {
+        setAuthModalMode("login");
+        return;
+      }
       if (!res.ok || !data?.text) {
         alert(data?.error || "Could not extract text & figures from this document.");
         return;
       }
-      const cleanTitle = String(data.name || file.name).replace(/\.[^.]+$/, "") || "Uploaded Manuscript";
+      const cleanTitle =
+        String(data.name || file.name).replace(/\.[^.]+$/, "") || "Uploaded Manuscript";
       setCanvasTitle(cleanTitle);
       setCanvasMsgId(null);
       const canvasBody =
@@ -648,12 +707,286 @@ export default function ChetakChatInterface() {
           ? `![${cleanTitle}](${data.imageDataUri})\n\n${String(data.text)}`
           : String(data.text);
       setCanvasContent(canvasBody);
+
+      const lowerName = String(data.name || file.name).toLowerCase();
+      const detectedKind: "docx" | "pdf" | "other" =
+        data.fileKind === "docx" || lowerName.endsWith(".docx")
+          ? "docx"
+          : data.fileKind === "pdf" || lowerName.endsWith(".pdf")
+          ? "pdf"
+          : "other";
+
+      const loadedSource = {
+        file,
+        name: String(data.name || file.name),
+        kind: detectedKind,
+        tableCount: Number(data.tableCount) || 0,
+        imageCount: Number(data.imageCount) || 0,
+        equationCount: Number(data.equationCount) || 0,
+        docxProseParagraphs: Array.isArray(data.docxProseParagraphs)
+          ? (data.docxProseParagraphs as Array<{ id: string; text: string }>)
+          : undefined,
+        docxPreviewBlocks: Array.isArray(data.docxPreviewBlocks)
+          ? (data.docxPreviewBlocks as ParsedDocBlock[])
+          : undefined,
+        inlineXmlDisplayMap:
+          data.inlineXmlDisplayMap && typeof data.inlineXmlDisplayMap === "object"
+            ? (data.inlineXmlDisplayMap as Record<string, string>)
+            : undefined,
+      };
+      setCanvasSourceFile(loadedSource);
+
+      if (options?.autoRemovePlagiarism) {
+        setUploadingCanvasFile(false);
+        setCanvasProgressLabel(null);
+        await handleRemovePlagiarismOnCanvas({
+          content: canvasBody,
+          title: cleanTitle,
+          sourceFile: loadedSource,
+        });
+        return;
+      }
     } catch {
       alert("Failed to upload and parse document into Canvas.");
     } finally {
       setUploadingCanvasFile(false);
       setCanvasProgressLabel(null);
     }
+  };
+
+  const handleRemovePlagiarismOnCanvas = async (override?: {
+    content: string;
+    title: string;
+    sourceFile: typeof canvasSourceFile;
+  }) => {
+    if (!authUser) {
+      setAuthModalMode("login");
+      return;
+    }
+    if (!canUseChetak12) {
+      setPricingModalOpen(true);
+      return;
+    }
+    if (isStreaming || humanizingId || isRemovingPlagiarism) return;
+
+    const targetContent = override ? override.content : canvasContent;
+    const targetSource = override ? override.sourceFile : canvasSourceFile;
+    if (!targetContent.trim()) return;
+
+    const effectivePlagTier = modelTier.startsWith("chetak-1.2")
+      ? modelTier
+      : "chetak-1.2-medium";
+
+    setCanvasPrePlagiarismSnapshot(targetContent);
+    setCanvasPlagiarismReport(null);
+    setCanvasDocxManualEdited(false);
+    setIsRemovingPlagiarism(true);
+
+    const controller = new AbortController();
+    canvasWorkAbortRef.current = controller;
+
+    try {
+      const isDocxLossless = Boolean(
+        targetSource?.kind === "docx" &&
+          targetSource.docxProseParagraphs &&
+          targetSource.docxProseParagraphs.length > 0 &&
+          targetSource.docxPreviewBlocks &&
+          targetSource.docxPreviewBlocks.length > 0
+      );
+
+      let mode: "docx_lossless" | "pdf_vault" | "canvas_vault" = "canvas_vault";
+      let proseItems: Array<{ id: string; text: string }> = [];
+      let blocksForPreview: ParsedDocBlock[] = [];
+      let tablesLocked = 0;
+      let diagramsLocked = 0;
+      let imagesLocked = 0;
+      let equationsLocked = 0;
+      let referencesLocked = 0;
+
+      if (isDocxLossless && targetSource?.docxProseParagraphs && targetSource?.docxPreviewBlocks) {
+        mode = "docx_lossless";
+        proseItems = targetSource.docxProseParagraphs;
+        blocksForPreview = targetSource.docxPreviewBlocks;
+        tablesLocked = targetSource.tableCount;
+        imagesLocked = targetSource.imageCount;
+        equationsLocked = targetSource.equationCount;
+        referencesLocked = blocksForPreview.filter(
+          (b) => b.kind === "locked" && b.category === "references"
+        ).length;
+        diagramsLocked = blocksForPreview.filter(
+          (b) => b.kind === "locked" && b.category === "diagram"
+        ).length;
+      } else {
+        mode = targetSource?.kind === "pdf" ? "pdf_vault" : "canvas_vault";
+        const parsed = parseDocumentBlocks(targetContent);
+        blocksForPreview = parsed.blocks;
+        proseItems = parsed.blocks
+          .filter((b): b is { kind: "prose"; id: string; raw: string } => b.kind === "prose")
+          .map((b) => ({ id: b.id, text: b.raw }));
+        tablesLocked = parsed.stats.tables;
+        diagramsLocked = parsed.stats.diagrams;
+        imagesLocked = Math.max(parsed.stats.images, targetSource?.imageCount ?? 0);
+        equationsLocked = parsed.stats.equations;
+        referencesLocked = parsed.stats.references;
+      }
+
+      if (proseItems.length === 0) {
+        alert("No eligible prose paragraphs found to rewrite — all sections are protected tables, diagrams, equations, or references.");
+        return;
+      }
+
+      const batches = groupProseBlocksIntoBatches(proseItems, 950, 10);
+      const xmlRewrittenMap: Record<string, string> = {};
+      const displayRewrittenMap: Record<string, string> = {};
+      const allAudits: BlockAuditResult[] = [];
+      let totalSecondPass = 0;
+      let totalFallbacks = 0;
+
+      for (let b = 0; b < batches.length; b++) {
+        if (controller.signal.aborted) break;
+        const batch = batches[b];
+        setCanvasProgressLabel(
+          `Chetak 1.2 removing plagiarism — Batch ${b + 1} of ${batches.length} (${tablesLocked} tables & ${diagramsLocked + imagesLocked} diagrams locked)…`
+        );
+
+        const res = await fetch("/api/chetak/plagiarism", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          signal: controller.signal,
+          body: JSON.stringify({
+            blocks: batch,
+            batchIndex: b,
+            model_tier: effectivePlagTier,
+          }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 || data?.code === "AUTH_REQUIRED") {
+          setAuthModalMode("login");
+          return;
+        }
+        if (res.status === 403 || data?.code === "PLAN_UPGRADE_REQUIRED") {
+          setPricingModalOpen(true);
+          return;
+        }
+        if (res.status === 429 || data?.code === "USAGE_LIMIT_REACHED") {
+          setUsageLimitModal(
+            data?.error || "Chetak usage limit reached. Please wait a moment or upgrade your plan."
+          );
+          break;
+        }
+        if (!res.ok) {
+          alert(data?.error || `Batch ${b + 1} could not be processed. Preserving original text for safety.`);
+          for (const item of batch) {
+            totalFallbacks += 1;
+            xmlRewrittenMap[item.id] = item.text;
+            displayRewrittenMap[item.id] = isDocxLossless
+              ? replaceInlineXmlTokensForDisplay(item.id, item.text, targetSource?.inlineXmlDisplayMap)
+              : item.text;
+          }
+          continue;
+        }
+
+        if (data?.usage) {
+          setAuthUsage(data.usage as ChetakUsageInfo);
+        }
+        totalSecondPass += Number(data?.secondPassCount) || 0;
+        totalFallbacks += Number(data?.fallbackOriginalCount) || 0;
+
+        const batchMap = (data?.rewrittenMap || {}) as Record<string, string>;
+        const batchAudits = Array.isArray(data?.blockAudits)
+          ? (data.blockAudits as BlockAuditResult[])
+          : [];
+        allAudits.push(...batchAudits);
+
+        for (const item of batch) {
+          const rewritten = batchMap[item.id] || item.text;
+          xmlRewrittenMap[item.id] = rewritten;
+          displayRewrittenMap[item.id] = isDocxLossless
+            ? replaceInlineXmlTokensForDisplay(item.id, rewritten, targetSource?.inlineXmlDisplayMap)
+            : rewritten;
+        }
+
+        const updatedPreview = reassembleDocumentBlocks(blocksForPreview, displayRewrittenMap);
+        setCanvasContent(updatedPreview);
+      }
+
+      if (allAudits.length > 0) {
+        if (isDocxLossless) {
+          setCanvasDocxRewrittenMap(xmlRewrittenMap);
+        }
+        const report = computeDocumentPlagiarismReport({
+          mode,
+          audits: allAudits,
+          secondPassBlocks: totalSecondPass,
+          fallbackOriginalBlocks: totalFallbacks,
+          tablesLocked,
+          diagramsLocked,
+          imagesLocked,
+          equationsLocked,
+          referencesLocked,
+        });
+        setCanvasPlagiarismReport(report);
+      }
+      refreshAuthStatus();
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        alert("Plagiarism removal was interrupted. Any completed sections are preserved in Canvas.");
+      }
+    } finally {
+      setIsRemovingPlagiarism(false);
+      setCanvasProgressLabel(null);
+      canvasWorkAbortRef.current = null;
+    }
+  };
+
+  const handleCanvasExport = async (
+    exportTitle: string,
+    exportContent: string,
+    fmt: "docx" | "pdf" | "tex" | "md"
+  ) => {
+    if (
+      fmt === "docx" &&
+      canvasSourceFile?.kind === "docx" &&
+      canvasDocxRewrittenMap &&
+      !canvasDocxManualEdited
+    ) {
+      setExportingFormat("docx");
+      try {
+        const fd = new FormData();
+        fd.append("file", canvasSourceFile.file);
+        fd.append("rewrittenMap", JSON.stringify(canvasDocxRewrittenMap));
+        fd.append("title", exportTitle || canvasSourceFile.name);
+        const res = await fetch("/api/chetak/plagiarism/export-docx", {
+          method: "POST",
+          credentials: "include",
+          body: fd,
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const safeName =
+            (exportTitle || canvasSourceFile.name)
+              .replace(/\.[^.]+$/, "")
+              .replace(/[^a-zA-Z0-9_-]+/g, "_")
+              .slice(0, 60) || "Manuscript";
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${safeName}_plagiarism_free.docx`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          return;
+        }
+      } catch {
+        // Safe fallback to standard export below
+      } finally {
+        setExportingFormat(null);
+      }
+    }
+    await triggerDocumentExport(exportTitle, exportContent, fmt);
   };
 
   const rasterizeMarkdownSvgsToPngs = async (
@@ -3119,12 +3452,48 @@ export default function ChetakChatInterface() {
         content={canvasContent}
         isStreaming={isStreaming}
         isHumanizing={humanizingId === "canvas"}
+        isRemovingPlagiarism={isRemovingPlagiarism}
         isUploadingToCanvas={uploadingCanvasFile}
+        canUseChetak12={canUseChetak12}
+        sourceDocMeta={
+          canvasSourceFile
+            ? {
+                fileName: canvasSourceFile.name,
+                kind: canvasSourceFile.kind,
+                tableCount: canvasSourceFile.tableCount,
+                imageCount: canvasSourceFile.imageCount,
+                docxLosslessReady: Boolean(
+                  canvasSourceFile.kind === "docx" &&
+                    canvasSourceFile.docxProseParagraphs &&
+                    canvasSourceFile.docxProseParagraphs.length > 0 &&
+                    !canvasDocxManualEdited
+                ),
+              }
+            : null
+        }
+        plagiarismReport={canvasPlagiarismReport}
+        canRestoreOriginal={Boolean(canvasPrePlagiarismSnapshot)}
         progressLabel={canvasProgressLabel}
         onStopProgress={handleStopStreaming}
-        onUploadToCanvas={handleUploadToCanvas}
+        onUploadToCanvas={(file) => handleUploadToCanvas(file)}
+        onUploadForPlagiarism={(file) =>
+          handleUploadToCanvas(file, { autoRemovePlagiarism: true })
+        }
+        onRemovePlagiarism={() => handleRemovePlagiarismOnCanvas()}
+        onRestoreOriginal={() => {
+          if (canvasPrePlagiarismSnapshot !== null) {
+            setCanvasContent(canvasPrePlagiarismSnapshot);
+            setCanvasPlagiarismReport(null);
+            setCanvasDocxRewrittenMap(null);
+            setCanvasDocxManualEdited(false);
+            setCanvasPrePlagiarismSnapshot(null);
+          }
+        }}
         onChangeContent={(next) => {
           setCanvasContent(next);
+          if (canvasSourceFile?.kind === "docx") {
+            setCanvasDocxManualEdited(true);
+          }
           if (canvasMsgId && activeSession) {
             setSessions((prev) =>
               prev.map((s) =>
@@ -3141,7 +3510,7 @@ export default function ChetakChatInterface() {
           }
         }}
         onClose={() => setCanvasOpen(false)}
-        onExport={(t, c, fmt) => triggerDocumentExport(t, c, fmt)}
+        onExport={(t, c, fmt) => handleCanvasExport(t, c, fmt)}
         onHumanizeCanvas={() => handleHumanizeContent("canvas", canvasContent, true)}
       />
 

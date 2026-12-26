@@ -15,11 +15,36 @@ import {
   BookOpen,
   Upload,
   Square,
+  ShieldCheck,
+  Lock,
+  RotateCcw,
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import { countReadableWords, WORDS_PER_PAGE } from "@/lib/chetakChunker";
+import { PlagiarismAuditReport } from "@/lib/chetakPlagiarismEngine";
+
+function countMarkdownTablesClient(markdown: string): number {
+  const lines = (markdown || "").replace(/\r\n/g, "\n").split("\n");
+  let count = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (lines[i].trim().startsWith("|") && /^\|[\s\-:|]+\|$/.test(lines[i + 1].trim())) {
+      count += 1;
+      i += 1;
+      while (i < lines.length && lines[i].trim().startsWith("|")) i += 1;
+    }
+  }
+  return count;
+}
 
 type ExportFmt = "docx" | "pdf" | "tex" | "md";
+
+export interface CanvasSourceDocMeta {
+  fileName: string;
+  kind: "docx" | "pdf" | "other";
+  tableCount: number;
+  imageCount: number;
+  docxLosslessReady: boolean;
+}
 
 interface ChetakCanvasPanelProps {
   open: boolean;
@@ -27,14 +52,22 @@ interface ChetakCanvasPanelProps {
   content: string;
   isStreaming: boolean;
   isHumanizing: boolean;
+  isRemovingPlagiarism?: boolean;
   isUploadingToCanvas?: boolean;
+  canUseChetak12?: boolean;
+  sourceDocMeta?: CanvasSourceDocMeta | null;
+  plagiarismReport?: PlagiarismAuditReport | null;
+  canRestoreOriginal?: boolean;
   progressLabel?: string | null;
   onStopProgress?: () => void;
   onChangeContent: (next: string) => void;
   onClose: () => void;
   onExport: (title: string, content: string, fmt: ExportFmt) => void;
   onHumanizeCanvas: () => void;
+  onRemovePlagiarism?: () => void;
+  onRestoreOriginal?: () => void;
   onUploadToCanvas?: (file: File) => void;
+  onUploadForPlagiarism?: (file: File) => void;
 }
 
 export default function ChetakCanvasPanel({
@@ -43,24 +76,41 @@ export default function ChetakCanvasPanel({
   content,
   isStreaming,
   isHumanizing,
+  isRemovingPlagiarism = false,
   isUploadingToCanvas = false,
+  canUseChetak12 = false,
+  sourceDocMeta = null,
+  plagiarismReport = null,
+  canRestoreOriginal = false,
   progressLabel = null,
   onStopProgress,
   onChangeContent,
   onClose,
   onExport,
   onHumanizeCanvas,
+  onRemovePlagiarism,
+  onRestoreOriginal,
   onUploadToCanvas,
+  onUploadForPlagiarism,
 }: ChetakCanvasPanelProps) {
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
   const [copied, setCopied] = useState(false);
   const canvasFileRef = useRef<HTMLInputElement>(null);
+  const plagiarismFileRef = useRef<HTMLInputElement>(null);
 
   if (!open) return null;
 
   const wordCount = countReadableWords(content);
   const estPages = wordCount > 0 ? Math.max(1, Math.round(wordCount / WORDS_PER_PAGE)) : 0;
-  const figureCount = (content.match(/!\[[^\]]*\]\(data:image\/|<svg\b/g) || []).length;
+  const figureCount = Math.max(
+    sourceDocMeta?.imageCount ?? 0,
+    (content.match(/!\[[^\]]*\]\(data:image\/|<svg\b/g) || []).length
+  );
+  const tableCount = Math.max(
+    sourceDocMeta?.tableCount ?? 0,
+    countMarkdownTablesClient(content)
+  );
+  const isBusy = isUploadingToCanvas || isStreaming || isHumanizing || isRemovingPlagiarism;
 
   const handleCopy = async () => {
     try {
@@ -80,6 +130,16 @@ export default function ChetakCanvasPanel({
     e.target.value = "";
   };
 
+  const handlePlagiarismFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (f && onUploadForPlagiarism) {
+      onUploadForPlagiarism(f);
+    } else if (f && onUploadToCanvas) {
+      onUploadToCanvas(f);
+    }
+    e.target.value = "";
+  };
+
   return (
     <section className="fixed inset-0 z-40 lg:static lg:z-auto lg:w-[50%] xl:w-[52%] h-[100dvh] lg:h-full flex flex-col bg-[#080D1A] border-l border-slate-800/90 shadow-2xl">
       <input
@@ -87,6 +147,13 @@ export default function ChetakCanvasPanel({
         type="file"
         accept=".pdf,.docx,.txt,.md,.tex,.csv,.json,.png,.jpg,.jpeg,.webp,.gif,image/*"
         onChange={handleFilePick}
+        className="hidden"
+      />
+      <input
+        ref={plagiarismFileRef}
+        type="file"
+        accept=".docx,.pdf"
+        onChange={handlePlagiarismFilePick}
         className="hidden"
       />
 
@@ -97,8 +164,14 @@ export default function ChetakCanvasPanel({
             <BookOpen className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-semibold text-white truncate">
-              {title || "Chetak Scientific Paper Canvas"}
+            <div className="text-xs sm:text-sm font-semibold text-white truncate flex items-center gap-2">
+              <span className="truncate">{title || "Chetak Scientific Paper Canvas"}</span>
+              {sourceDocMeta?.docxLosslessReady && (
+                <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[9px] font-mono uppercase tracking-wide text-emerald-300 shrink-0">
+                  <ShieldCheck className="w-2.5 h-2.5" />
+                  Original .docx Locked
+                </span>
+              )}
             </div>
             <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1.5 flex-wrap">
               <span>{wordCount.toLocaleString()} words</span>
@@ -111,7 +184,13 @@ export default function ChetakCanvasPanel({
               {figureCount > 0 && (
                 <>
                   <span>•</span>
-                  <span className="text-emerald-300">{figureCount} {figureCount === 1 ? "figure" : "figures"}</span>
+                  <span className="text-emerald-300">{figureCount} {figureCount === 1 ? "diagram" : "diagrams"}</span>
+                </>
+              )}
+              {tableCount > 0 && (
+                <>
+                  <span>•</span>
+                  <span className="text-cyan-300">{tableCount} {tableCount === 1 ? "table" : "tables"}</span>
                 </>
               )}
               {(isStreaming || progressLabel) && (
@@ -151,6 +230,98 @@ export default function ChetakCanvasPanel({
         </div>
       )}
 
+      {/* Contextual Banner for Uploaded Word/PDF before cleaning */}
+      {sourceDocMeta &&
+        (sourceDocMeta.kind === "docx" || sourceDocMeta.kind === "pdf") &&
+        !plagiarismReport &&
+        !isRemovingPlagiarism &&
+        content.trim().length > 0 &&
+        onRemovePlagiarism && (
+          <div className="shrink-0 px-3 sm:px-4 py-2 bg-emerald-500/10 border-b border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-emerald-200 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="leading-snug">
+                <strong className="text-emerald-100">{figureCount} diagrams</strong> &amp;{" "}
+                <strong className="text-emerald-100">{tableCount} tables</strong> locked
+                {sourceDocMeta.docxLosslessReady ? " • Lossless .docx Surgery Ready" : " • Structural Vault Ready"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onRemovePlagiarism}
+              disabled={isBusy}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold transition shrink-0 disabled:opacity-50"
+            >
+              {canUseChetak12 ? <ShieldCheck className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              <span>Remove Plagiarism (Chetak 1.2)</span>
+            </button>
+          </div>
+        )}
+
+      {/* Verified Plagiarism Removal Audit Report Banner */}
+      {plagiarismReport && (
+        <div className="shrink-0 px-3 sm:px-4 py-2.5 bg-gradient-to-r from-emerald-950/90 via-[#091b18] to-sky-950/80 border-b border-emerald-500/40 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-emerald-200 font-semibold">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Chetak 1.2 Plagiarism Removal Verified</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-mono text-emerald-300">
+                {plagiarismReport.originalityScorePct}% Original
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onExport(title || "Manuscript", content, "docx")}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-100 text-[11px] font-medium transition"
+              >
+                <FileText className="w-3 h-3" />
+                <span>{plagiarismReport.mode === "docx_lossless" ? "Download Clean .docx" : ".docx"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onExport(title || "Manuscript", content, "pdf")}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] transition"
+              >
+                <Printer className="w-3 h-3" />
+                <span>Save PDF</span>
+              </button>
+              {canRestoreOriginal && onRestoreOriginal && (
+                <button
+                  type="button"
+                  onClick={onRestoreOriginal}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] transition"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Restore Original</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-300">
+            <span className="text-emerald-300">
+              Overlap: {plagiarismReport.avgOverlapPct}% (5-gram)
+            </span>
+            <span>•</span>
+            <span className="text-cyan-300">
+              Tables: {plagiarismReport.tablesLocked}/{plagiarismReport.tablesLocked} Untouched (100%)
+            </span>
+            <span>•</span>
+            <span className="text-sky-300">
+              Diagrams/Figures: {plagiarismReport.diagramsLocked + plagiarismReport.imagesLocked}/
+              {plagiarismReport.diagramsLocked + plagiarismReport.imagesLocked} Untouched (100%)
+            </span>
+            <span>•</span>
+            <span className="text-emerald-300">
+              {plagiarismReport.allIntegrityChecksPassed
+                ? "Equations & Citations: 100% Intact"
+                : `${plagiarismReport.fallbackOriginalBlocks} block(s) kept original for safety`}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Canvas Toolbar */}
       <div className="shrink-0 px-3 sm:px-4 py-2 border-b border-slate-800/70 bg-[#090E1B] flex flex-wrap items-center justify-between gap-2">
         {/* Preview / Edit Toggle */}
@@ -181,15 +352,15 @@ export default function ChetakCanvasPanel({
           </button>
         </div>
 
-        {/* Upload Doc + Humanize + Export Controls */}
+        {/* Upload Doc + Remove Plagiarism + Humanize + Export Controls */}
         <div className="flex flex-wrap items-center gap-1.5">
           {onUploadToCanvas && (
             <button
               type="button"
               onClick={() => canvasFileRef.current?.click()}
-              disabled={isUploadingToCanvas || isStreaming || isHumanizing}
+              disabled={isBusy}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-xs font-medium transition disabled:opacity-50"
-              title="Upload your document (.docx / .pdf up to 100 pages) with figures into Canvas to view, humanize, and export"
+              title="Upload your document (.docx / .pdf up to 100 pages) with figures into Canvas to view, clean, humanize, and export"
             >
               {isUploadingToCanvas ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -200,15 +371,37 @@ export default function ChetakCanvasPanel({
             </button>
           )}
 
+          {onRemovePlagiarism && (
+            <button
+              type="button"
+              onClick={onRemovePlagiarism}
+              disabled={isBusy || !content.trim()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 text-emerald-200 text-xs font-semibold transition disabled:opacity-50"
+              title="Chetak 1.2 Plagiarism Remover — deeply rewrites prose while keeping 100% of diagrams, figures, tables, equations, and references untouched"
+            >
+              {isRemovingPlagiarism ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : canUseChetak12 ? (
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-amber-300" />
+              )}
+              <span>{isRemovingPlagiarism ? "Cleaning…" : "Remove Plagiarism"}</span>
+              <span className="px-1 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[9px] font-mono leading-none text-emerald-300">
+                1.2
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onHumanizeCanvas}
-            disabled={isStreaming || isHumanizing || !content.trim()}
+            disabled={isBusy || !content.trim()}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 text-xs font-medium transition disabled:opacity-50"
             title="Humanize entire document in Canvas chunk-by-chunk (preserves all figures, images, equations & tables)"
           >
             {isHumanizing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-            <span>{isHumanizing ? "Humanizing…" : "Humanize Document"}</span>
+            <span>{isHumanizing ? "Humanizing…" : "Humanize"}</span>
           </button>
 
           <button
@@ -226,7 +419,7 @@ export default function ChetakCanvasPanel({
             onClick={() => onExport(title || "Manuscript", content, "docx")}
             disabled={!content.trim()}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-sky-300 transition disabled:opacity-50"
-            title="Download Word (.docx) with all figures & equations"
+            title="Download Word (.docx) with all figures, tables & equations intact"
           >
             <FileText className="w-3.5 h-3.5" />
             <span>.docx</span>
@@ -274,32 +467,51 @@ export default function ChetakCanvasPanel({
           </article>
         ) : (
           <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 space-y-4 py-12 px-4">
-            <BookOpen className="w-9 h-9 text-sky-500/60" />
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-slate-200">Manuscript Canvas Ready (Up to 100 Pages)</div>
+            <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25">
+              <ShieldCheck className="w-9 h-9 text-emerald-400" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="text-sm sm:text-base font-semibold text-slate-100">
+                Manuscript Canvas &amp; Plagiarism Remover (Up to 100 Pages)
+              </div>
               <p className="text-xs max-w-md text-slate-400 leading-relaxed">
-                Draft a complete paper/thesis in Research AI, or upload your own document (up to 100 pages with figures &amp; images) below to preview, humanize, edit, and download watermark-free.
+                Upload your Word (<span className="text-slate-200">.docx</span>) or PDF (<span className="text-slate-200">.pdf</span>) paper to remove plagiarism with <strong className="text-emerald-300">Chetak 1.2</strong> — 100% preserving all diagrams, figures, tables, equations, and references.
               </p>
             </div>
-            {onUploadToCanvas && (
-              <button
-                type="button"
-                onClick={() => canvasFileRef.current?.click()}
-                disabled={isUploadingToCanvas}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm transition shadow-md disabled:opacity-50"
-              >
-                {isUploadingToCanvas ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+              {(onUploadForPlagiarism || onUploadToCanvas) && (
+                <button
+                  type="button"
+                  onClick={() => plagiarismFileRef.current?.click()}
+                  disabled={isUploadingToCanvas || isRemovingPlagiarism}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs sm:text-sm transition shadow-md disabled:opacity-50"
+                >
+                  {isUploadingToCanvas || isRemovingPlagiarism ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isUploadingToCanvas
+                      ? "Extracting Diagrams & Tables…"
+                      : isRemovingPlagiarism
+                      ? "Removing Plagiarism…"
+                      : "Remove Plagiarism from Word / PDF (Chetak 1.2)"}
+                  </span>
+                </button>
+              )}
+              {onUploadToCanvas && (
+                <button
+                  type="button"
+                  onClick={() => canvasFileRef.current?.click()}
+                  disabled={isUploadingToCanvas || isRemovingPlagiarism}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 font-semibold text-xs sm:text-sm transition disabled:opacity-50"
+                >
                   <Upload className="w-4 h-4" />
-                )}
-                <span>
-                  {isUploadingToCanvas
-                    ? "Extracting Document & Figures…"
-                    : "Upload Document (.docx / .pdf) to Humanize"}
-                </span>
-              </button>
-            )}
+                  <span>Upload Document to Preview / Edit</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

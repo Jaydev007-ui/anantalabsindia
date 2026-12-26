@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import zlib from "zlib";
 import { getAuthenticatedUser } from "@/lib/chetakAuth";
+import { extractDocxPreservedStructure } from "@/lib/chetakDocxPreserver";
+import {
+  countMarkdownTables,
+  extractPdfImagesPureNode,
+  extractPdfTextPureNode,
+  injectPdfImagesIntoMarkdown,
+} from "@/lib/chetakPdfExtractor";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -10,321 +16,11 @@ const CHETAK_API_KEY = process.env.ANANTA_API_KEY || "";
 
 // Support up to 100-page manuscripts & theses (~450,000 chars)
 const MAX_EXTRACTED_CHARS = 450_000;
-const MAX_INLINE_IMAGES = 30;
 const MAX_SINGLE_IMAGE_BYTES = 1_800_000;
 
 /**
- * Pure Node.js PDF text extractor (zero external dependencies; works on Vercel & localhost).
- * Decompresses FlateDecode streams with zlib and extracts PDF text operators (Tj / TJ).
- */
-function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: number } {
-  const latin = buffer.toString("latin1");
-  const pageMatches = latin.match(/\/Type\s*\/Page\b/g);
-  const pages = pageMatches ? Math.min(pageMatches.length, 500) : 1;
-
-  const chunks: string[] = [];
-  const decodePdfString = (raw: string): string =>
-    raw
-      .replace(/\\n/g, "\n")
-      .replace(/\\r/g, "\r")
-      .replace(/\\t/g, "\t")
-      .replace(/\\\(/g, "(")
-      .replace(/\\\)/g, ")")
-      .replace(/\\\\/g, "\\")
-      .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
-
-  const extractTextFromStream = (streamStr: string) => {
-    const btRegex = /BT([\s\S]*?)ET/g;
-    let btMatch: RegExpExecArray | null;
-    while ((btMatch = btRegex.exec(streamStr)) !== null) {
-      const block = btMatch[1];
-      const strRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
-      let sMatch: RegExpExecArray | null;
-      const lineParts: string[] = [];
-      while ((sMatch = strRegex.exec(block)) !== null) {
-        const decoded = decodePdfString(sMatch[1]);
-        if (decoded && /[\x20-\x7E\u00A0-\u024F]/.test(decoded)) {
-          lineParts.push(decoded);
-        }
-      }
-      if (lineParts.length > 0) {
-        chunks.push(lineParts.join(""));
-      }
-    }
-  };
-
-  let pos = 0;
-  while (pos < buffer.length) {
-    const streamIdx = buffer.indexOf("stream", pos, "latin1");
-    if (streamIdx === -1) break;
-    let dataStart = streamIdx + 6;
-    if (buffer[dataStart] === 0x0d && buffer[dataStart + 1] === 0x0a) dataStart += 2;
-    else if (buffer[dataStart] === 0x0a || buffer[dataStart] === 0x0d) dataStart += 1;
-
-    const endIdx = buffer.indexOf("endstream", dataStart, "latin1");
-    if (endIdx === -1) break;
-
-    const rawSlice = buffer.subarray(dataStart, endIdx);
-    const dictBefore = buffer.subarray(Math.max(0, streamIdx - 300), streamIdx).toString("latin1");
-
-    if (/\/FlateDecode/.test(dictBefore)) {
-      try {
-        const inflated = zlib.inflateSync(rawSlice).toString("latin1");
-        extractTextFromStream(inflated);
-      } catch {
-        try {
-          const inflatedRaw = zlib.inflateRawSync(rawSlice).toString("latin1");
-          extractTextFromStream(inflatedRaw);
-        } catch {
-          // skip binary/image stream
-        }
-      }
-    } else if (!/\/DCTDecode|\/JPXDecode|\/CCITTFaxDecode/.test(dictBefore)) {
-      extractTextFromStream(rawSlice.toString("latin1"));
-    }
-
-    pos = endIdx + 9;
-  }
-
-  const text = chunks
-    .join("\n")
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\u00A0-\u024F\u0370-\u03FF\u2000-\u22FF]/g, " ")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-
-  return { text, pages };
-}
-
-/**
- * Unzips all entries from a ZIP buffer using the Central Directory (handles Data Descriptors accurately).
- */
-function readZipEntries(buffer: Buffer): Map<string, Buffer> {
-  const entries = new Map<string, Buffer>();
-  let eocdOffset = -1;
-  const minEocd = Math.max(0, buffer.length - 65557);
-  for (let i = buffer.length - 22; i >= minEocd; i--) {
-    if (buffer.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-
-  if (eocdOffset !== -1) {
-    const cdSize = buffer.readUInt32LE(eocdOffset + 12);
-    const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
-    let pos = cdOffset;
-    const cdEnd = Math.min(buffer.length, cdOffset + cdSize);
-
-    while (pos + 46 <= cdEnd && buffer.readUInt32LE(pos) === 0x02014b50) {
-      const compressionMethod = buffer.readUInt16LE(pos + 10);
-      const compressedSize = buffer.readUInt32LE(pos + 20);
-      const nameLen = buffer.readUInt16LE(pos + 28);
-      const extraLen = buffer.readUInt16LE(pos + 30);
-      const commentLen = buffer.readUInt16LE(pos + 32);
-      const localHeaderOffset = buffer.readUInt32LE(pos + 42);
-      const fileName = buffer.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
-
-      if (localHeaderOffset + 30 <= buffer.length && buffer.readUInt32LE(localHeaderOffset) === 0x04034b50) {
-        const lNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
-        const lExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
-        const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
-        const dataEnd = Math.min(buffer.length, dataStart + compressedSize);
-        if (compressedSize > 0 && dataEnd > dataStart) {
-          try {
-            const slice = buffer.subarray(dataStart, dataEnd);
-            const raw = compressionMethod === 8 ? zlib.inflateRawSync(slice) : slice;
-            entries.set(fileName, raw);
-          } catch {
-            // ignore corrupted entry
-          }
-        }
-      }
-      pos += 46 + nameLen + extraLen + commentLen;
-    }
-    return entries;
-  }
-
-  let offset = 0;
-  while (offset + 30 < buffer.length) {
-    if (buffer.readUInt32LE(offset) !== 0x04034b50) {
-      offset++;
-      continue;
-    }
-    const compressionMethod = buffer.readUInt16LE(offset + 8);
-    const compressedSize = buffer.readUInt32LE(offset + 18);
-    const nameLen = buffer.readUInt16LE(offset + 26);
-    const extraLen = buffer.readUInt16LE(offset + 28);
-    const nameStart = offset + 30;
-    const fileName = buffer.subarray(nameStart, nameStart + nameLen).toString("utf8");
-    const dataStart = nameStart + nameLen + extraLen;
-    if (compressedSize > 0 && dataStart + compressedSize <= buffer.length) {
-      try {
-        const slice = buffer.subarray(dataStart, dataStart + compressedSize);
-        const raw = compressionMethod === 8 ? zlib.inflateRawSync(slice) : slice;
-        entries.set(fileName, raw);
-      } catch {
-        // ignore
-      }
-    }
-    offset = dataStart + Math.max(compressedSize, 1);
-  }
-  return entries;
-}
-
-function unescapeXmlText(s: string): string {
-  return s
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
-}
-
-function mimeFromImagePath(p: string): string | null {
-  const lower = p.toLowerCase();
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".gif")) return "image/gif";
-  if (lower.endsWith(".svg")) return "image/svg+xml";
-  return null;
-}
-
-/**
- * Rich .docx extractor: preserves headings, Markdown tables, AND inline embedded figures/images
- * (`![Figure N](data:image/...)`) at their exact document positions!
- */
-function extractDocxRichMarkdown(buffer: Buffer): {
-  text: string;
-  pages: number;
-  imageCount: number;
-} {
-  const entries = readZipEntries(buffer);
-  const docBuf = entries.get("word/document.xml");
-  if (!docBuf) return { text: "", pages: 1, imageCount: 0 };
-
-  const relsBuf = entries.get("word/_rels/document.xml.rels");
-  const rIdToDataUri = new Map<string, string>();
-  let totalImagesExtracted = 0;
-
-  if (relsBuf) {
-    const relsXml = relsBuf.toString("utf8");
-    const relRegex = /<Relationship\b[^>]*>/g;
-    let m: RegExpExecArray | null;
-    while ((m = relRegex.exec(relsXml)) !== null) {
-      const tag = m[0];
-      const idMatch = tag.match(/\bId="([^"]+)"/);
-      const targetMatch = tag.match(/\bTarget="([^"]+)"/);
-      if (!idMatch || !targetMatch) continue;
-      const target = targetMatch[1].replace(/^\/+/, "");
-      const mediaPath = target.startsWith("word/") ? target : `word/${target}`;
-      const mime = mimeFromImagePath(mediaPath);
-      if (!mime) continue;
-      const imgBuf = entries.get(mediaPath);
-      if (!imgBuf || imgBuf.length === 0 || imgBuf.length > MAX_SINGLE_IMAGE_BYTES) continue;
-      if (totalImagesExtracted >= MAX_INLINE_IMAGES) continue;
-      rIdToDataUri.set(idMatch[1], `data:${mime};base64,${imgBuf.toString("base64")}`);
-      totalImagesExtracted++;
-    }
-  }
-
-  const xml = docBuf.toString("utf8");
-  const bodyMatch = xml.match(/<w:body[^>]*>([\s\S]*?)<\/w:body>/);
-  const bodyXml = bodyMatch ? bodyMatch[1] : xml;
-
-  const outBlocks: string[] = [];
-  let figureCounter = 0;
-
-  const blockRegex = /<w:tbl\b[\s\S]*?<\/w:tbl>|<w:p\b[\s\S]*?<\/w:p>/g;
-  let bMatch: RegExpExecArray | null;
-
-  while ((bMatch = blockRegex.exec(bodyXml)) !== null) {
-    const block = bMatch[0];
-
-    if (block.startsWith("<w:tbl")) {
-      const rowMatches = block.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
-      const mdRows: string[][] = [];
-      for (const rowXml of rowMatches) {
-        const cellMatches = rowXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
-        const cells = cellMatches.map((cellXml) =>
-          unescapeXmlText(
-            cellXml
-              .replace(/<\/w:p>/g, " ")
-              .replace(/<[^>]+>/g, "")
-              .replace(/\s+/g, " ")
-              .trim()
-          ).replace(/\|/g, "\\|")
-        );
-        if (cells.length > 0) mdRows.push(cells);
-      }
-      if (mdRows.length > 0) {
-        const colCount = Math.max(...mdRows.map((r) => r.length));
-        const normalized = mdRows.map((r) => {
-          const copy = [...r];
-          while (copy.length < colCount) copy.push("");
-          return `| ${copy.join(" | ")} |`;
-        });
-        const sep = `| ${Array(colCount).fill("---").join(" | ")} |`;
-        outBlocks.push([normalized[0], sep, ...normalized.slice(1)].join("\n"));
-      }
-      continue;
-    }
-
-    const blipRegex = /r:(?:embed|link)="([^"]+)"/g;
-    let blipMatch: RegExpExecArray | null;
-    const inlineImages: string[] = [];
-    while ((blipMatch = blipRegex.exec(block)) !== null) {
-      const dataUri = rIdToDataUri.get(blipMatch[1]);
-      if (dataUri) {
-        figureCounter++;
-        inlineImages.push(`![Figure ${figureCounter}](${dataUri})`);
-      }
-    }
-
-    const styleMatch = block.match(/<w:pStyle\s+w:val="([^"]+)"/);
-    const styleVal = styleMatch ? styleMatch[1] : "";
-    const textOnly = unescapeXmlText(
-      block
-        .replace(/<w:tab\/>/g, " ")
-        .replace(/<w:br\b[^>]*\/>/g, "\n")
-        .replace(/<[^>]+>/g, "")
-    )
-      .replace(/[ \t]{2,}/g, " ")
-      .trim();
-
-    if (textOnly) {
-      if (/^Title$/i.test(styleVal) || /^Heading1$/i.test(styleVal)) {
-        outBlocks.push(`# ${textOnly}`);
-      } else if (/^Heading2$/i.test(styleVal)) {
-        outBlocks.push(`## ${textOnly}`);
-      } else if (/^Heading3$/i.test(styleVal)) {
-        outBlocks.push(`### ${textOnly}`);
-      } else if (/^Heading4$/i.test(styleVal)) {
-        outBlocks.push(`#### ${textOnly}`);
-      } else {
-        outBlocks.push(textOnly);
-      }
-    }
-
-    for (const imgMd of inlineImages) {
-      outBlocks.push(imgMd);
-    }
-  }
-
-  const fullText = outBlocks.join("\n\n").trim();
-  const wordCount = fullText
-    .replace(/!\[[^\]]*\]\(data:[^)]+\)/g, "")
-    .split(/\s+/)
-    .filter(Boolean).length;
-  const estPages = Math.max(1, Math.round(wordCount / 400));
-
-  return { text: fullText, pages: estPages, imageCount: figureCounter };
-}
-
-/**
- * Native multimodal PDF reader using Gemini 3 Flash (handles Springer/IEEE CID-font PDFs,
- * LaTeX equations, tables, AND scanned image PDFs natively on Vercel serverless).
+ * Native multimodal PDF reader using Gemini (handles Springer/IEEE CID-font PDFs,
+ * exact Markdown tables, LaTeX equations, figure captions, AND scanned PDFs).
  */
 async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<string | null> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
@@ -332,12 +28,17 @@ async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<stri
   if (buf.length > 20 * 1024 * 1024) return null;
 
   const base64Pdf = buf.toString("base64");
-  const models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
+  const models = [
+    "gemini-2.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-2.0-flash",
+    "gemini-3.1-flash-lite",
+  ];
 
   for (const model of models) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 45000);
+      const timer = setTimeout(() => controller.abort(), 52000);
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
@@ -356,7 +57,14 @@ async function extractPdfWithGemini(buf: Buffer, fileName: string): Promise<stri
                     },
                   },
                   {
-                    text: `Extract the COMPLETE text and structure of this PDF document ("${fileName}") faithfully from page 1 to the final page without summarizing or omitting sections. Preserve exact title, authors, abstract, keywords, all headings, all tables in Markdown, all mathematical equations in clean LaTeX ($...$ / $$...$$), figure captions (mark figures as **[Figure N — Caption]**), quantitative results, and references. Output ONLY the extracted document text.`,
+                    text: `Extract the COMPLETE text and exact structure of this PDF research paper ("${fileName}") faithfully from page 1 to the final page without summarizing, paraphrasing, or omitting ANY section, paragraph, table cell, equation, or reference.
+STRICT RULES:
+1. Preserve exact title, authors, affiliations, abstract, keywords, and every section/subsection heading using Markdown (#, ##, ###).
+2. Preserve ALL tables 100% verbatim as clean GFM Markdown tables (every column, header, row, number, and SI unit intact).
+3. Preserve ALL display equations in $$...$$ (with equation numbers if present) and inline math in $...$.
+4. At the exact location of every figure, graph, schematic, or diagram, output its marker line verbatim as **[Figure N — Exact Caption]** (matching sequential figure numbers 1, 2, 3...).
+5. Preserve ALL inline citations ([1], [2–5], (Author et al., 2024)) and the entire References/Bibliography section verbatim.
+Output ONLY the extracted Markdown document.`,
                   },
                 ],
               },
@@ -577,6 +285,46 @@ export async function POST(req: NextRequest) {
     }
 
     if (lower.endsWith(".pdf")) {
+      const extractedImages = extractPdfImagesPureNode(buf);
+      const nodeResult = extractPdfTextPureNode(buf);
+
+      const buildPdfResponse = (rawText: string, pageHint: number) => {
+        const clippedRaw = rawText.slice(0, MAX_EXTRACTED_CHARS);
+        const { markdown: withImages, injectedCount } = injectPdfImagesIntoMarkdown(
+          clippedRaw,
+          extractedImages
+        );
+        const wordCount = withImages
+          .replace(/!\[[^\]]*\]\(data:[^)]+\)/g, "")
+          .split(/\s+/)
+          .filter(Boolean).length;
+        const tableCount = countMarkdownTables(withImages);
+        return NextResponse.json({
+          name: fileName,
+          text: withImages,
+          pages: Math.min(Math.max(1, pageHint || Math.round(wordCount / 400)), 100),
+          charCount: withImages.length,
+          wordCount,
+          imageCount: Math.max(injectedCount, extractedImages.length),
+          tableCount,
+          fileKind: "pdf",
+        });
+      };
+
+      // Primary: Multimodal Gemini extraction FIRST so exact Markdown tables, LaTeX equations,
+      // and **[Figure N — Caption]** markers are preserved accurately.
+      const multimodalText = await extractPdfWithGemini(buf, fileName);
+      if (multimodalText && multimodalText.length > 30) {
+        const notSeverelyTruncated =
+          !nodeResult.text ||
+          nodeResult.text.length < 400 ||
+          multimodalText.length >= nodeResult.text.length * 0.4;
+        if (notSeverelyTruncated) {
+          return buildPdfResponse(multimodalText, nodeResult.pages);
+        }
+      }
+
+      // Secondary: Local Python extraction service (when configured on localhost)
       if (CHETAK_API_URL.includes("127.0.0.1") || CHETAK_API_URL.includes("localhost")) {
         try {
           const controller = new AbortController();
@@ -599,16 +347,7 @@ export async function POST(req: NextRequest) {
             const data = await res.json();
             const extractedText = String(data.text || "").trim();
             if (extractedText.length > 40) {
-              const clipped = extractedText.slice(0, MAX_EXTRACTED_CHARS);
-              const wordCount = clipped.split(/\s+/).filter(Boolean).length;
-              return NextResponse.json({
-                name: fileName,
-                text: clipped,
-                pages: Math.min(data.pages || Math.max(1, Math.round(wordCount / 400)), 100),
-                charCount: clipped.length,
-                wordCount,
-                imageCount: 0,
-              });
+              return buildPdfResponse(extractedText, data.pages || nodeResult.pages);
             }
           }
         } catch {
@@ -616,45 +355,9 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const nodeResult = extractPdfTextPureNode(buf);
-      if (nodeResult.text && nodeResult.text.length > 350) {
-        const clipped = nodeResult.text.slice(0, MAX_EXTRACTED_CHARS);
-        const wordCount = clipped.split(/\s+/).filter(Boolean).length;
-        return NextResponse.json({
-          name: fileName,
-          text: clipped,
-          pages: Math.min(nodeResult.pages, 100),
-          charCount: clipped.length,
-          wordCount,
-          imageCount: 0,
-        });
-      }
-
-      const multimodalText = await extractPdfWithGemini(buf, fileName);
-      if (multimodalText && multimodalText.length > 30) {
-        const clipped = multimodalText.slice(0, MAX_EXTRACTED_CHARS);
-        const wordCount = clipped.split(/\s+/).filter(Boolean).length;
-        return NextResponse.json({
-          name: fileName,
-          text: clipped,
-          pages: Math.min(nodeResult.pages || Math.max(1, Math.round(wordCount / 400)), 100),
-          charCount: clipped.length,
-          wordCount,
-          imageCount: 0,
-        });
-      }
-
+      // Tertiary: Pure-Node PDF text + extracted raster diagrams
       if (nodeResult.text && nodeResult.text.length >= 20) {
-        const clipped = nodeResult.text.slice(0, MAX_EXTRACTED_CHARS);
-        const wordCount = clipped.split(/\s+/).filter(Boolean).length;
-        return NextResponse.json({
-          name: fileName,
-          text: clipped,
-          pages: Math.min(nodeResult.pages, 100),
-          charCount: clipped.length,
-          wordCount,
-          imageCount: 0,
-        });
+        return buildPdfResponse(nodeResult.text, nodeResult.pages);
       }
 
       return NextResponse.json(
@@ -664,21 +367,24 @@ export async function POST(req: NextRequest) {
     }
 
     if (lower.endsWith(".docx")) {
-      const docxRes = extractDocxRichMarkdown(buf);
+      const docxRes = extractDocxPreservedStructure(buf);
       if (!docxRes.text) {
         return NextResponse.json({ error: "Could not read text from this .docx file." }, { status: 422 });
       }
-      const wordCount = docxRes.text
-        .replace(/!\[[^\]]*\]\(data:[^)]+\)/g, "")
-        .split(/\s+/)
-        .filter(Boolean).length;
       return NextResponse.json({
         name: fileName,
         text: docxRes.text,
         pages: Math.min(docxRes.pages, 100),
         charCount: docxRes.text.length,
-        wordCount,
+        wordCount: docxRes.wordCount,
         imageCount: docxRes.imageCount,
+        tableCount: docxRes.tableCount,
+        drawingCount: docxRes.drawingCount,
+        equationCount: docxRes.equationCount,
+        fileKind: "docx",
+        docxProseParagraphs: docxRes.proseParagraphs,
+        docxPreviewBlocks: docxRes.previewBlocks,
+        inlineXmlDisplayMap: docxRes.inlineXmlDisplayMap,
       });
     }
 

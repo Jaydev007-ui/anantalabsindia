@@ -5,6 +5,7 @@ import {
   convertMarkdownMathToUnicode,
   latexExprToWordSegments,
 } from "@/lib/scientificMath";
+import { getImageDimensionsFromBuffer } from "@/lib/chetakPdfExtractor";
 
 export const dynamic = "force-dynamic";
 
@@ -423,7 +424,16 @@ function buildDocxBuffer(
       const rId = `rId${mediaNum + 1}`;
       const filename = `image${mediaNum}.${ext === "jpeg" ? "jpg" : ext}`;
       embeddedMedia.push({ rId, filename, ext, data: imgBuf });
-      bodyBlocks.push(buildWordDrawingParagraphXml(rId, mediaNum, caption, 720, 440));
+      const trueDims = getImageDimensionsFromBuffer(imgBuf, ext);
+      bodyBlocks.push(
+        buildWordDrawingParagraphXml(
+          rId,
+          mediaNum,
+          caption,
+          trueDims?.width ?? 720,
+          trueDims?.height ?? 440
+        )
+      );
       i++;
       continue;
     }
