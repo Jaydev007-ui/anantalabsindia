@@ -58,13 +58,22 @@ import {
 } from "@/lib/chetakChunker";
 import {
   BlockAuditResult,
+  ExtractedFigureItem,
   ParsedDocBlock,
   PlagiarismAuditReport,
   computeDocumentPlagiarismReport,
+  countMarkdownTablesClient,
   groupProseBlocksIntoBatches,
+  injectExtractedImagesIntoMarkdown,
   parseDocumentBlocks,
   reassembleDocumentBlocks,
 } from "@/lib/chetakPlagiarismEngine";
+import {
+  canRunBrowserDocxEngine,
+  detectPdfPageCountFromBytes,
+  extractDocxFromBytesBrowser,
+  patchDocxBytesBrowser,
+} from "@/lib/chetakDocxBrowser";
 
 type ChatMode = "general" | "research" | "find_journal";
 type ChetakModelTier = "chetak-go" | "chetak-1.1" | "chetak-1.2-low" | "chetak-1.2-medium" | "chetak-1.2-high";
@@ -421,6 +430,22 @@ export default function ChetakChatInterface() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const findingsInputRef = useRef<HTMLInputElement | null>(null);
   const canvasWorkAbortRef = useRef<AbortController | null>(null);
+  const canvasObjectUrlsRef = useRef<string[]>([]);
+
+  const revokeCanvasObjectUrls = useCallback(() => {
+    for (const url of canvasObjectUrlsRef.current) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }
+    canvasObjectUrlsRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => revokeCanvasObjectUrls();
+  }, [revokeCanvasObjectUrls]);
 
   useEffect(() => {
     canvasMsgIdRef.current = canvasMsgId;
@@ -566,6 +591,443 @@ export default function ChetakChatInterface() {
     });
   };
 
+  const extractFileUpTo100Pages = async (
+    file: File,
+    options?: {
+      isCanvas?: boolean;
+      signal?: AbortSignal;
+      onProgress?: (label: string, partialMarkdown?: string) => void;
+    }
+  ): Promise<{
+    ok: boolean;
+    authRequired?: boolean;
+    aborted?: boolean;
+    error?: string;
+    name: string;
+    text: string;
+    pages: number;
+    totalPagesInFile: number;
+    charCount: number;
+    wordCount: number;
+    imageCount: number;
+    tableCount: number;
+    equationCount: number;
+    isImage?: boolean;
+    imageDataUri?: string;
+    fileKind?: "docx" | "pdf" | "other";
+    docxProseParagraphs?: Array<{ id: string; text: string }>;
+    docxPreviewBlocks?: ParsedDocBlock[];
+    inlineXmlDisplayMap?: Record<string, string>;
+  }> => {
+    const lowerFileName = file.name.toLowerCase();
+
+    // Fast Browser-Native Lossless .docx Extraction (handles 18–100+ MB / 50–100+ page Word papers with ZERO Vercel 4.5 MB limit!)
+    if (lowerFileName.endsWith(".docx") && canRunBrowserDocxEngine()) {
+      try {
+        options?.onProgress?.(`Opening "${file.name}" directly in browser (locking diagrams & tables)…`);
+        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        const extracted = await extractDocxFromBytesBrowser(rawBytes);
+        if (options?.isCanvas) {
+          revokeCanvasObjectUrls();
+          canvasObjectUrlsRef.current = extracted.objectUrls;
+        }
+        if (!extracted.text) {
+          return {
+            ok: false,
+            error: "Could not read text from this .docx file.",
+            name: file.name,
+            text: "",
+            pages: 0,
+            totalPagesInFile: 0,
+            charCount: 0,
+            wordCount: 0,
+            imageCount: 0,
+            tableCount: 0,
+            equationCount: 0,
+          };
+        }
+        const finalText =
+          extracted.actualPages > 100
+            ? `${extracted.text}\n\n> *[Extracted pages 1–100 of ${extracted.actualPages} total pages.]*`
+            : extracted.text;
+        return {
+          ok: true,
+          name: file.name,
+          text: finalText,
+          pages: extracted.pages,
+          totalPagesInFile: extracted.actualPages,
+          charCount: finalText.length,
+          wordCount: extracted.wordCount,
+          imageCount: extracted.imageCount,
+          tableCount: extracted.tableCount,
+          equationCount: extracted.equationCount,
+          fileKind: "docx",
+          docxProseParagraphs: extracted.proseParagraphs,
+          docxPreviewBlocks: extracted.previewBlocks,
+          inlineXmlDisplayMap: extracted.inlineXmlDisplayMap,
+        };
+      } catch (docxErr: unknown) {
+        // Fall back to server extraction only if file size fits safely under Vercel's 4 MB limit
+        if (file.size > 3.8 * 1024 * 1024) {
+          const msg = docxErr instanceof Error ? docxErr.message : "Failed to parse .docx archive.";
+          return {
+            ok: false,
+            error: msg,
+            name: file.name,
+            text: "",
+            pages: 0,
+            totalPagesInFile: 0,
+            charCount: 0,
+            wordCount: 0,
+            imageCount: 0,
+            tableCount: 0,
+            equationCount: 0,
+          };
+        }
+      }
+    }
+
+    // Stateless Chunked Binary Upload for Large PDFs (> 3.5 MB up to 50 MB) bypassing Vercel's 4.5 MB limit
+    let data: Record<string, unknown> = {};
+    if (lowerFileName.endsWith(".pdf") && file.size > 3.5 * 1024 * 1024) {
+      if (file.size > 50 * 1024 * 1024) {
+        return {
+          ok: false,
+          error: "PDF exceeds the 50 MB limit. Please compress it or upload as .docx.",
+          name: file.name,
+          text: "",
+          pages: 0,
+          totalPagesInFile: 0,
+          charCount: 0,
+          wordCount: 0,
+          imageCount: 0,
+          tableCount: 0,
+          equationCount: 0,
+        };
+      }
+      const pdfBytes = new Uint8Array(await file.arrayBuffer());
+      const detectedPages = detectPdfPageCountFromBytes(pdfBytes);
+
+      options?.onProgress?.(`Initializing large PDF upload for "${file.name}" (${(file.size / 1024 / 1024).toFixed(1)} MB)…`);
+      const startRes = await fetch("/api/chetak/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: options?.signal,
+        body: JSON.stringify({
+          action: "pdf_upload_start",
+          fileName: file.name,
+          totalBytes: file.size,
+        }),
+      });
+      const startData = (await startRes.json().catch(() => ({}))) as Record<string, unknown>;
+      if (startRes.status === 401 || startData?.code === "AUTH_REQUIRED") {
+        return {
+          ok: false,
+          authRequired: true,
+          name: file.name,
+          text: "",
+          pages: 0,
+          totalPagesInFile: 0,
+          charCount: 0,
+          wordCount: 0,
+          imageCount: 0,
+          tableCount: 0,
+          equationCount: 0,
+        };
+      }
+      if (!startRes.ok || typeof startData?.uploadToken !== "string") {
+        return {
+          ok: false,
+          error: String(startData?.error || `Upload failed (HTTP ${startRes.status}).`),
+          name: file.name,
+          text: "",
+          pages: 0,
+          totalPagesInFile: 0,
+          charCount: 0,
+          wordCount: 0,
+          imageCount: 0,
+          tableCount: 0,
+          equationCount: 0,
+        };
+      }
+
+      const CHUNK_BYTES = 3 * 1024 * 1024; // 3 MB (exact multiple of 256 KB required by Google resumable uploads)
+      const uploadToken = startData.uploadToken;
+      let offset = 0;
+      let partData: Record<string, unknown> = {};
+      while (offset < pdfBytes.byteLength) {
+        if (options?.signal?.aborted) {
+          return {
+            ok: false,
+            aborted: true,
+            name: file.name,
+            text: "",
+            pages: detectedPages,
+            totalPagesInFile: detectedPages,
+            charCount: 0,
+            wordCount: 0,
+            imageCount: 0,
+            tableCount: 0,
+            equationCount: 0,
+          };
+        }
+        const end = Math.min(offset + CHUNK_BYTES, pdfBytes.byteLength);
+        const isFinal = end >= pdfBytes.byteLength;
+        options?.onProgress?.(
+          `Uploading "${file.name}" — ${(end / 1024 / 1024).toFixed(1)} / ${(pdfBytes.byteLength / 1024 / 1024).toFixed(1)} MB${isFinal ? " (extracting pages 1–12…)" : "…"}`
+        );
+        const slice = pdfBytes.slice(offset, end);
+        const fd = new FormData();
+        fd.append("action", "pdf_upload_part");
+        fd.append("uploadToken", uploadToken);
+        fd.append("offset", String(offset));
+        fd.append("isFinal", isFinal ? "1" : "0");
+        fd.append("fileName", file.name);
+        fd.append("totalPages", String(detectedPages));
+        fd.append("chunk", new Blob([slice.buffer as ArrayBuffer], { type: "application/pdf" }), "chunk.pdf");
+
+        const partRes = await fetch("/api/chetak/extract", {
+          method: "POST",
+          body: fd,
+          signal: options?.signal,
+        });
+        partData = (await partRes.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!partRes.ok) {
+          return {
+            ok: false,
+            error: String(partData?.error || `PDF upload interrupted (HTTP ${partRes.status}).`),
+            name: file.name,
+            text: "",
+            pages: detectedPages,
+            totalPagesInFile: detectedPages,
+            charCount: 0,
+            wordCount: 0,
+            imageCount: 0,
+            tableCount: 0,
+            equationCount: 0,
+          };
+        }
+        offset = end;
+      }
+      data = partData;
+    } else {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("chunked", "1");
+      if (options?.isCanvas) formData.append("canvas_mode", "1");
+
+      const res = await fetch("/api/chetak/extract", {
+        method: "POST",
+        body: formData,
+        signal: options?.signal,
+      });
+      const rawBody = await res.text();
+      try {
+        data = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      } catch {
+        return {
+          ok: false,
+          error:
+            res.status === 413
+              ? "File exceeds server upload limit (HTTP 413). Please try uploading a .docx or smaller PDF."
+              : `Document extraction returned an unexpected response (HTTP ${res.status}).`,
+          name: file.name,
+          text: "",
+          pages: 0,
+          totalPagesInFile: 0,
+          charCount: 0,
+          wordCount: 0,
+          imageCount: 0,
+          tableCount: 0,
+          equationCount: 0,
+        };
+      }
+      if (res.status === 401 || data?.code === "AUTH_REQUIRED") {
+        return {
+          ok: false,
+          authRequired: true,
+          name: file.name,
+          text: "",
+          pages: 0,
+          totalPagesInFile: 0,
+          charCount: 0,
+          wordCount: 0,
+          imageCount: 0,
+          tableCount: 0,
+          equationCount: 0,
+        };
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: String(data?.error || `Could not extract text & figures (HTTP ${res.status}).`),
+          name: file.name,
+          text: "",
+          pages: 0,
+          totalPagesInFile: 0,
+          charCount: 0,
+          wordCount: 0,
+          imageCount: 0,
+          tableCount: 0,
+          equationCount: 0,
+        };
+      }
+    }
+
+    const previewBlocks = Array.isArray(data?.docxPreviewBlocks)
+      ? (data.docxPreviewBlocks as ParsedDocBlock[])
+      : undefined;
+    let combinedText =
+      data?.reconstructFromBlocks && previewBlocks
+        ? previewBlocks.map((b) => b.raw).join("\n\n").trim()
+        : String(data?.text || "");
+
+    if (!combinedText && data?.done !== false) {
+      return {
+        ok: false,
+        error: String(data?.error || "Could not extract text & figures from this document."),
+        name: file.name,
+        text: "",
+        pages: 0,
+        totalPagesInFile: 0,
+        charCount: 0,
+        wordCount: 0,
+        imageCount: 0,
+        tableCount: 0,
+        equationCount: 0,
+      };
+    }
+
+    const docName = String(data?.name || file.name);
+    const totalPages = Math.min(Number(data?.pages) || 1, 100);
+    const totalPagesInFile = Number(data?.totalPagesInFile) || totalPages;
+    const chunkSize = Math.max(4, Number(data?.pageChunkSize) || 12);
+    const extractedImages = Array.isArray(data?.extractedImages)
+      ? (data.extractedImages as ExtractedFigureItem[])
+      : [];
+
+    // Multi-chunk 100-page PDF continuation loop
+    if (data?.done === false && typeof data?.geminiFileUri === "string") {
+      let pageStart = Number(data?.nextPageStart) || chunkSize + 1;
+      const geminiFileUri = data.geminiFileUri;
+      const geminiFileName = String(data?.geminiFileName || "");
+
+      options?.onProgress?.(
+        `Extracting "${docName}" — Pages 1–${pageStart - 1} of ${totalPages} complete…`,
+        combinedText
+      );
+
+      while (pageStart <= totalPages) {
+        if (options?.signal?.aborted) {
+          return {
+            ok: false,
+            aborted: true,
+            name: docName,
+            text: combinedText,
+            pages: totalPages,
+            totalPagesInFile,
+            charCount: combinedText.length,
+            wordCount: countReadableWords(combinedText),
+            imageCount: extractedImages.length,
+            tableCount: countMarkdownTablesClient(combinedText),
+            equationCount: 0,
+            fileKind: "pdf",
+          };
+        }
+
+        const pageEnd = Math.min(pageStart + chunkSize - 1, totalPages);
+        const isFinalChunk = pageEnd >= totalPages;
+        const pct = Math.round(((pageStart - 1) / Math.max(1, totalPages)) * 100);
+        options?.onProgress?.(
+          `Extracting "${docName}" — Pages ${pageStart}–${pageEnd} of ${totalPages} (${pct}%)…`,
+          combinedText
+        );
+
+        let chunkText = "";
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0) {
+            await new Promise((r) => setTimeout(r, 2000));
+            if (options?.signal?.aborted) break;
+          }
+          try {
+            const cRes = await fetch("/api/chetak/extract", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: options?.signal,
+              body: JSON.stringify({
+                action: "pdf_chunk",
+                geminiFileUri,
+                geminiFileName,
+                fileName: docName,
+                pageStart,
+                pageEnd,
+                totalPages,
+                isFinalChunk,
+              }),
+            });
+            const cData = await cRes.json().catch(() => ({}));
+            if (cRes.ok && typeof cData?.text === "string" && cData.text.trim()) {
+              chunkText = cData.text.trim();
+              break;
+            }
+          } catch (err: unknown) {
+            if ((err as { name?: string })?.name === "AbortError") break;
+          }
+        }
+
+        if (chunkText) {
+          combinedText = combinedText ? `${combinedText}\n\n${chunkText}` : chunkText;
+          options?.onProgress?.(
+            `Extracting "${docName}" — Pages 1–${pageEnd} of ${totalPages} loaded…`,
+            combinedText
+          );
+        }
+        pageStart = pageEnd + 1;
+      }
+
+      if (extractedImages.length > 0) {
+        const injected = injectExtractedImagesIntoMarkdown(combinedText, extractedImages);
+        combinedText = injected.markdown;
+      }
+    }
+
+    if (totalPagesInFile > 100) {
+      combinedText = `${combinedText}\n\n> *[Extracted pages 1–100 of ${totalPagesInFile} total pages.]*`;
+    }
+
+    const lowerName = docName.toLowerCase();
+    const detectedKind: "docx" | "pdf" | "other" =
+      data?.fileKind === "docx" || lowerName.endsWith(".docx")
+        ? "docx"
+        : data?.fileKind === "pdf" || lowerName.endsWith(".pdf")
+        ? "pdf"
+        : "other";
+
+    return {
+      ok: true,
+      name: docName,
+      text: combinedText,
+      pages: totalPages,
+      totalPagesInFile,
+      charCount: combinedText.length,
+      wordCount: countReadableWords(combinedText),
+      imageCount: Math.max(Number(data?.imageCount) || 0, extractedImages.length),
+      tableCount: Math.max(Number(data?.tableCount) || 0, countMarkdownTablesClient(combinedText)),
+      equationCount: Number(data?.equationCount) || 0,
+      isImage: Boolean(data?.isImage),
+      imageDataUri: typeof data?.imageDataUri === "string" ? data.imageDataUri : undefined,
+      fileKind: detectedKind,
+      docxProseParagraphs: Array.isArray(data?.docxProseParagraphs)
+        ? (data.docxProseParagraphs as Array<{ id: string; text: string }>)
+        : undefined,
+      docxPreviewBlocks: previewBlocks,
+      inlineXmlDisplayMap:
+        data?.inlineXmlDisplayMap && typeof data.inlineXmlDisplayMap === "object"
+          ? (data.inlineXmlDisplayMap as Record<string, string>)
+          : undefined,
+    };
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!authUser) {
       e.target.value = "";
@@ -576,27 +1038,25 @@ export default function ChetakChatInterface() {
     if (!file) return;
     setExtractingFile(true);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const res = await fetch("/api/chetak/extract", {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok || !data.text) {
-        alert(data.error || "Could not extract text from this file.");
+      const result = await extractFileUpTo100Pages(file, { isCanvas: false });
+      if (result.authRequired) {
+        setAuthModalMode("login");
         return;
       }
-      const metaLabel = data.isImage
+      if (!result.ok || !result.text) {
+        alert(result.error || "Could not extract text from this file.");
+        return;
+      }
+      const metaLabel = result.isImage
         ? "image"
-        : data.pages
-          ? `${data.pages} pages`
-          : `${Math.round((data.charCount || data.text.length) / 100) / 10}k chars`;
+        : result.pages
+          ? `${result.pages}${result.totalPagesInFile > 100 ? "/100+" : ""} pages`
+          : `${Math.round(result.charCount / 100) / 10}k chars`;
       setAttachment({
-        name: data.name || file.name,
-        content: data.text,
+        name: result.name,
+        content: result.text,
         meta: metaLabel,
-        preview: typeof data.imageDataUri === "string" ? data.imageDataUri : undefined,
+        preview: result.imageDataUri,
       });
     } catch {
       alert("Failed to read uploaded file.");
@@ -618,22 +1078,21 @@ export default function ChetakChatInterface() {
     try {
       const added: Array<{ name: string; content: string; pages: number }> = [];
       for (const file of files) {
-        const formData = new FormData();
-        formData.append("file", file);
-        const res = await fetch("/api/chetak/extract", {
-          method: "POST",
-          body: formData,
-        });
-        const data = await res.json();
-        if (res.ok && data?.text) {
-          const estPages = data.pages || Math.max(1, Math.round(countReadableWords(String(data.text)) / 420));
+        const result = await extractFileUpTo100Pages(file, { isCanvas: false });
+        if (result.authRequired) {
+          setAuthModalMode("login");
+          return;
+        }
+        if (result.ok && result.text) {
+          const estPages =
+            result.pages || Math.max(1, Math.round(countReadableWords(result.text) / 420));
           added.push({
-            name: String(data.name || file.name),
-            content: String(data.text),
+            name: result.name,
+            content: result.text,
             pages: estPages,
           });
         } else {
-          alert(data?.error || `Could not extract data from ${file.name}`);
+          alert(result.error || `Could not extract data from ${file.name}`);
         }
       }
       if (added.length > 0) {
@@ -679,66 +1138,63 @@ export default function ChetakChatInterface() {
     setCanvasDocxRewrittenMap(null);
     setCanvasDocxManualEdited(false);
     setCanvasPrePlagiarismSnapshot(null);
+    setCanvasContent("");
+    const cleanInitialTitle = file.name.replace(/\.[^.]+$/, "") || "Uploaded Manuscript";
+    setCanvasTitle(cleanInitialTitle);
+    setCanvasMsgId(null);
     setCanvasProgressLabel(
-      `Extracting "${file.name}" (locking diagrams, tables & equations)...`
+      `Extracting "${file.name}" (up to 100 pages — locking diagrams, tables & equations)...`
     );
+
+    const controller = new AbortController();
+    canvasWorkAbortRef.current = controller;
+
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const res = await fetch("/api/chetak/extract", {
-        method: "POST",
-        body: formData,
+      const result = await extractFileUpTo100Pages(file, {
+        isCanvas: true,
+        signal: controller.signal,
+        onProgress: (label, partialMarkdown) => {
+          setCanvasProgressLabel(label);
+          if (partialMarkdown) setCanvasContent(partialMarkdown);
+        },
       });
-      const data = await res.json();
-      if (res.status === 401 || data?.code === "AUTH_REQUIRED") {
+      if (result.authRequired) {
         setAuthModalMode("login");
         return;
       }
-      if (!res.ok || !data?.text) {
-        alert(data?.error || "Could not extract text & figures from this document.");
+      if (result.aborted) {
         return;
       }
-      const cleanTitle =
-        String(data.name || file.name).replace(/\.[^.]+$/, "") || "Uploaded Manuscript";
+      if (!result.ok || !result.text) {
+        alert(result.error || "Could not extract text & figures from this document.");
+        return;
+      }
+      const cleanTitle = result.name.replace(/\.[^.]+$/, "") || "Uploaded Manuscript";
       setCanvasTitle(cleanTitle);
       setCanvasMsgId(null);
       const canvasBody =
-        data.isImage && typeof data.imageDataUri === "string"
-          ? `![${cleanTitle}](${data.imageDataUri})\n\n${String(data.text)}`
-          : String(data.text);
+        result.isImage && result.imageDataUri
+          ? `![${cleanTitle}](${result.imageDataUri})\n\n${result.text}`
+          : result.text;
       setCanvasContent(canvasBody);
-
-      const lowerName = String(data.name || file.name).toLowerCase();
-      const detectedKind: "docx" | "pdf" | "other" =
-        data.fileKind === "docx" || lowerName.endsWith(".docx")
-          ? "docx"
-          : data.fileKind === "pdf" || lowerName.endsWith(".pdf")
-          ? "pdf"
-          : "other";
 
       const loadedSource = {
         file,
-        name: String(data.name || file.name),
-        kind: detectedKind,
-        tableCount: Number(data.tableCount) || 0,
-        imageCount: Number(data.imageCount) || 0,
-        equationCount: Number(data.equationCount) || 0,
-        docxProseParagraphs: Array.isArray(data.docxProseParagraphs)
-          ? (data.docxProseParagraphs as Array<{ id: string; text: string }>)
-          : undefined,
-        docxPreviewBlocks: Array.isArray(data.docxPreviewBlocks)
-          ? (data.docxPreviewBlocks as ParsedDocBlock[])
-          : undefined,
-        inlineXmlDisplayMap:
-          data.inlineXmlDisplayMap && typeof data.inlineXmlDisplayMap === "object"
-            ? (data.inlineXmlDisplayMap as Record<string, string>)
-            : undefined,
+        name: result.name,
+        kind: (result.fileKind || "other") as "docx" | "pdf" | "other",
+        tableCount: result.tableCount,
+        imageCount: result.imageCount,
+        equationCount: result.equationCount,
+        docxProseParagraphs: result.docxProseParagraphs,
+        docxPreviewBlocks: result.docxPreviewBlocks,
+        inlineXmlDisplayMap: result.inlineXmlDisplayMap,
       };
       setCanvasSourceFile(loadedSource);
 
       if (options?.autoRemovePlagiarism) {
         setUploadingCanvasFile(false);
         setCanvasProgressLabel(null);
+        canvasWorkAbortRef.current = null;
         await handleRemovePlagiarismOnCanvas({
           content: canvasBody,
           title: cleanTitle,
@@ -746,11 +1202,14 @@ export default function ChetakChatInterface() {
         });
         return;
       }
-    } catch {
-      alert("Failed to upload and parse document into Canvas.");
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        alert("Failed to upload and parse document into Canvas.");
+      }
     } finally {
       setUploadingCanvasFile(false);
       setCanvasProgressLabel(null);
+      canvasWorkAbortRef.current = null;
     }
   };
 
@@ -835,33 +1294,74 @@ export default function ChetakChatInterface() {
         return;
       }
 
-      const batches = groupProseBlocksIntoBatches(proseItems, 950, 10);
+      const batches = groupProseBlocksIntoBatches(proseItems, 1200, 14);
       const xmlRewrittenMap: Record<string, string> = {};
       const displayRewrittenMap: Record<string, string> = {};
       const allAudits: BlockAuditResult[] = [];
       let totalSecondPass = 0;
+      let totalThirdPass = 0;
       let totalFallbacks = 0;
 
       for (let b = 0; b < batches.length; b++) {
         if (controller.signal.aborted) break;
         const batch = batches[b];
+        const batchTokenHints: Record<string, string> = {};
+        if (isDocxLossless && targetSource?.inlineXmlDisplayMap) {
+          const idsInBatch = new Set(batch.map((item) => item.id));
+          for (const [k, v] of Object.entries(targetSource.inlineXmlDisplayMap)) {
+            const sepIdx = k.indexOf(":");
+            if (sepIdx > 0 && idsInBatch.has(k.slice(0, sepIdx)) && v) {
+              batchTokenHints[k] = v;
+            }
+          }
+        }
+        const pct = Math.round((b / Math.max(1, batches.length)) * 100);
         setCanvasProgressLabel(
-          `Chetak 1.2 removing plagiarism — Batch ${b + 1} of ${batches.length} (${tablesLocked} tables & ${diagramsLocked + imagesLocked} diagrams locked)…`
+          `Chetak 1.2 deep re-authoring — Batch ${b + 1}/${batches.length} (${pct}%) • ${tablesLocked} tables & ${diagramsLocked + imagesLocked} diagrams locked…`
         );
 
-        const res = await fetch("/api/chetak/plagiarism", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          signal: controller.signal,
-          body: JSON.stringify({
-            blocks: batch,
-            batchIndex: b,
-            model_tier: effectivePlagTier,
-          }),
-        });
+        let res: Response | null = null;
+        let data: Record<string, unknown> = {};
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0) {
+            await new Promise((r) => setTimeout(r, 2500));
+            if (controller.signal.aborted) break;
+          }
+          try {
+            res = await fetch("/api/chetak/plagiarism", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              signal: controller.signal,
+              body: JSON.stringify({
+                blocks: batch,
+                batchIndex: b,
+                model_tier: effectivePlagTier,
+                tokenHints: batchTokenHints,
+              }),
+            });
+            data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+            if (res.status < 500) break;
+          } catch (err: unknown) {
+            if ((err as { name?: string })?.name === "AbortError") {
+              res = null;
+              break;
+            }
+          }
+        }
 
-        const data = await res.json().catch(() => ({}));
+        if (controller.signal.aborted || !res) {
+          if (controller.signal.aborted) break;
+          for (const item of batch) {
+            totalFallbacks += 1;
+            xmlRewrittenMap[item.id] = item.text;
+            displayRewrittenMap[item.id] = isDocxLossless
+              ? replaceInlineXmlTokensForDisplay(item.id, item.text, targetSource?.inlineXmlDisplayMap)
+              : item.text;
+          }
+          continue;
+        }
+
         if (res.status === 401 || data?.code === "AUTH_REQUIRED") {
           setAuthModalMode("login");
           return;
@@ -872,12 +1372,11 @@ export default function ChetakChatInterface() {
         }
         if (res.status === 429 || data?.code === "USAGE_LIMIT_REACHED") {
           setUsageLimitModal(
-            data?.error || "Chetak usage limit reached. Please wait a moment or upgrade your plan."
+            String(data?.error || "") || "Chetak usage limit reached. Please wait a moment or upgrade your plan."
           );
           break;
         }
         if (!res.ok) {
-          alert(data?.error || `Batch ${b + 1} could not be processed. Preserving original text for safety.`);
           for (const item of batch) {
             totalFallbacks += 1;
             xmlRewrittenMap[item.id] = item.text;
@@ -892,6 +1391,7 @@ export default function ChetakChatInterface() {
           setAuthUsage(data.usage as ChetakUsageInfo);
         }
         totalSecondPass += Number(data?.secondPassCount) || 0;
+        totalThirdPass += Number(data?.thirdPassCount) || 0;
         totalFallbacks += Number(data?.fallbackOriginalCount) || 0;
 
         const batchMap = (data?.rewrittenMap || {}) as Record<string, string>;
@@ -920,6 +1420,7 @@ export default function ChetakChatInterface() {
           mode,
           audits: allAudits,
           secondPassBlocks: totalSecondPass,
+          thirdPassBlocks: totalThirdPass,
           fallbackOriginalBlocks: totalFallbacks,
           tablesLocked,
           diagramsLocked,
@@ -954,6 +1455,31 @@ export default function ChetakChatInterface() {
     ) {
       setExportingFormat("docx");
       try {
+        const safeName =
+          (exportTitle || canvasSourceFile.name)
+            .replace(/\.[^.]+$/, "")
+            .replace(/[^a-zA-Z0-9_-]+/g, "_")
+            .slice(0, 60) || "Manuscript";
+
+        // Primary: Browser-Native Lossless .docx Patch (instant, zero Vercel 4.5 MB limit, byte-for-byte media/charts/tables!)
+        if (canRunBrowserDocxEngine()) {
+          const origBytes = new Uint8Array(await canvasSourceFile.file.arrayBuffer());
+          const patched = await patchDocxBytesBrowser(origBytes, canvasDocxRewrittenMap);
+          const blob = new Blob([patched.bytes.buffer as ArrayBuffer], {
+            type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${safeName}_plagiarism_free.docx`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          return;
+        }
+
+        // Fallback: Server-side lossless patch (for small files on older browsers)
         const fd = new FormData();
         fd.append("file", canvasSourceFile.file);
         fd.append("rewrittenMap", JSON.stringify(canvasDocxRewrittenMap));
@@ -966,11 +1492,6 @@ export default function ChetakChatInterface() {
         if (res.ok) {
           const blob = await res.blob();
           const url = URL.createObjectURL(blob);
-          const safeName =
-            (exportTitle || canvasSourceFile.name)
-              .replace(/\.[^.]+$/, "")
-              .replace(/[^a-zA-Z0-9_-]+/g, "_")
-              .slice(0, 60) || "Manuscript";
           const a = document.createElement("a");
           a.href = url;
           a.download = `${safeName}_plagiarism_free.docx`;

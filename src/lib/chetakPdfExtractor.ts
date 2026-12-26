@@ -3,6 +3,8 @@
 
 import zlib from "zlib";
 
+export const MAX_PDF_PAGES = 100;
+
 export interface ExtractedPdfImage {
   index: number;
   pageNumber: number;
@@ -207,16 +209,98 @@ function parsePdfIndirectObjects(buffer: Buffer): Map<number, PdfObjectEntry> {
 }
 
 /**
+ * Accurately detects PDF page count for PDF 1.0–2.0 files:
+ * - Reads `/Type /Pages` root `/Count N` (both key orderings)
+ * - Falls back to counting `/Type /Page` entries including inside compressed `/ObjStm` streams
+ */
+export function detectPdfPageCount(buffer: Buffer): number {
+  const latin = buffer.toString("latin1");
+  let bestTreeCount = 0;
+
+  // Match /Type /Pages ... /Count N (within the same dictionary)
+  const pagesDictRe1 = /\/Type\s*\/Pages\b[^<>]*?\/Count\s+(\d+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = pagesDictRe1.exec(latin)) !== null) {
+    const c = parseInt(m[1], 10);
+    if (c > bestTreeCount && c < 10000) bestTreeCount = c;
+  }
+
+  // Match /Count N ... /Type /Pages (reversed key order)
+  const pagesDictRe2 = /\/Count\s+(\d+)[^<>]*?\/Type\s*\/Pages\b/g;
+  while ((m = pagesDictRe2.exec(latin)) !== null) {
+    const c = parseInt(m[1], 10);
+    if (c > bestTreeCount && c < 10000) bestTreeCount = c;
+  }
+
+  if (bestTreeCount > 0) return bestTreeCount;
+
+  // Uncompressed /Type /Page count
+  const rawPageMatches = latin.match(/\/Type\s*\/Page\b(?!s)/g);
+  let counted = rawPageMatches ? rawPageMatches.length : 0;
+
+  // Also inspect compressed PDF 1.5+ object streams (/ObjStm) if needed
+  let pos = 0;
+  let objStmCount = 0;
+  while (pos < buffer.length && objStmCount < 60) {
+    const idx = latin.indexOf("/ObjStm", pos);
+    if (idx === -1) break;
+    const streamIdx = latin.indexOf("stream", idx);
+    if (streamIdx === -1 || streamIdx - idx > 400) {
+      pos = idx + 7;
+      continue;
+    }
+    let dataStart = streamIdx + 6;
+    if (buffer[dataStart] === 0x0d && buffer[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (buffer[dataStart] === 0x0a || buffer[dataStart] === 0x0d) dataStart += 1;
+    const endIdx = buffer.indexOf("endstream", dataStart, "latin1");
+    if (endIdx === -1) break;
+
+    objStmCount += 1;
+    const inflated = inflateSafely(buffer.subarray(dataStart, endIdx));
+    if (inflated) {
+      const s = inflated.toString("latin1");
+      const m1 = s.match(/\/Type\s*\/Pages\b[^<>]*?\/Count\s+(\d+)/g);
+      if (m1) {
+        for (const hit of m1) {
+          const cm = hit.match(/\/Count\s+(\d+)/);
+          if (cm) {
+            const c = parseInt(cm[1], 10);
+            if (c > bestTreeCount && c < 10000) bestTreeCount = c;
+          }
+        }
+      }
+      const m2 = s.match(/\/Count\s+(\d+)[^<>]*?\/Type\s*\/Pages\b/g);
+      if (m2) {
+        for (const hit of m2) {
+          const cm = hit.match(/\/Count\s+(\d+)/);
+          if (cm) {
+            const c = parseInt(cm[1], 10);
+            if (c > bestTreeCount && c < 10000) bestTreeCount = c;
+          }
+        }
+      }
+      const pHits = s.match(/\/Type\s*\/Page\b(?!s)/g);
+      if (pHits) counted += pHits.length;
+    }
+    pos = endIdx + 9;
+  }
+
+  return Math.max(1, bestTreeCount || counted || 1);
+}
+
+/**
  * Extracts embedded raster images / diagrams from a PDF using pure Node.js:
  * - Collects and skips all `/SMask N 0 R` alpha mask objects so fake images are never emitted
  * - Maps `/Type /Page` -> `/Resources /XObject` refs to order images by page number
  * - Extracts `/DCTDecode` JPEGs directly (handles single filter or `[/FlateDecode /DCTDecode]`)
  * - Encodes 8-bit `/FlateDecode` `/DeviceRGB` & `/DeviceGray` images (with PNG Predictor 10–15) to PNG
+ * - Enforces cumulative byte budget `maxTotalBytes` so 100-page PDFs stay memory/payload safe
  */
 export function extractPdfImagesPureNode(
   buffer: Buffer,
-  maxImages = 30,
-  maxSingleBytes = 1_800_000
+  maxImages = 100,
+  maxSingleBytes = 1_800_000,
+  maxTotalBytes = 16_000_000
 ): ExtractedPdfImage[] {
   const objs = parsePdfIndirectObjects(buffer);
   if (objs.size === 0) return [];
@@ -358,24 +442,47 @@ export function extractPdfImagesPureNode(
     a.pageNumber !== b.pageNumber ? a.pageNumber - b.pageNumber : a.objNum - b.objNum
   );
 
-  return candidates.slice(0, maxImages).map((c, idx) => ({
-    index: idx + 1,
-    pageNumber: c.pageNumber === 9999 ? idx + 1 : c.pageNumber,
-    mimeType: c.mimeType,
-    dataUri: c.dataUri,
-    width: c.width,
-    height: c.height,
-    byteLength: c.byteLength,
-  }));
+  const selected: ExtractedPdfImage[] = [];
+  let totalBytes = 0;
+  for (let idx = 0; idx < candidates.length && selected.length < maxImages; idx++) {
+    const c = candidates[idx];
+    if (totalBytes + c.byteLength > maxTotalBytes) break;
+    totalBytes += c.byteLength;
+    selected.push({
+      index: selected.length + 1,
+      pageNumber: c.pageNumber === 9999 ? selected.length + 1 : c.pageNumber,
+      mimeType: c.mimeType,
+      dataUri: c.dataUri,
+      width: c.width,
+      height: c.height,
+      byteLength: c.byteLength,
+    });
+  }
+  return selected;
+}
+
+function decodePdfHexString(hexRaw: string): string {
+  const clean = hexRaw.replace(/[^0-9a-fA-F]/g, "");
+  if (clean.length < 2) return "";
+  const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
+  const buf = Buffer.from(padded, "hex");
+  // UTF-16BE BOM (FE FF)
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    let out = "";
+    for (let i = 2; i + 1 < buf.length; i += 2) {
+      out += String.fromCharCode((buf[i] << 8) | buf[i + 1]);
+    }
+    return out;
+  }
+  return buf.toString("latin1");
 }
 
 /**
- * Pure Node.js PDF text extractor (decompressed FlateDecode streams, Tj / TJ operators, kerning spaces & Td/T* newlines).
+ * Pure Node.js PDF text extractor (decompressed FlateDecode streams, Tj / TJ operators,
+ * literal (...) and hex <...> strings incl. UTF-16BE, kerning spaces & Td/T* newlines).
  */
 export function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: number } {
-  const latin = buffer.toString("latin1");
-  const pageMatches = latin.match(/\/Type\s*\/Page\b(?!s)/g);
-  const pages = pageMatches ? Math.min(pageMatches.length, 500) : 1;
+  const pages = detectPdfPageCount(buffer);
 
   const chunks: string[] = [];
   const decodePdfString = (raw: string): string =>
@@ -393,8 +500,9 @@ export function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: n
     let btMatch: RegExpExecArray | null;
     while ((btMatch = btRegex.exec(streamStr)) !== null) {
       const block = btMatch[1];
-      // Extract strings, TJ kerning numbers, and line breaks cleanly
-      const tokenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)|(-?\d+(?:\.\d+)?)\s*(?=[(\[])|\b(T\*|TD|Td|Tm)\b/g;
+      // Extract literal strings, hex strings, TJ kerning numbers, and line breaks cleanly
+      const tokenRegex =
+        /\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9a-fA-F\s]{2,})>|(-?\d+(?:\.\d+)?)\s*(?=[(\[<])|\b(T\*|TD|Td|Tm)\b/g;
       let tMatch: RegExpExecArray | null;
       const lineParts: string[] = [];
       while ((tMatch = tokenRegex.exec(block)) !== null) {
@@ -404,12 +512,17 @@ export function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: n
             lineParts.push(decoded);
           }
         } else if (tMatch[2] !== undefined) {
+          const decoded = decodePdfHexString(tMatch[2]);
+          if (decoded && /[\x20-\x7E\u00A0-\u024F]/.test(decoded)) {
+            lineParts.push(decoded);
+          }
+        } else if (tMatch[3] !== undefined) {
           // Large negative kerning inside TJ arrays represents word spacing
-          const kern = parseFloat(tMatch[2]);
+          const kern = parseFloat(tMatch[3]);
           if (kern <= -140 && lineParts.length > 0 && !lineParts[lineParts.length - 1].endsWith(" ")) {
             lineParts.push(" ");
           }
-        } else if (tMatch[3] === "T*" || tMatch[3] === "Td" || tMatch[3] === "TD" || tMatch[3] === "Tm") {
+        } else if (tMatch[4] === "T*" || tMatch[4] === "Td" || tMatch[4] === "TD" || tMatch[4] === "Tm") {
           if (lineParts.length > 0) {
             chunks.push(lineParts.join(""));
             lineParts.length = 0;

@@ -557,8 +557,8 @@ const ChetakMarkdown = React.memo(function ChetakMarkdown({ content }: ChetakMar
       continue;
     }
 
-    // Embedded Markdown Images ![caption](data:image/...) — preserve uploaded .docx figures cleanly
-    const imgLineMatch = trimmed.match(/^!\[([^\]]*)\]\((data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)\)$/);
+    // Embedded Markdown Images ![caption](data:image/... or blob:...) — preserve uploaded .docx/PDF figures cleanly
+    const imgLineMatch = trimmed.match(/^!\[([^\]]*)\]\(((?:data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+|blob:[^\s)]+))\)$/);
     if (imgLineMatch) {
       const caption = imgLineMatch[1] || "Document Figure";
       const src = imgLineMatch[2];

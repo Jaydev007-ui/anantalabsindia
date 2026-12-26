@@ -856,7 +856,7 @@ function renderMarkdownToScientificHtml(
       continue;
     }
 
-    const htmlDataImgMatch = trimmed.match(/^!\[([^\]]*)\]\((data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)\)$/);
+    const htmlDataImgMatch = trimmed.match(/^!\[([^\]]*)\]\(((?:data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+|blob:[^\s)]+))\)$/);
     if (htmlDataImgMatch) {
       const alt = escHtml(htmlDataImgMatch[1] || "Document Figure");
       out.push(`<div class="svg-figure"><img src="${htmlDataImgMatch[2]}" alt="${alt}" /></div>`);

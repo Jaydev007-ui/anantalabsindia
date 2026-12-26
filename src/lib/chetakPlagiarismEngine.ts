@@ -37,6 +37,11 @@ export interface BlockAuditResult {
   passed: boolean;
   needsSecondPass: boolean;
   overlapPct: number;
+  overlap3GramPct: number;
+  overlap4GramPct: number;
+  contentTrigramOverlapPct: number;
+  lexicalOverlapPct: number;
+  scannerRiskPct: number;
   maxConsecutiveMatch: number;
   overlappingPhrases: string[];
   missingTokens: string[];
@@ -51,8 +56,11 @@ export interface PlagiarismAuditReport {
   totalProseBlocks: number;
   rewrittenBlocks: number;
   secondPassBlocks: number;
+  thirdPassBlocks: number;
   fallbackOriginalBlocks: number;
   avgOverlapPct: number;
+  scannerSimilarityPct: number;
+  coveragePct: number;
   maxConsecutiveMatch: number;
   originalityScorePct: number;
   tablesLocked: number;
@@ -65,10 +73,19 @@ export interface PlagiarismAuditReport {
 }
 
 const LOCKED_SECTION_HEADING_RE =
-  /^(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?\s+)?(?:references|bibliography|works\s+cited|literature\s+cited|declarations?|nomenclature|list\s+of\s+(?:symbols|abbreviations|acronyms)|abbreviations|acronyms|acknowledg(?:e)?ments?|funding|conflict(?:s)?\s+of\s+interest|competing\s+interests?|author(?:\s+s)?\s+contributions?|data\s+availability|ethics?\s+(?:statement|approval)|ethical\s+approval)\b/i;
+  /^(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?\s+)?(?:references|bibliography|works\s+cited|literature\s+cited|nomenclature|list\s+of\s+(?:symbols|abbreviations|acronyms)|abbreviations|acronyms)\b/i;
+
+const NOMENCLATURE_SECTION_RE =
+  /^(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?\s+)?(?:nomenclature|list\s+of\s+(?:symbols|abbreviations|acronyms)|abbreviations|acronyms)\b/i;
+
+const BODY_SECTION_HEADING_RE =
+  /^(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?\s+[A-Z][A-Za-z0-9\s,&\-():/]{1,80}|(?:abstract|introduction|background|literature\s+review|materials?\s+and\s+methods?|methodology|methods?|experimental(?:\s+setup|\s+procedure)?|mathematical\s+model(?:l)?ing|theoretical\s+framework|results?(?:\s+and\s+discussion)?|discussion|conclusions?|declarations?|acknowledg(?:e)?ments?|funding|data\s+availability|appendix)\b)/i;
 
 const CAPTION_LINE_RE =
   /^(?:\*{1,2}|_{1,2})?\s*(?:figure|fig\.?|table|tbl\.?|scheme|algorithm|plate|chart|graph)\s*(?:\d+(?:\.\d+)*|[IVX]+|[A-Z]\.\d+)\s*(?:\*{1,2}|_{1,2})?(?:\s*[:.\-—–]|\s+[A-Z])/i;
+
+const BODY_DISCUSSION_VERB_RE =
+  /\b(?:shows?\s+that|demonstrates?\s+that|illustrates?\s+that|indicates?\s+that|reveals?\s+that|confirms?\s+that|depicts?\s+how|presents?\s+the\s+results|compares?\s+the|as\s+seen\s+in|can\s+be\s+observed|is\s+observed\s+that|clearly\s+shows?|further\s+confirms?)\b/i;
 
 const FIGURE_MARKER_RE =
   /^\s*\*\*\s*\[\s*(?:figure|fig\.?)\s+\d+[^\]]*\]\s*\*\*\s*$/i;
@@ -77,7 +94,7 @@ const METADATA_LINE_RE =
   /^(?:\*{1,2})?(?:keywords?|key\s+words?|index\s+terms?|authors?|affiliations?|correspond(?:ing|ence)|e-?mail|orcid|doi|received|accepted|published|issn|isbn|journal|volume|issue|pages?|copyright|license|©)(?:\*{1,2})?\s*:/i;
 
 const IMAGE_LINE_RE =
-  /^!\[[^\]]*\]\((?:data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=\s]+|https?:\/\/[^\s)]+)\)\s*$/;
+  /^!\[[^\]]*\]\((?:data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=\s]+|blob:[^\s)]+|https?:\/\/[^\s)]+)\)\s*$/;
 
 const TABLE_SEP_RE = /^\|[\s\-:|]+\|$/;
 
@@ -86,10 +103,18 @@ const STANDALONE_CITATION_RE = /^\[\d+\]\s+\S+|^(\d+)\.\s+[A-Z][a-zA-Z\-']+/;
 function countPlainWords(text: string): number {
   const cleaned = text
     .replace(/⟦[TX]\d+⟧/g, " ")
-    .replace(/!\[[^\]]*\]\(data:[^)]+\)/g, " ")
+    .replace(/!\[[^\]]*\]\((?:data:|blob:)[^)]+\)/g, " ")
     .trim();
   if (!cleaned) return 0;
   return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+function isStrictCaptionText(text: string): boolean {
+  const t = text.trim();
+  if (!CAPTION_LINE_RE.test(t)) return false;
+  if (countPlainWords(t) > 45) return false;
+  if (BODY_DISCUSSION_VERB_RE.test(t)) return false;
+  return true;
 }
 
 function getHeadingLevel(line: string): number | null {
@@ -110,7 +135,8 @@ function isBoldOnlyHeading(line: string): boolean {
   const t = line.trim();
   const m = t.match(/^\*\*([^*]{2,90})\*\*$/);
   if (!m) return false;
-  return LOCKED_SECTION_HEADING_RE.test(m[1].trim());
+  const inner = m[1].trim();
+  return LOCKED_SECTION_HEADING_RE.test(inner) || BODY_SECTION_HEADING_RE.test(inner);
 }
 
 /**
@@ -136,6 +162,7 @@ export function parseDocumentBlocks(markdown: string): {
   let proseCounter = 0;
   let inLockedSectionLevel: number | null = null;
   let inReferencesSection = false;
+  let inNomenclatureSection = false;
   let proseBuf: string[] = [];
 
   const pushLocked = (category: LockedBlockCategory, raw: string) => {
@@ -154,6 +181,14 @@ export function parseDocumentBlocks(markdown: string): {
     proseBuf = [];
     if (!joined) return;
 
+    const pWords = countPlainWords(joined);
+
+    // Auto-exit Nomenclature/Abbreviations lock if real body prose (>= 18 words) resumes
+    if (inNomenclatureSection && pWords >= 18) {
+      inLockedSectionLevel = null;
+      inNomenclatureSection = false;
+    }
+
     if (inLockedSectionLevel !== null) {
       pushLocked(inReferencesSection ? "references" : "metadata", joined);
       return;
@@ -169,7 +204,7 @@ export function parseDocumentBlocks(markdown: string): {
       return;
     }
 
-    if (CAPTION_LINE_RE.test(joined) && !joined.includes("\n")) {
+    if (isStrictCaptionText(joined) && !joined.includes("\n")) {
       pushLocked("caption", joined);
       return;
     }
@@ -180,7 +215,7 @@ export function parseDocumentBlocks(markdown: string): {
     }
 
     // Short non-prose lines (headers, affiliations, equation numbers, system notices)
-    if (countPlainWords(joined) < 6) {
+    if (pWords < 5) {
       pushLocked("metadata", joined);
       return;
     }
@@ -316,9 +351,11 @@ export function parseDocumentBlocks(markdown: string): {
         inReferencesSection = /\b(?:references|bibliography|works\s+cited|literature\s+cited)\b/i.test(
           cleanHeading
         );
-      } else if (inLockedSectionLevel !== null && effectiveLevel <= inLockedSectionLevel) {
+        inNomenclatureSection = NOMENCLATURE_SECTION_RE.test(cleanHeading);
+      } else if (inLockedSectionLevel !== null && (effectiveLevel <= inLockedSectionLevel || BODY_SECTION_HEADING_RE.test(cleanHeading))) {
         inLockedSectionLevel = null;
         inReferencesSection = false;
+        inNomenclatureSection = false;
       }
 
       pushLocked("heading", line);
@@ -326,27 +363,30 @@ export function parseDocumentBlocks(markdown: string): {
       continue;
     }
 
-    // 9. Standalone figure/table caption lines
+    // 9. Standalone figure/table caption lines (strict: <= 45 words and no body-discussion verbs)
     if (CAPTION_LINE_RE.test(trimmed) && proseBuf.length === 0) {
       const capLines: string[] = [line];
-      i++;
-      // Keep immediate continuation lines of a multi-line caption together only if blank line follows
+      let j = i + 1;
       while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !lines[i].trim().startsWith("|") &&
-        !lines[i].trim().startsWith("```") &&
-        !lines[i].trim().startsWith("$$") &&
-        !IMAGE_LINE_RE.test(lines[i].trim()) &&
-        !CAPTION_LINE_RE.test(lines[i].trim()) &&
-        getHeadingLevel(lines[i].trim()) === null &&
+        j < lines.length &&
+        lines[j].trim() &&
+        !lines[j].trim().startsWith("|") &&
+        !lines[j].trim().startsWith("```") &&
+        !lines[j].trim().startsWith("$$") &&
+        !IMAGE_LINE_RE.test(lines[j].trim()) &&
+        !CAPTION_LINE_RE.test(lines[j].trim()) &&
+        getHeadingLevel(lines[j].trim()) === null &&
         capLines.join(" ").length < 320
       ) {
-        capLines.push(lines[i]);
-        i++;
+        capLines.push(lines[j]);
+        j++;
       }
-      pushLocked("caption", capLines.join("\n"));
-      continue;
+      const joinedCap = capLines.join("\n");
+      if (isStrictCaptionText(joinedCap)) {
+        pushLocked("caption", joinedCap);
+        i = j;
+        continue;
+      }
     }
 
     // 10. Blank line separates paragraphs
@@ -546,9 +586,216 @@ function tokenizeForOverlap(text: string): string[] {
     .filter((w) => w.length > 0);
 }
 
+const STOPWORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "been", "being", "between", "both", "by", "can",
+  "could", "did", "do", "does", "during", "each", "either", "for", "from", "further", "had",
+  "has", "have", "having", "here", "how", "if", "in", "into", "is", "it", "its", "may", "might",
+  "more", "most", "much", "must", "neither", "no", "nor", "not", "of", "on", "once", "only",
+  "or", "other", "our", "out", "over", "own", "same", "shall", "should", "since", "so", "some",
+  "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this",
+  "those", "through", "to", "too", "under", "until", "up", "upon", "use", "used", "using",
+  "very", "was", "we", "were", "what", "when", "where", "which", "while", "who", "whom", "why",
+  "will", "with", "within", "without", "would", "also", "thus", "hence", "therefore", "however",
+]);
+
+function lightStem(word: string): string {
+  if (word.length <= 4) return word;
+  if (word.endsWith("ation") && word.length > 7) return word.slice(0, -5);
+  if (word.endsWith("tion") && word.length > 6) return word.slice(0, -4);
+  if (word.endsWith("ment") && word.length > 6) return word.slice(0, -4);
+  if (word.endsWith("ness") && word.length > 6) return word.slice(0, -4);
+  if (word.endsWith("ity") && word.length > 5) return word.slice(0, -3);
+  if (word.endsWith("ing") && word.length > 5) return word.slice(0, -3);
+  if (word.endsWith("ies") && word.length > 4) return `${word.slice(0, -3)}y`;
+  if (word.endsWith("ed") && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith("ly") && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith("es") && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith("s") && !word.endsWith("ss") && word.length > 4) return word.slice(0, -1);
+  return word;
+}
+
+function contentTokens(words: string[]): { raw: string[]; stemmed: string[] } {
+  const raw: string[] = [];
+  const stemmed: string[] = [];
+  for (const w of words) {
+    if (STOPWORDS.has(w)) continue;
+    if (/^\d+(?:\.\d+)?$/.test(w)) continue;
+    if (w.length <= 2) continue;
+    raw.push(w);
+    stemmed.push(lightStem(w));
+  }
+  return { raw, stemmed };
+}
+
+function ngramContainment(
+  origTokens: string[],
+  newTokens: string[],
+  n: number
+): { pct: number; samples: string[] } {
+  if (origTokens.length < n || newTokens.length < n) {
+    return { pct: 0, samples: [] };
+  }
+  const origSet = new Set<string>();
+  for (let i = 0; i <= origTokens.length - n; i++) {
+    origSet.add(origTokens.slice(i, i + n).join(" "));
+  }
+  let matches = 0;
+  const total = newTokens.length - n + 1;
+  const samples: string[] = [];
+  for (let j = 0; j <= newTokens.length - n; j++) {
+    const ng = newTokens.slice(j, j + n).join(" ");
+    if (origSet.has(ng)) {
+      matches++;
+      if (samples.length < 10) samples.push(ng);
+    }
+  }
+  return {
+    pct: Math.round((matches / Math.max(1, total)) * 1000) / 10,
+    samples,
+  };
+}
+
 /**
- * Computes n-gram containment overlap (%) and longest consecutive matching word run
- * between original and rewritten text.
+ * Multi-signal external-scanner similarity engine calibrated to detect verbatim AND
+ * mosaic/patchwriting plagiarism (Turnitin / iThenticate / DrillBit / DupliChecker).
+ */
+export function computeScannerSimilarity(
+  original: string,
+  rewritten: string
+): {
+  overlapPct: number;
+  overlap3GramPct: number;
+  overlap4GramPct: number;
+  contentTrigramOverlapPct: number;
+  lexicalOverlapPct: number;
+  scannerRiskPct: number;
+  maxConsecutiveMatch: number;
+  overlappingPhrases: string[];
+  origContentWordCount: number;
+} {
+  const origWords = tokenizeForOverlap(original);
+  const newWords = tokenizeForOverlap(rewritten);
+
+  if (origWords.length === 0 || newWords.length === 0) {
+    return {
+      overlapPct: 0,
+      overlap3GramPct: 0,
+      overlap4GramPct: 0,
+      contentTrigramOverlapPct: 0,
+      lexicalOverlapPct: 0,
+      scannerRiskPct: 0,
+      maxConsecutiveMatch: 0,
+      overlappingPhrases: [],
+      origContentWordCount: 0,
+    };
+  }
+
+  // Longest contiguous exact word run + collect all 3+ word exact spans
+  const positions = new Map<string, number[]>();
+  for (let i = 0; i < origWords.length; i++) {
+    const w = origWords[i];
+    const arr = positions.get(w);
+    if (arr) arr.push(i);
+    else positions.set(w, [i]);
+  }
+
+  let maxConsecutiveMatch = 0;
+  const exactPhrases = new Set<string>();
+
+  for (let j = 0; j < newWords.length; j++) {
+    const starts = positions.get(newWords[j]);
+    if (!starts) continue;
+    for (const i of starts) {
+      if (i > 0 && j > 0 && origWords[i - 1] === newWords[j - 1]) continue;
+      let len = 0;
+      while (
+        i + len < origWords.length &&
+        j + len < newWords.length &&
+        origWords[i + len] === newWords[j + len]
+      ) {
+        len++;
+      }
+      if (len > maxConsecutiveMatch) maxConsecutiveMatch = len;
+      if (len >= 3) {
+        exactPhrases.add(newWords.slice(j, j + Math.min(len, 10)).join(" "));
+      }
+    }
+  }
+
+  const g5 = ngramContainment(origWords, newWords, 5);
+  const g4 = ngramContainment(origWords, newWords, 4);
+  const g3 = ngramContainment(origWords, newWords, 3);
+
+  // Stopword-stripped stemmed content-word trigrams (catches 1-word-every-4 mosaic swaps!)
+  const origContent = contentTokens(origWords);
+  const newContent = contentTokens(newWords);
+  const contentG3 = ngramContainment(origContent.stemmed, newContent.stemmed, 3);
+
+  // Map matching content-word trigram stems back to readable raw word sequences for banning
+  const contentBanPhrases: string[] = [];
+  if (origContent.stemmed.length >= 3 && newContent.stemmed.length >= 3) {
+    const origCSet = new Set<string>();
+    for (let i = 0; i <= origContent.stemmed.length - 3; i++) {
+      origCSet.add(origContent.stemmed.slice(i, i + 3).join(" "));
+    }
+    for (let j = 0; j <= newContent.stemmed.length - 3; j++) {
+      const key = newContent.stemmed.slice(j, j + 3).join(" ");
+      if (origCSet.has(key) && contentBanPhrases.length < 6) {
+        contentBanPhrases.push(newContent.raw.slice(j, j + 3).join(" "));
+      }
+    }
+  }
+
+  // Stemmed content-word lexical overlap (excluding stopwords, citations, pure numbers)
+  const origStemSet = new Set(origContent.stemmed);
+  let sharedContent = 0;
+  for (const s of newContent.stemmed) {
+    if (origStemSet.has(s)) sharedContent++;
+  }
+  const lexicalOverlapPct =
+    newContent.stemmed.length === 0
+      ? 0
+      : Math.round((sharedContent / newContent.stemmed.length) * 1000) / 10;
+
+  // Weighted external-scanner similarity estimate
+  const scannerRiskPct = Math.min(
+    100,
+    Math.round(
+      (g4.pct * 0.35 +
+        g3.pct * 0.25 +
+        contentG3.pct * 0.3 +
+        Math.max(0, lexicalOverlapPct - 35) * 0.6) *
+        10
+    ) / 10
+  );
+
+  // Short-sentence fallback if fewer than 4 words
+  const effective4GramPct =
+    origWords.length < 4 || newWords.length < 4
+      ? maxConsecutiveMatch >= Math.min(origWords.length, newWords.length)
+        ? 100
+        : Math.round((maxConsecutiveMatch / Math.max(1, newWords.length)) * 1000) / 10
+      : g4.pct;
+
+  const overlappingPhrases = Array.from(
+    new Set([...exactPhrases, ...g4.samples, ...g3.samples, ...contentBanPhrases])
+  ).slice(0, 12);
+
+  return {
+    overlapPct: g5.pct,
+    overlap3GramPct: g3.pct,
+    overlap4GramPct: effective4GramPct,
+    contentTrigramOverlapPct: contentG3.pct,
+    lexicalOverlapPct,
+    scannerRiskPct,
+    maxConsecutiveMatch,
+    overlappingPhrases,
+    origContentWordCount: origContent.stemmed.length,
+  };
+}
+
+/**
+ * Computes n-gram containment overlap (%) and longest consecutive matching word run.
  */
 export function computeShingleOverlap(
   original: string,
@@ -559,87 +806,22 @@ export function computeShingleOverlap(
   maxConsecutiveMatch: number;
   overlappingPhrases: string[];
 } {
-  const origWords = tokenizeForOverlap(original);
-  const newWords = tokenizeForOverlap(rewritten);
-
-  if (origWords.length === 0 || newWords.length === 0) {
-    return { overlapPct: 0, maxConsecutiveMatch: 0, overlappingPhrases: [] };
-  }
-
-  // Longest contiguous common word run (sliding index lookup)
-  const positions = new Map<string, number[]>();
-  for (let i = 0; i < origWords.length; i++) {
-    const w = origWords[i];
-    const arr = positions.get(w);
-    if (arr) arr.push(i);
-    else positions.set(w, [i]);
-  }
-
-  let maxConsecutiveMatch = 0;
-  let bestPhrase = "";
-  const longPhrases = new Set<string>();
-
-  for (let j = 0; j < newWords.length; j++) {
-    const starts = positions.get(newWords[j]);
-    if (!starts) continue;
-    for (const i of starts) {
-      // Only extend from run starts to avoid O(n^2) redundant work
-      if (i > 0 && j > 0 && origWords[i - 1] === newWords[j - 1]) continue;
-      let len = 0;
-      while (
-        i + len < origWords.length &&
-        j + len < newWords.length &&
-        origWords[i + len] === newWords[j + len]
-      ) {
-        len++;
-      }
-      if (len > maxConsecutiveMatch) {
-        maxConsecutiveMatch = len;
-        bestPhrase = newWords.slice(j, j + len).join(" ");
-      }
-      if (len >= Math.max(5, n)) {
-        longPhrases.add(newWords.slice(j, j + Math.min(len, 10)).join(" "));
-      }
-    }
-  }
-
-  // N-gram containment overlap
-  if (origWords.length < n || newWords.length < n) {
-    const overlapPct =
-      maxConsecutiveMatch >= Math.min(origWords.length, newWords.length)
-        ? 100
-        : Math.round((maxConsecutiveMatch / Math.max(1, newWords.length)) * 1000) / 10;
+  const sim = computeScannerSimilarity(original, rewritten);
+  if (n === 5) {
     return {
-      overlapPct,
-      maxConsecutiveMatch,
-      overlappingPhrases: bestPhrase && maxConsecutiveMatch >= 4 ? [bestPhrase] : [],
+      overlapPct: sim.overlapPct,
+      maxConsecutiveMatch: sim.maxConsecutiveMatch,
+      overlappingPhrases: sim.overlappingPhrases,
     };
   }
-
-  const origShingles = new Set<string>();
-  for (let i = 0; i <= origWords.length - n; i++) {
-    origShingles.add(origWords.slice(i, i + n).join(" "));
-  }
-
-  let matches = 0;
-  const totalNewShingles = newWords.length - n + 1;
-  const matchedSamples: string[] = [];
-  for (let j = 0; j <= newWords.length - n; j++) {
-    const sh = newWords.slice(j, j + n).join(" ");
-    if (origShingles.has(sh)) {
-      matches++;
-      if (matchedSamples.length < 8) {
-        matchedSamples.push(sh);
-      }
-    }
-  }
-
-  const overlapPct = Math.round((matches / Math.max(1, totalNewShingles)) * 1000) / 10;
-  const overlappingPhrases = Array.from(
-    new Set([...longPhrases, ...matchedSamples])
-  ).slice(0, 8);
-
-  return { overlapPct, maxConsecutiveMatch, overlappingPhrases };
+  const origWords = tokenizeForOverlap(original);
+  const newWords = tokenizeForOverlap(rewritten);
+  const custom = ngramContainment(origWords, newWords, n);
+  return {
+    overlapPct: custom.pct,
+    maxConsecutiveMatch: sim.maxConsecutiveMatch,
+    overlappingPhrases: Array.from(new Set([...sim.overlappingPhrases, ...custom.samples])).slice(0, 12),
+  };
 }
 
 function extractCitations(text: string): string[] {
@@ -655,26 +837,28 @@ function extractKeyNumbers(text: string): string[] {
   // Remove tokens & bracketed citations before extracting empirical numeric values
   const cleaned = text
     .replace(/⟦[TX]\d+⟧/g, " ")
-    .replace(/\[\d+(?:\s*[-–,]\s*\d+)*\]/g, " ")
-    .replace(/\(?\b(?:19|20)\d{2}[a-z]?\)?/g, (m) => m); // keep years too
+    .replace(/\[\d+(?:\s*[-–,]\s*\d+)*\]/g, " ");
   const matches = cleaned.match(/(?<![a-zA-Z0-9_])[-+]?\d+(?:,\d{3})*(?:\.\d+)?%?(?![a-zA-Z0-9_])/g) || [];
   return Array.from(
     new Set(
       matches
         .map((m) => m.replace(/,/g, ""))
-        .filter((m) => m.length >= 1)
+        // Ignore bare single-digit integers (1-9) without % or decimal so "three" vs "3" doesn't falsely fail
+        .filter((m) => !(m.length === 1 && /^[1-9]$/.test(m)))
     )
   );
 }
 
 /**
- * Deterministically audits a rewritten prose block against its original:
- * - 5-gram overlap <= 10%
- * - max consecutive matching word run < 6
+ * Scanner-grade deterministic audit for a rewritten prose block:
+ * - 4-gram overlap <= 2%
+ * - 3-gram overlap <= 8%
+ * - stopword-stripped content trigram overlap <= 8% (blocks mosaic/patchwriting!)
+ * - max consecutive matching word run < 4 words
+ * - stemmed content-word lexical overlap <= 48% (when >= 12 content words)
  * - 100% inline vault token retention (⟦T...⟧ and ⟦X...⟧)
- * - 100% citation retention
- * - numeric fidelity
- * - length sanity (0.55 <= ratio <= 1.75)
+ * - 100% citation retention & empirical numeric fidelity
+ * - length sanity (0.55x–1.75x)
  */
 export function auditRewrittenBlock(
   original: string,
@@ -692,6 +876,11 @@ export function auditRewrittenBlock(
       passed: false,
       needsSecondPass: true,
       overlapPct: 100,
+      overlap3GramPct: 100,
+      overlap4GramPct: 100,
+      contentTrigramOverlapPct: 100,
+      lexicalOverlapPct: 100,
+      scannerRiskPct: 100,
       maxConsecutiveMatch: countPlainWords(cleanOrig),
       overlappingPhrases: [],
       missingTokens: [...requiredTokens],
@@ -702,9 +891,7 @@ export function auditRewrittenBlock(
     };
   }
 
-  const { overlapPct, maxConsecutiveMatch, overlappingPhrases } =
-    computeShingleOverlap(cleanOrig, cleanNew, 5);
-
+  const sim = computeScannerSimilarity(cleanOrig, cleanNew);
   const missingTokens = requiredTokens.filter((tok) => !cleanNew.includes(tok));
   const origCitations = extractCitations(cleanOrig);
   const missingCitations = origCitations.filter((c) => !cleanNew.includes(c));
@@ -726,9 +913,16 @@ export function auditRewrittenBlock(
   const newWords = countPlainWords(cleanNew);
   const wordRatio = Math.round((newWords / origWords) * 100) / 100;
 
-  if (overlapPct > 10) reasons.push(`5-gram overlap ${overlapPct}% exceeds 10%`);
-  if (maxConsecutiveMatch >= 6) {
-    reasons.push(`Longest consecutive match is ${maxConsecutiveMatch} words (max allowed: 5)`);
+  if (sim.overlap4GramPct > 2) reasons.push(`4-gram overlap ${sim.overlap4GramPct}% exceeds 2%`);
+  if (sim.overlap3GramPct > 8) reasons.push(`3-gram overlap ${sim.overlap3GramPct}% exceeds 8%`);
+  if (sim.contentTrigramOverlapPct > 8) {
+    reasons.push(`Content-word trigram overlap ${sim.contentTrigramOverlapPct}% exceeds 8% (mosaic risk)`);
+  }
+  if (sim.maxConsecutiveMatch >= 4) {
+    reasons.push(`Longest consecutive match is ${sim.maxConsecutiveMatch} words (max allowed: 3)`);
+  }
+  if (sim.origContentWordCount >= 12 && sim.lexicalOverlapPct > 48) {
+    reasons.push(`Lexical similarity ${sim.lexicalOverlapPct}% exceeds 48%`);
   }
   if (missingTokens.length > 0) {
     reasons.push(`Missing protected inline tokens: ${missingTokens.join(", ")}`);
@@ -737,7 +931,7 @@ export function auditRewrittenBlock(
     reasons.push(`Missing citations: ${missingCitations.join(", ")}`);
   }
   if (numbersPreservedPct < 100 && origNumbers.length > 0) {
-    reasons.push(`Only ${numbersPreservedPct}% of original numbers preserved`);
+    reasons.push(`Only ${numbersPreservedPct}% of original empirical numbers preserved`);
   }
   if (origWords >= 12 && (wordRatio < 0.55 || wordRatio > 1.75)) {
     reasons.push(`Word ratio ${wordRatio}x outside safe range (0.55x–1.75x)`);
@@ -748,9 +942,14 @@ export function auditRewrittenBlock(
     id: blockId,
     passed,
     needsSecondPass: !passed,
-    overlapPct,
-    maxConsecutiveMatch,
-    overlappingPhrases,
+    overlapPct: sim.overlapPct,
+    overlap3GramPct: sim.overlap3GramPct,
+    overlap4GramPct: sim.overlap4GramPct,
+    contentTrigramOverlapPct: sim.contentTrigramOverlapPct,
+    lexicalOverlapPct: sim.lexicalOverlapPct,
+    scannerRiskPct: sim.scannerRiskPct,
+    maxConsecutiveMatch: sim.maxConsecutiveMatch,
+    overlappingPhrases: sim.overlappingPhrases,
     missingTokens,
     missingCitations,
     numbersPreservedPct,
@@ -786,6 +985,7 @@ export function computeDocumentPlagiarismReport(params: {
   mode: "docx_lossless" | "pdf_vault" | "canvas_vault";
   audits: BlockAuditResult[];
   secondPassBlocks: number;
+  thirdPassBlocks?: number;
   fallbackOriginalBlocks: number;
   tablesLocked: number;
   diagramsLocked: number;
@@ -795,6 +995,10 @@ export function computeDocumentPlagiarismReport(params: {
 }): PlagiarismAuditReport {
   const totalProseBlocks = params.audits.length;
   const rewrittenBlocks = Math.max(0, totalProseBlocks - params.fallbackOriginalBlocks);
+  const coveragePct =
+    totalProseBlocks === 0
+      ? 100
+      : Math.round((rewrittenBlocks / totalProseBlocks) * 1000) / 10;
 
   const avgOverlapPct =
     totalProseBlocks === 0
@@ -803,12 +1007,24 @@ export function computeDocumentPlagiarismReport(params: {
           (params.audits.reduce((sum, a) => sum + a.overlapPct, 0) / totalProseBlocks) * 10
         ) / 10;
 
+  const scannerSimilarityPct =
+    totalProseBlocks === 0
+      ? 0
+      : Math.round(
+          (params.audits.reduce((sum, a) => sum + (a.scannerRiskPct ?? a.overlapPct), 0) /
+            totalProseBlocks) *
+            10
+        ) / 10;
+
   const maxConsecutiveMatch = params.audits.reduce(
     (max, a) => Math.max(max, a.maxConsecutiveMatch),
     0
   );
 
-  const originalityScorePct = Math.max(0, Math.min(100, Math.round((100 - avgOverlapPct) * 10) / 10));
+  const originalityScorePct = Math.max(
+    0,
+    Math.min(100, Math.round((100 - scannerSimilarityPct) * 10) / 10)
+  );
   const allIntegrityChecksPassed =
     params.fallbackOriginalBlocks === 0 &&
     params.audits.every((a) => a.missingTokens.length === 0 && a.missingCitations.length === 0);
@@ -818,8 +1034,11 @@ export function computeDocumentPlagiarismReport(params: {
     totalProseBlocks,
     rewrittenBlocks,
     secondPassBlocks: params.secondPassBlocks,
+    thirdPassBlocks: params.thirdPassBlocks ?? 0,
     fallbackOriginalBlocks: params.fallbackOriginalBlocks,
     avgOverlapPct,
+    scannerSimilarityPct,
+    coveragePct,
     maxConsecutiveMatch,
     originalityScorePct,
     tablesLocked: params.tablesLocked,
@@ -830,4 +1049,86 @@ export function computeDocumentPlagiarismReport(params: {
     allIntegrityChecksPassed,
     completedAt: new Date().toISOString(),
   };
+}
+
+export interface ExtractedFigureItem {
+  index: number;
+  pageNumber?: number;
+  dataUri: string;
+}
+
+/**
+ * Browser-safe helper that injects extracted PDF raster diagrams directly above matching
+ * `**[Figure N ...]**` or `Figure N:` captions in Markdown (appends unmatched figures cleanly).
+ */
+export function injectExtractedImagesIntoMarkdown(
+  markdown: string,
+  images: ExtractedFigureItem[]
+): { markdown: string; injectedCount: number } {
+  if (!images || images.length === 0) {
+    return { markdown, injectedCount: 0 };
+  }
+
+  const lines = (markdown || "").replace(/\r\n/g, "\n").split("\n");
+  const used = new Set<number>();
+  let injectedCount = 0;
+  const outLines: string[] = [];
+
+  const figMarkerRe = /^\s*(?:\*{0,2}\[\s*)?(?:figure|fig\.?)\s*(\d+)\b/i;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const match = line.match(figMarkerRe);
+    if (match) {
+      const figNum = parseInt(match[1], 10);
+      const exactIdx = images.findIndex((img, k) => !used.has(k) && img.index === figNum);
+      const fallbackIdx =
+        exactIdx !== -1 ? exactIdx : images.findIndex((_, k) => !used.has(k));
+
+      let prevNonEmpty = "";
+      for (let p = outLines.length - 1; p >= 0; p--) {
+        if (outLines[p].trim()) {
+          prevNonEmpty = outLines[p].trim();
+          break;
+        }
+      }
+
+      if (fallbackIdx !== -1 && !prevNonEmpty.startsWith("![")) {
+        used.add(fallbackIdx);
+        injectedCount += 1;
+        outLines.push(`![Figure ${images[fallbackIdx].index}](${images[fallbackIdx].dataUri})`);
+        outLines.push("");
+      }
+    }
+    outLines.push(line);
+  }
+
+  const leftovers = images.filter((_, k) => !used.has(k));
+  if (leftovers.length > 0) {
+    outLines.push("");
+    outLines.push("## Extracted Figures");
+    for (const img of leftovers) {
+      outLines.push("");
+      outLines.push(`![Figure ${img.index}](${img.dataUri})`);
+      injectedCount += 1;
+    }
+  }
+
+  return { markdown: outLines.join("\n"), injectedCount };
+}
+
+/**
+ * Browser-safe GFM Markdown table counter shared by Canvas components.
+ */
+export function countMarkdownTablesClient(markdown: string): number {
+  const lines = (markdown || "").replace(/\r\n/g, "\n").split("\n");
+  let count = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (lines[i].trim().startsWith("|") && /^\|[\s\-:|]+\|$/.test(lines[i + 1].trim())) {
+      count += 1;
+      i += 1;
+      while (i < lines.length && lines[i].trim().startsWith("|")) i += 1;
+    }
+  }
+  return count;
 }

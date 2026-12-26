@@ -29,7 +29,7 @@ import {
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
 
-const MAX_BLOCKS_PER_BATCH = 25;
+const MAX_BLOCKS_PER_BATCH = 30;
 
 function stripThinking(raw: string): string {
   return String(raw || "")
@@ -325,26 +325,37 @@ async function callChetak12Completion(
 }
 
 const PASS1_SYSTEM_PROMPT = [
-  "You are Chetak 1.2 Academic Plagiarism Remover by Ananta Labs India.",
-  "Your mission is to deeply paraphrase and restructure each numbered academic prose block so that it achieves NEAR-ZERO textual overlap (< 10% 5-gram overlap, NEVER 6 or more consecutive words identical to the original) while preserving 100% scientific meaning, precision, and academic rigor.",
-  "MANDATORY STRUCTURAL & ACCURACY RULES:",
-  "1. COMPLETELY RESTRUCTURE every sentence: change clause ordering, voice (active/passive), sentence boundaries (split or merge clauses naturally), and academic phrasing. Do NOT do lazy synonym swaps.",
-  "2. PRESERVE EVERY PROTECTED TOKEN VERBATIM: Any token shaped like `⟦T1⟧`, `⟦T2⟧`, `⟦X1⟧`, `⟦X2⟧`, etc. represents a locked mathematical equation, code snippet, hyperlink, DOI, or footnote XML node. You MUST keep EVERY single one exact, character-for-character, in its proper logical position. NEVER delete, alter, or translate them.",
-  "3. PRESERVE 100% OF ALL FACTS, NUMBERS, PERCENTAGES, UNITS, P-VALUES, R² VALUES, AND CITATIONS (e.g., `[1]`, `[2–5]`, `(Author et al., 2024)`) verbatim with zero distortion or invention.",
-  "4. NEVER add AI clichés ('delve into', 'tapestry', 'pivotal role', 'underscore the importance', 'it is worth noting that', 'multifaceted', 'realm of', 'ever-changing landscape', 'seamless', 'holistic approach'). Write like a senior Springer/Elsevier/IEEE journal author.",
-  "5. Maintain approximately the same word count (80%–125% of original). Never summarize, truncate, or drop technical claims.",
-  "6. STRICT OUTPUT FORMAT: Return EVERY block wrapped in the exact matching delimiter tags `<<<ID>>>` and `<<<END_ID>>>` with zero commentary, greetings, or explanations outside those tags.",
+  "You are Chetak 1.2 Radical Academic Re-Authoring Engine by Ananta Labs India.",
+  "Your job is to completely RE-AUTHOR each academic prose block from its underlying concepts so external plagiarism scanners (Turnitin, iThenticate, DrillBit, DupliChecker, QuillBot) find NEAR-ZERO similarity: ZERO 4-word consecutive matches, < 2% 4-gram overlap, < 8% content-word trigram overlap, and < 40% shared non-technical vocabulary.",
+  "CRITICAL ANTI-SCANNER RULES:",
+  "1. DO NOT PARAPHRASE SENTENCE-BY-SENTENCE OR DO SYNONYM SWAPS! First absorb the core meaning, then author brand-new sentences in a completely different rhetorical order: invert clause order, switch voice (active ↔ passive), split long sentences or combine short ones, and express cause-effect relationships from the opposite grammatical angle.",
+  "2. REPLACE ALL non-technical phrasing, verbs, adjectives, prepositions, and transitions completely. Only exact scientific nouns, units, numbers, chemical/model names, and proper nouns may stay when unavoidable.",
+  "3. PRESERVE EVERY PROTECTED TOKEN VERBATIM: Any token like `⟦T1⟧`, `⟦T2⟧`, `⟦X1⟧`, `⟦X2⟧` represents a locked mathematical equation, live Word/Zotero citation field, cross-reference, hyperlink, DOI, or footnote. Keep EVERY single token character-for-character inside the sentence where its meaning belongs (use any `[TOKEN HINTS]` line provided below to weave them in grammatically!).",
+  "4. PRESERVE 100% OF ALL FACTS, EMPIRICAL NUMBERS, PERCENTAGES, UNITS, P-VALUES, R² VALUES, AND CITATIONS (`[1]`, `[2–5]`, `(Author et al., 2024)`) verbatim with zero distortion or invention.",
+  "5. AVOID AI clichés ('delve into', 'tapestry', 'pivotal role', 'underscore the importance', 'it is worth noting that', 'multifaceted', 'realm of', 'ever-changing landscape', 'seamless', 'holistic approach'). Write like a senior Springer/Elsevier/IEEE author.",
+  "6. Maintain roughly 80%–125% of original length. Return ONLY the exact `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero commentary.",
 ].join("\n\n");
 
 function buildPass2SystemPrompt(): string {
   return [
     "You are Chetak 1.2 Deep Anti-Plagiarism Refinement Engine (Pass 2) by Ananta Labs India.",
-    "The previous rewrite of these blocks failed automated n-gram overlap or fidelity verification.",
-    "For each block, rewrite from scratch using a COMPLETELY DIFFERENT sentence architecture, argument sequence, and scholarly vocabulary:",
-    "1. ELIMINATE every flagged overlapping phrase completely — NEVER reuse 5+ consecutive words from the ORIGINAL block.",
-    "2. RESTORE 100% of any missing protected tokens (`⟦T1⟧`, `⟦X1⟧`, ...), citations (`[1]`, `(Author et al., 2024)`), and exact numeric values/SI units.",
-    "3. Keep scientific accuracy 100% intact and word length within 80%–125% of the ORIGINAL block.",
-    "4. Return ONLY the exact `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero extra text.",
+    "The previous draft of these blocks STILL triggered external-scanner similarity checks (verbatim 3/4-grams, mosaic content-word sequences, or high lexical overlap).",
+    "RE-AUTHOR every block from scratch:",
+    "1. STRICTLY BAN every flagged phrase listed under `BANNED PHRASES` — do NOT reuse even 3 consecutive words OR any listed content-word sequence from the original.",
+    "2. Flip the entire paragraph structure: open with the consequence, implication, or methodology instead of the original opening phrase. Vary sentence count and rhythm.",
+    "3. RESTORE 100% of required protected tokens (`⟦T...⟧`, `⟦X...⟧`), citations, and exact empirical numbers/SI units.",
+    "4. Return ONLY `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero commentary.",
+  ].join("\n\n");
+}
+
+function buildPass3SystemPrompt(): string {
+  return [
+    "You are Chetak 1.2 Concept-Distillation Re-Author (Pass 3 — Maximum Originality) by Ananta Labs India.",
+    "Two previous rewrites STILL showed elevated scanner similarity. Pretend you read the factual claims in a notebook and are now writing an entirely fresh paragraph for a different Q1 journal WITHOUT looking at the original wording:",
+    "1. ZERO 4-word consecutive matches and ZERO mosaic patches — change BOTH sentence architecture AND non-technical vocabulary aggressively.",
+    "2. Keep 100% of scientific facts, numbers, SI units, citations, and protected tokens (`⟦T...⟧`, `⟦X...⟧`) exact and grammatically natural.",
+    "3. Avoid robotic filler and AI clichés. Match original depth (~80%–125% length).",
+    "4. Return ONLY `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero extra text.",
   ].join("\n\n");
 }
 
@@ -352,10 +363,9 @@ function chooseBetterCandidate(
   origProtected: string,
   requiredTokens: string[],
   blockId: string,
-  cand1: { text: string; audit: BlockAuditResult } | null,
-  cand2: { text: string; audit: BlockAuditResult } | null
+  candidatesInput: Array<{ text: string; audit: BlockAuditResult } | null>
 ): { text: string; audit: BlockAuditResult; usedFallback: boolean } {
-  const candidates = [cand1, cand2].filter(Boolean) as Array<{
+  const candidates = candidatesInput.filter(Boolean) as Array<{
     text: string;
     audit: BlockAuditResult;
   }>;
@@ -381,7 +391,12 @@ function chooseBetterCandidate(
     };
   }
 
-  // Sort by: (1) fewest missing tokens, (2) fewest missing citations, (3) lowest overlapPct, (4) lowest maxConsecutiveMatch
+  // Rank candidates:
+  // 1) Fewest missing protected tokens
+  // 2) Fewest missing citations
+  // 3) Lowest scannerRiskPct (weighted 4-gram + 3-gram + content-trigram + lexical risk!)
+  // 4) Shortest maxConsecutiveMatch
+  // 5) Lowest contentTrigramOverlapPct
   safeXmlCandidates.sort((a, b) => {
     if (a.audit.missingTokens.length !== b.audit.missingTokens.length) {
       return a.audit.missingTokens.length - b.audit.missingTokens.length;
@@ -389,14 +404,16 @@ function chooseBetterCandidate(
     if (a.audit.missingCitations.length !== b.audit.missingCitations.length) {
       return a.audit.missingCitations.length - b.audit.missingCitations.length;
     }
-    if (a.audit.overlapPct !== b.audit.overlapPct) {
-      return a.audit.overlapPct - b.audit.overlapPct;
+    if (a.audit.scannerRiskPct !== b.audit.scannerRiskPct) {
+      return a.audit.scannerRiskPct - b.audit.scannerRiskPct;
     }
-    return a.audit.maxConsecutiveMatch - b.audit.maxConsecutiveMatch;
+    if (a.audit.maxConsecutiveMatch !== b.audit.maxConsecutiveMatch) {
+      return a.audit.maxConsecutiveMatch - b.audit.maxConsecutiveMatch;
+    }
+    return a.audit.contentTrigramOverlapPct - b.audit.contentTrigramOverlapPct;
   });
 
   const best = safeXmlCandidates[0];
-  // Never accept an empty or severely mangled rewrite missing inline tokens
   if (best.audit.missingTokens.length > 0 || best.audit.wordRatio < 0.35) {
     return {
       text: origProtected,
@@ -443,6 +460,10 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const rawBlocks = Array.isArray(body?.blocks) ? body.blocks : [];
     const batchIndex = Math.max(0, Number(body?.batchIndex) || 0);
+    const rawTokenHints =
+      body?.tokenHints && typeof body.tokenHints === "object" && !Array.isArray(body.tokenHints)
+        ? (body.tokenHints as Record<string, unknown>)
+        : {};
     const requestedModelTier =
       typeof body?.model_tier === "string" && body.model_tier.startsWith("chetak-1.2")
         ? body.model_tier
@@ -501,27 +522,42 @@ export async function POST(req: NextRequest) {
     // Step 1: Protect inline LaTeX math, code, URLs, DOIs into ⟦T...⟧ (preserving existing ⟦X...⟧)
     const prepared = blocks.map((b) => {
       const vault = protectInlineTokens(b.text);
+      const hintParts: string[] = [];
+      for (const tok of vault.requiredTokens) {
+        const display =
+          typeof rawTokenHints[`${b.id}:${tok}`] === "string"
+            ? String(rawTokenHints[`${b.id}:${tok}`]).trim()
+            : vault.tokenMap[tok] || "";
+        if (display) hintParts.push(`${tok}="${display.slice(0, 60)}"`);
+      }
       return {
         id: b.id,
         original: b.text,
         protectedText: vault.protectedText,
         tokenMap: vault.tokenMap,
         requiredTokens: vault.requiredTokens,
+        tokenHintLine:
+          hintParts.length > 0
+            ? `[TOKEN HINTS — keep exact token symbols: ${hintParts.slice(0, 12).join(", ")}]`
+            : "",
       };
     });
     const preparedById = new Map(prepared.map((p) => [p.id, p]));
     const expectedIds = prepared.map((p) => p.id);
 
-    // Step 2: Pass 1 deep academic restructuring
+    // Step 2: Pass 1 Radical Academic Re-Authoring (temp 0.65)
     const pass1Payload = buildPlagiarismBatchPayload(
-      prepared.map((p) => ({ id: p.id, text: p.protectedText }))
+      prepared.map((p) => ({
+        id: p.id,
+        text: p.tokenHintLine ? `${p.tokenHintLine}\n${p.protectedText}` : p.protectedText,
+      }))
     );
     const pass1Raw = await callChetak12Completion(
       PASS1_SYSTEM_PROMPT,
       pass1Payload,
       requestedModelTier,
       12288,
-      0.5
+      0.65
     );
     if (!pass1Raw) {
       return NextResponse.json(
@@ -533,12 +569,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const sanitizeOutputBlock = (raw: string): string =>
+      raw
+        .replace(/^\[TOKEN HINTS?:[^\]]*\]\s*/im, "")
+        .replace(/^\[REFINEMENT NOTES?:[^\]]*\]\s*/im, "")
+        .replace(/^BANNED PHRASES?:[^\n]*\n?/im, "")
+        .replace(/^ORIGINAL:\s*/im, "")
+        .trim();
+
     const pass1Parsed = parsePlagiarismBatchResponse(pass1Raw, expectedIds);
     const pass1Results = new Map<string, { text: string; audit: BlockAuditResult }>();
     const retryIds: string[] = [];
 
     for (const p of prepared) {
-      const rewritten = pass1Parsed[p.id];
+      const rawRewritten = pass1Parsed[p.id];
+      const rewritten = rawRewritten ? sanitizeOutputBlock(rawRewritten) : "";
       if (!rewritten) {
         retryIds.push(p.id);
         continue;
@@ -550,9 +595,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Step 3: Pass 2 automatic targeted refinement for any block exceeding overlap or fidelity bounds
+    // Step 3: Pass 2 Deep Anti-Plagiarism Refinement (temp 0.78) with explicit banned 3/4-grams & content phrases
     let secondPassCount = 0;
     const pass2Results = new Map<string, { text: string; audit: BlockAuditResult }>();
+    const pass3Ids: string[] = [];
 
     if (retryIds.length > 0) {
       secondPassCount = retryIds.length;
@@ -561,9 +607,10 @@ export async function POST(req: NextRequest) {
           const p = preparedById.get(id)!;
           const prev = pass1Results.get(id);
           const hints: string[] = [];
+          if (p.tokenHintLine) hints.push(p.tokenHintLine);
           if (prev?.audit.overlappingPhrases.length) {
             hints.push(
-              `FORBIDDEN OVERLAPPING PHRASES (do NOT repeat): ${prev.audit.overlappingPhrases
+              `BANNED PHRASES (DO NOT USE): ${prev.audit.overlappingPhrases
                 .map((ph) => `"${ph}"`)
                 .join(", ")}`
             );
@@ -579,7 +626,7 @@ export async function POST(req: NextRequest) {
           }
           return [
             `<<<${id}>>>`,
-            hints.length > 0 ? `[REFINEMENT NOTES: ${hints.join(" | ")}]` : "[REFINEMENT NOTE: Block was omitted in Pass 1 — rewrite completely.]",
+            hints.length > 0 ? hints.join("\n") : "[REFINEMENT NOTE: Block was omitted in Pass 1 — rewrite completely.]",
             `ORIGINAL:\n${p.protectedText}`,
             `<<<END_${id}>>>`,
           ].join("\n");
@@ -591,39 +638,101 @@ export async function POST(req: NextRequest) {
         retryPayload,
         requestedModelTier === "chetak-1.2-low" ? "chetak-1.2-medium" : requestedModelTier,
         12288,
-        0.65
+        0.78
       );
       if (pass2Raw) {
         const pass2Parsed = parsePlagiarismBatchResponse(pass2Raw, retryIds);
         for (const id of retryIds) {
           const p = preparedById.get(id)!;
-          const candidate = pass2Parsed[id];
-          if (!candidate) continue;
-          // Remove any leaked refinement note line if echoed
-          const cleanCandidate = candidate
-            .replace(/^\[REFINEMENT NOTES?:[^\]]*\]\s*/i, "")
-            .replace(/^ORIGINAL:\s*/i, "")
-            .trim();
-          if (!cleanCandidate) continue;
+          const rawCandidate = pass2Parsed[id];
+          const cleanCandidate = rawCandidate ? sanitizeOutputBlock(rawCandidate) : "";
+          if (!cleanCandidate) {
+            pass3Ids.push(id);
+            continue;
+          }
           const audit = auditRewrittenBlock(p.protectedText, cleanCandidate, p.requiredTokens, id);
           pass2Results.set(id, { text: cleanCandidate, audit });
+          if (
+            audit.maxConsecutiveMatch >= 4 ||
+            audit.overlap4GramPct > 2 ||
+            audit.contentTrigramOverlapPct > 10 ||
+            audit.lexicalOverlapPct > 50 ||
+            audit.missingTokens.length > 0 ||
+            audit.missingCitations.length > 0
+          ) {
+            pass3Ids.push(id);
+          }
+        }
+      } else {
+        pass3Ids.push(...retryIds);
+      }
+    }
+
+    // Step 4: Pass 3 Concept-Distillation Re-Author (temp 0.85, highest Chetak 1.2 tier)
+    let thirdPassCount = 0;
+    const pass3Results = new Map<string, { text: string; audit: BlockAuditResult }>();
+
+    if (pass3Ids.length > 0) {
+      thirdPassCount = pass3Ids.length;
+      const pass3Payload = pass3Ids
+        .map((id) => {
+          const p = preparedById.get(id)!;
+          const prev = pass2Results.get(id) || pass1Results.get(id);
+          const notes: string[] = [];
+          if (p.tokenHintLine) notes.push(p.tokenHintLine);
+          if (prev?.audit.overlappingPhrases.length) {
+            notes.push(
+              `BANNED PHRASES (ELIMINATE ALL): ${prev.audit.overlappingPhrases
+                .map((ph) => `"${ph}"`)
+                .join(", ")}`
+            );
+          }
+          if (prev?.audit.missingTokens.length) {
+            notes.push(`REQUIRED TOKENS: ${prev.audit.missingTokens.join(", ")}`);
+          }
+          if (prev?.audit.missingCitations.length) {
+            notes.push(`REQUIRED CITATIONS: ${prev.audit.missingCitations.join(", ")}`);
+          }
+          return [
+            `<<<${id}>>>`,
+            notes.join("\n"),
+            `ORIGINAL:\n${p.protectedText}`,
+            `<<<END_${id}>>>`,
+          ].join("\n");
+        })
+        .join("\n\n");
+
+      const pass3Raw = await callChetak12Completion(
+        buildPass3SystemPrompt(),
+        pass3Payload,
+        "chetak-1.2-high",
+        12288,
+        0.85
+      );
+      if (pass3Raw) {
+        const pass3Parsed = parsePlagiarismBatchResponse(pass3Raw, pass3Ids);
+        for (const id of pass3Ids) {
+          const p = preparedById.get(id)!;
+          const rawCandidate = pass3Parsed[id];
+          const cleanCandidate = rawCandidate ? sanitizeOutputBlock(rawCandidate) : "";
+          if (!cleanCandidate) continue;
+          const audit = auditRewrittenBlock(p.protectedText, cleanCandidate, p.requiredTokens, id);
+          pass3Results.set(id, { text: cleanCandidate, audit });
         }
       }
     }
 
-    // Step 4: Choose best verified candidate and restore inline ⟦T...⟧ tokens (keep ⟦X...⟧ intact)
+    // Step 5: Pick the best scanner-verified candidate across Pass 1, 2, 3 and restore ⟦T...⟧ tokens
     const rewrittenMap: Record<string, string> = {};
     const blockAudits: BlockAuditResult[] = [];
     let fallbackOriginalCount = 0;
 
     for (const p of prepared) {
-      const winner = chooseBetterCandidate(
-        p.protectedText,
-        p.requiredTokens,
-        p.id,
+      const winner = chooseBetterCandidate(p.protectedText, p.requiredTokens, p.id, [
         pass1Results.get(p.id) || null,
-        pass2Results.get(p.id) || null
-      );
+        pass2Results.get(p.id) || null,
+        pass3Results.get(p.id) || null,
+      ]);
       if (winner.usedFallback) fallbackOriginalCount += 1;
       const restoredText = restoreInlineTokens(winner.text, p.tokenMap);
       rewrittenMap[p.id] = restoredText;
@@ -655,6 +764,7 @@ export async function POST(req: NextRequest) {
       rewrittenMap,
       blockAudits,
       secondPassCount,
+      thirdPassCount,
       fallbackOriginalCount,
       model: "chetak-1.2",
       usage: usagePayload,

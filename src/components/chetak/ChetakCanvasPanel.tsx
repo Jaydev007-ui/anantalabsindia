@@ -21,20 +21,7 @@ import {
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import { countReadableWords, WORDS_PER_PAGE } from "@/lib/chetakChunker";
-import { PlagiarismAuditReport } from "@/lib/chetakPlagiarismEngine";
-
-function countMarkdownTablesClient(markdown: string): number {
-  const lines = (markdown || "").replace(/\r\n/g, "\n").split("\n");
-  let count = 0;
-  for (let i = 0; i < lines.length - 1; i++) {
-    if (lines[i].trim().startsWith("|") && /^\|[\s\-:|]+\|$/.test(lines[i + 1].trim())) {
-      count += 1;
-      i += 1;
-      while (i < lines.length && lines[i].trim().startsWith("|")) i += 1;
-    }
-  }
-  return count;
-}
+import { PlagiarismAuditReport, countMarkdownTablesClient } from "@/lib/chetakPlagiarismEngine";
 
 type ExportFmt = "docx" | "pdf" | "tex" | "md";
 
@@ -104,7 +91,7 @@ export default function ChetakCanvasPanel({
   const estPages = wordCount > 0 ? Math.max(1, Math.round(wordCount / WORDS_PER_PAGE)) : 0;
   const figureCount = Math.max(
     sourceDocMeta?.imageCount ?? 0,
-    (content.match(/!\[[^\]]*\]\(data:image\/|<svg\b/g) || []).length
+    (content.match(/!\[[^\]]*\]\((?:data:image\/|blob:)|<svg\b/g) || []).length
   );
   const tableCount = Math.max(
     sourceDocMeta?.tableCount ?? 0,
@@ -262,14 +249,32 @@ export default function ChetakCanvasPanel({
       {plagiarismReport && (
         <div className="shrink-0 px-3 sm:px-4 py-2.5 bg-gradient-to-r from-emerald-950/90 via-[#091b18] to-sky-950/80 border-b border-emerald-500/40 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-emerald-200 font-semibold">
+            <div className="flex flex-wrap items-center gap-2 text-emerald-200 font-semibold">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Chetak 1.2 Plagiarism Removal Verified</span>
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-mono text-emerald-300">
-                {plagiarismReport.originalityScorePct}% Original
+              <span>Chetak 1.2 Plagiarism Audit</span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                  plagiarismReport.scannerSimilarityPct <= 5
+                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300"
+                    : "bg-amber-500/20 border-amber-500/40 text-amber-300"
+                }`}
+              >
+                Scanner Similarity: {plagiarismReport.scannerSimilarityPct}% • {plagiarismReport.originalityScorePct}% Original
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {plagiarismReport.scannerSimilarityPct > 5 && onRemovePlagiarism && (
+                <button
+                  type="button"
+                  onClick={onRemovePlagiarism}
+                  disabled={isBusy}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition disabled:opacity-50"
+                  title="Run another radical 3-pass re-authoring cycle to lower remaining scanner similarity"
+                >
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>Deep Re-Clean</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onExport(title || "Manuscript", content, "docx")}
@@ -301,7 +306,11 @@ export default function ChetakCanvasPanel({
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-300">
             <span className="text-emerald-300">
-              Overlap: {plagiarismReport.avgOverlapPct}% (5-gram)
+              Cleaned: {plagiarismReport.rewrittenBlocks}/{plagiarismReport.totalProseBlocks} ({plagiarismReport.coveragePct}%)
+            </span>
+            <span>•</span>
+            <span className={plagiarismReport.maxConsecutiveMatch < 4 ? "text-emerald-300" : "text-amber-300"}>
+              Max Match: {plagiarismReport.maxConsecutiveMatch}w
             </span>
             <span>•</span>
             <span className="text-cyan-300">
@@ -315,7 +324,7 @@ export default function ChetakCanvasPanel({
             <span>•</span>
             <span className="text-emerald-300">
               {plagiarismReport.allIntegrityChecksPassed
-                ? "Equations & Citations: 100% Intact"
+                ? "Equations, Fields & Citations: 100% Intact"
                 : `${plagiarismReport.fallbackOriginalBlocks} block(s) kept original for safety`}
             </span>
           </div>

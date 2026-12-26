@@ -3,7 +3,7 @@ import { getAuthenticatedUser } from "@/lib/chetakAuth";
 import { patchDocxLossless } from "@/lib/chetakDocxPreserver";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 export async function POST(req: NextRequest) {
   const authUser = await getAuthenticatedUser(req);
