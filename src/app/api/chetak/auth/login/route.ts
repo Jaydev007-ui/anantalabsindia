@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { findUserByEmail, getUserUsageSummary } from "@/lib/chetakDb";
+import { findUserByEmail, getUserUsageSummary, touchUserActivity } from "@/lib/chetakDb";
 import { setSessionCookie, toPublicUser, verifyPassword } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +29,8 @@ export async function POST(req: NextRequest) {
     if (!verifyPassword(password, user.passwordHash)) {
       return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
     }
+
+    await touchUserActivity(user.id, true).catch(() => {});
 
     const usage = await getUserUsageSummary(user);
     const res = NextResponse.json(

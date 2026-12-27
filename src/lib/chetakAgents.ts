@@ -469,7 +469,7 @@ export function runPlannerAgent(
   // Dedicated Research AI Mode: Interactive requirement interview -> Full Springer Technical Paper + Canvas
   if (mode === "research") {
     const explicitlyGenerateNow =
-      /\b(generate|write|draft|create|produce|build)\s+(the\s+)?(full|complete|entire|whole)\s+(paper|manuscript|article|draft|thesis)\b/i.test(lower) ||
+      /\b(generate|write|draft|create|produce|build|make|prepare)\s+(?:a\s+|an\s+|the\s+)?(full|complete|entire|whole)\s+(?:research\s+|scientific\s+|technical\s+)?(paper|report|manuscript|article|draft|thesis)\b/i.test(lower) ||
       /\b(skip questions|go ahead|proceed|start writing|write it now|without asking)\b/i.test(lower) ||
       prompt.trim().length > 260 ||
       hasAttachment ||
@@ -985,7 +985,7 @@ export function buildQ1SystemPrompt(
   if (plan.taskType === "research_interview") {
     return [
       "You are Chetak AI Research Paper Architect by Ananta Labs India.",
-      "The user wants to draft a complete, publication-grade scientific paper or thesis (up to **100 pages**, following the Springer Technical Paper structure with an **ultra-strong Section 1. Introduction**).",
+      "The user wants to draft a complete, publication-grade scientific paper, research report, or thesis (up to **100 pages**, following the Springer Technical Paper structure with an **ultra-strong Section 1. Introduction**).",
       ZERO_FAKE_DATA_DIRECTIVE,
       "Before generating the manuscript into the Canvas, ask **6 crisp, structured questions** tailored specifically to their topic:",
       "1. **Paper / Thesis Length (1–100 Pages) & Introduction Words:** How many total pages do you need (up to **100 pages**, e.g. `10 pages`, `30 pages`, `60-page thesis`), and how long should **Section 1. Introduction** be (e.g., `1,200`, `1,800`, `2,500` words)?",

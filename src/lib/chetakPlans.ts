@@ -124,3 +124,77 @@ export function getNextWindowResetIso(windowMinutes: number, nowMs = Date.now())
   const nextBucketMs = (Math.floor(nowMs / windowMs) + 1) * windowMs;
   return new Date(nextBucketMs).toISOString();
 }
+
+/**
+ * Shared client- & server-safe detector for requests asking Chetak to author
+ * a research paper, research report, scientific manuscript, or thesis.
+ */
+export function isResearchPaperOrReportRequest(prompt: string): boolean {
+  const text = String(prompt || "").trim();
+  if (!text) return false;
+
+  // Exclude journal/conference discovery queries
+  if (/\b(find|recommend|suggest|list|match)\b.*\bjournals?\b|\bjournals?\s+(for|related|on|about|in)\b/i.test(text)) {
+    return false;
+  }
+
+  // Exclude pure reading/summarizing/analysis of an already-uploaded paper/report
+  if (
+    /^\s*(?:summarize|summarise|explain|analyze|analyse|review|check|proofread|translate|extract|list\s+references)\s+(?:this|the|my|attached|uploaded)\s+(?:paper|report|document|pdf|article)\b/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+
+  // Exclude non-research operational reports
+  if (
+    /\b(bug|error|crash|weather|credit|police|medical\s+test|blood\s+test|bank|expense|tax|sales|stock)\s+report\b/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+
+  const creationVerb =
+    /\b(write|create|make|generate|draft|prepare|produce|build|compose|develop|design|author|compile|give\s+me|need|want|help\s+me\s+(?:write|make|create|draft|prepare|generate))\b/i;
+
+  // Exclude purely definitional/informational questions without creation verbs
+  if (
+    /^\s*(?:what\s+(?:is|are)|define|meaning\s+of|difference\s+between|how\s+to\s+read|tips\s+for)\b/i.test(text) &&
+    !creationVerb.test(text)
+  ) {
+    return false;
+  }
+
+  // 1. Explicit creation/request verb + explicit research/academic document noun
+  const academicDocNoun =
+    /\b(research\s+(?:paper|report|article|manuscript|proposal|study|document)|scientific\s+(?:paper|report|article|manuscript)|academic\s+(?:paper|report|article)|technical\s+(?:paper|report)|review\s+(?:paper|article)|survey\s+paper|conference\s+paper|journal\s+(?:paper|article|manuscript)|term\s+paper|white\s*paper|project\s+report|lab\s+report|capstone\s+report|thesis|dissertation|manuscript|springer\s+paper|ieee\s+paper|elsevier\s+paper)\b/i;
+  if (creationVerb.test(text) && academicDocNoun.test(text)) {
+    return true;
+  }
+
+  // 2. Generic paper/report with explicit creation verb
+  if (
+    /\b(write|create|make|generate|draft|prepare|produce|build|compose|develop|author|compile|give\s+me|i\s+need|i\s+want)\s+(?:a\s+|an\s+|me\s+a\s+|me\s+an\s+|the\s+|my\s+|full\s+|complete\s+|detailed\s+|comprehensive\s+|formal\s+|academic\s+|scientific\s+|technical\s+|research\s+|\d+\s*-?\s*pages?\s+){0,3}(paper|report|manuscript|thesis|dissertation)\b/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  // 3. Direct topical request without a leading verb (e.g. "research paper on solar drying", "10 page paper on desalination")
+  if (
+    /\b(research\s+(?:paper|report|article|manuscript|proposal)|scientific\s+(?:paper|report|manuscript)|technical\s+(?:paper|report)|academic\s+(?:paper|report)|review\s+paper|conference\s+paper|journal\s+paper|project\s+report|thesis|dissertation)\s+(?:on|about|for|regarding|titled|covering|in)\b/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  if (/\b\d+\s*-?\s*pages?\s+(?:research\s+|scientific\s+|technical\s+)?(?:paper|report|manuscript|thesis)\b/i.test(text)) {
+    return true;
+  }
+
+  return false;
+}

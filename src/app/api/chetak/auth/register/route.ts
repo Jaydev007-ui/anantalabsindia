@@ -39,6 +39,7 @@ export async function POST(req: NextRequest) {
       planExpiresAt: null,
       personalApiKeyEnc: null,
       personalApiProvider: null,
+      lastActiveAt: now,
       createdAt: now,
       updatedAt: now,
     });

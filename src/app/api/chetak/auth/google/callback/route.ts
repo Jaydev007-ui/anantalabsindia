@@ -93,6 +93,7 @@ export async function GET(req: NextRequest) {
       planExpiresAt: existing?.planExpiresAt || null,
       personalApiKeyEnc: existing?.personalApiKeyEnc || null,
       personalApiProvider: existing?.personalApiProvider || null,
+      lastActiveAt: now,
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     });

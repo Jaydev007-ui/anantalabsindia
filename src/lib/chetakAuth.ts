@@ -236,6 +236,18 @@ export function clearSessionCookie(res: NextResponse, req?: NextRequest): void {
   clearCookieEverywhere(res, SESSION_COOKIE_NAME, req);
 }
 
+export function getSessionUserId(req: NextRequest): string | null {
+  const candidates = req.cookies.getAll(SESSION_COOKIE_NAME);
+  let payload: SessionPayload | null = null;
+  for (const cookie of candidates) {
+    const parsed = verifySessionToken(cookie.value);
+    if (parsed && (!payload || parsed.exp > payload.exp)) {
+      payload = parsed;
+    }
+  }
+  return payload?.uid || null;
+}
+
 export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser | null> {
   const candidates = req.cookies.getAll(SESSION_COOKIE_NAME);
   let payload: SessionPayload | null = null;
@@ -288,6 +300,7 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
       personalApiProvider: null,
       createdAt: now,
       updatedAt: now,
+      lastActiveAt: now,
     };
     try {
       await upsertUser(resolvedUser);

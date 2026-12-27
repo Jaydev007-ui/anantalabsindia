@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getUserUsageSummary, hasPersistentChetakDb } from "@/lib/chetakDb";
+import { getUserUsageSummary, hasPersistentChetakDb, touchUserActivity } from "@/lib/chetakDb";
 import { getAuthenticatedUser, readSignedUsageCookie, setSessionCookie, toPublicUser } from "@/lib/chetakAuth";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +21,8 @@ export async function GET(req: NextRequest) {
       { status: 200, headers: { "Cache-Control": "no-store, private" } }
     );
   }
+
+  touchUserActivity(user.id).catch(() => {});
 
   const dbUsage = await getUserUsageSummary(user);
   const cookieCount = readSignedUsageCookie(req, `user:${user.id}`, dbUsage.windowKey);

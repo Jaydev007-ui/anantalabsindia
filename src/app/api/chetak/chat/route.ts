@@ -15,12 +15,14 @@ import {
   hasPersistentChetakDb,
   incrementDailyUsageCount,
   isUnlimitedEmail,
+  touchUserActivity,
 } from "@/lib/chetakDb";
 import {
   getEffectivePlanId,
   getNextWindowResetIso,
   getPlanConfig,
   getUsageWindowKey,
+  isResearchPaperOrReportRequest,
 } from "@/lib/chetakPlans";
 import {
   formatNeuralCoordinationContext,
@@ -68,6 +70,15 @@ const COMPACT_GROUNDING_CHARS = 12000;
 
 function sseCanvasEvent(title: string): string {
   return `data: ${JSON.stringify({ chetak_event: "open_canvas", title })}\n\n`;
+}
+
+function sseModeRedirectEvent(nextMode: string, nextModelTier: string, reason: string): string {
+  return `data: ${JSON.stringify({
+    chetak_event: "mode_redirect",
+    mode: nextMode,
+    model_tier: nextModelTier,
+    reason,
+  })}\n\n`;
 }
 
 function sseUsageUpdateEvent(usagePayload: Record<string, unknown>): string {
@@ -860,7 +871,8 @@ export async function POST(req: NextRequest) {
     }
 
     const isContinuation = Boolean(is_continuation);
-    const isChetakGoRequest = model_tier === "chetak-go";
+    const userMessages = messages.filter((m: Msg) => m.role === "user");
+    const lastUserPrompt = userMessages[userMessages.length - 1]?.content || "";
 
     // Login is required for all tiers; once signed in, Chetak GO is 100% free & unlimited (0 credits used).
     const authUser = await getAuthenticatedUser(req);
@@ -876,15 +888,50 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    touchUserActivity(authUser.id).catch(() => {});
+
     const accountKey = `user:${authUser.id}`;
     const isUserUnlimitedEmail = isUnlimitedEmail(authUser.email);
-    const isUnlimitedAccount = isChetakGoRequest || isUserUnlimitedEmail;
     const effectivePlan = getEffectivePlanId(authUser.plan, authUser.planExpiresAt);
     const planCfg = getPlanConfig(effectivePlan, authUser.planExpiresAt);
     const canUseChetak12 = isUserUnlimitedEmail || planCfg.allowsChetak12;
 
+    let effectiveMode = String(mode || "general");
+    let effectiveModelTier = String(model_tier || "chetak-1.1");
+    let redirectedToResearch = false;
+
+    // General GPT -> Research AI (Canvas) + Chetak 1.2 auto-redirect when user asks for a research report/paper
+    if (
+      effectiveMode === "general" &&
+      !isContinuation &&
+      !is_humanize_request &&
+      !edit_chunk_info &&
+      isResearchPaperOrReportRequest(String(lastUserPrompt))
+    ) {
+      if (!canUseChetak12) {
+        return NextResponse.json(
+          {
+            code: "RESEARCH_SUBSCRIPTION_REQUIRED",
+            error:
+              "Generating research reports and publication-grade papers on Canvas via Research AI with Chetak 1.2 requires an active Pro (₹149) or Ultra (₹199) subscription. Please take a subscription to unlock this feature.",
+            requiresAuth: false,
+            plan: effectivePlan,
+          },
+          { status: 403 }
+        );
+      }
+      effectiveMode = "research";
+      if (!effectiveModelTier.startsWith("chetak-1.2")) {
+        effectiveModelTier = "chetak-1.2-medium";
+      }
+      redirectedToResearch = true;
+    }
+
+    const isChetakGoRequest = effectiveModelTier === "chetak-go";
+    const isUnlimitedAccount = isChetakGoRequest || isUserUnlimitedEmail;
+
     // Enforce Chetak 1.2 model access (Pro ₹149 & Ultra ₹199 plans)
-    const requestingChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
+    const requestingChetak12 = effectiveModelTier.startsWith("chetak-1.2");
     if (requestingChetak12 && !canUseChetak12) {
       return NextResponse.json(
         {
@@ -941,10 +988,8 @@ export async function POST(req: NextRequest) {
     };
 
     const boundedTokens = Math.min(Math.max(Number(max_tokens) || 16384, 256), 65536);
-    const userMessages = messages.filter((m: Msg) => m.role === "user");
     const turnCount = userMessages.length;
     const firstUserPrompt = String(primary_topic || userMessages[0]?.content || "").trim();
-    const lastUserPrompt = userMessages[userMessages.length - 1]?.content || "";
     const fullConversationText = userMessages.map((m: Msg) => String(m.content || "")).join("\n");
     const hasAttachment = Boolean(String(grounding_context || "").trim());
 
@@ -968,7 +1013,7 @@ export async function POST(req: NextRequest) {
       onRequestResearchData: () => void,
       onManuscriptPlan: (parts: ManuscriptPartSpec[], sources: VerifiedSource[], title: string) => void
     ): Promise<{ text: string; usageLimitReached: boolean; diagramGateTriggered?: boolean }> => {
-      const isSilentGoTier = model_tier === "chetak-go";
+      const isSilentGoTier = effectiveModelTier === "chetak-go";
       const {
         plan,
         sources,
@@ -986,8 +1031,8 @@ export async function POST(req: NextRequest) {
           prompt: String(lastUserPrompt),
           primaryTopicPrompt: firstUserPrompt || String(lastUserPrompt),
           fullConversationText,
-          mode,
-          modelTier: String(model_tier || "chetak-1.1"),
+          mode: effectiveMode,
+          modelTier: effectiveModelTier,
           skipDiagrams: Boolean(skip_diagrams),
           hasAttachment,
           groundingContext: String(grounding_context || ""),
@@ -1044,8 +1089,8 @@ export async function POST(req: NextRequest) {
         ? Math.min(Math.max(boundedTokens, Math.ceil(plan.requestedWords * 2.2) + 2048), 24576)
         : boundedTokens;
 
-      const isGeneralMode = mode === "general";
-      const isChetakGo = model_tier === "chetak-go";
+      const isGeneralMode = effectiveMode === "general";
+      const isChetakGo = effectiveModelTier === "chetak-go";
       const isNoRefMode = isGeneralMode || isChetakGo;
 
       // Only emit source pills on Part 1 or primary discovery turns (never in General GPT or Chetak GO mode)
@@ -1066,7 +1111,7 @@ export async function POST(req: NextRequest) {
       // Hybrid Neural-LLM Coordination: invoke PyTorch MLP when helpful; skipped for Chetak GO so it remains strictly 4 agents
       let neuralGuidanceBlock = "";
       if (!isChetakGo && shouldInvokeNeural(String(lastUserPrompt), isContinuation)) {
-        const neuralPred = await predictWithNeuralEngine(String(lastUserPrompt), mode, 1600);
+        const neuralPred = await predictWithNeuralEngine(String(lastUserPrompt), effectiveMode, 1600);
         if (neuralPred) {
           neuralGuidanceBlock = formatNeuralCoordinationContext(neuralPred);
           onStep({
@@ -1080,7 +1125,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const baseSysPrompt = buildQ1SystemPrompt(mode, plan, mathChecklist, Boolean(humanize), {
+      const baseSysPrompt = buildQ1SystemPrompt(effectiveMode, plan, mathChecklist, Boolean(humanize), {
         partInfo: activePartInfo,
         editChunkInfo: typedEditChunk,
         goGuidanceBlock,
@@ -1092,7 +1137,7 @@ export async function POST(req: NextRequest) {
           : 0.55
         : temperature;
 
-      const isChetak12 = typeof model_tier === "string" && model_tier.startsWith("chetak-1.2");
+      const isChetak12 = effectiveModelTier.startsWith("chetak-1.2");
       const isLongFormRequest =
         Boolean(activePartInfo) ||
         Boolean(typedEditChunk) ||
@@ -1125,7 +1170,7 @@ export async function POST(req: NextRequest) {
           apiUrl: CHETAK_SOVEREIGN_CORE_URL,
           apiKey: CHETAK_SOVEREIGN_CORE_KEY,
           prompt: String(lastUserPrompt),
-          mode,
+          mode: effectiveMode,
           groundingContext: String(grounding_context || "").slice(0, isChetakGo ? 1500 : 3500),
           maxTokens: isChetakGo ? 120 : 180,
           timeoutMs: isChetakGo ? 1200 : isHfCore ? 22000 : 6500,
@@ -1223,12 +1268,12 @@ export async function POST(req: NextRequest) {
             "nvidia/nemotron-3.5-lightning-30b-a3b",
           ],
         };
-        const chosenModels = nvidiaTierOrder[model_tier] || nvidiaTierOrder["chetak-1.2-medium"];
+        const chosenModels = nvidiaTierOrder[effectiveModelTier] || nvidiaTierOrder["chetak-1.2-medium"];
         // Disable hidden "thinking" across all Chetak 1.2 tiers so visible answers stream immediately (~0.5–3s).
         const standardMaxCap =
-          model_tier === "chetak-1.2-low"
+          effectiveModelTier === "chetak-1.2-low"
             ? 2400
-            : model_tier === "chetak-1.2-high"
+            : effectiveModelTier === "chetak-1.2-high"
             ? 3600
             : 3000;
         const nvidiaMaxTokens = isLongFormRequest
@@ -1529,7 +1574,7 @@ export async function POST(req: NextRequest) {
           CHETAK_API_KEY,
           messages,
           sysPrompt,
-          mode,
+          effectiveMode,
           temperature,
           effectiveMaxTokens,
           grounding_context || "",
@@ -1648,7 +1693,9 @@ export async function POST(req: NextRequest) {
         );
       }
       const resJson = NextResponse.json({
-        model: String(model_tier || "chetak-1.1"),
+        model: effectiveModelTier,
+        mode: effectiveMode,
+        redirected: redirectedToResearch,
         choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }],
         agent_steps: capturedSteps,
         sources: capturedSources,
@@ -1663,12 +1710,12 @@ export async function POST(req: NextRequest) {
 
     const precheckPlan = runPlannerAgent(
       String(lastUserPrompt),
-      mode,
+      effectiveMode,
       hasAttachment,
       turnCount,
       Boolean(is_humanize_request),
       fullConversationText,
-      String(model_tier || "chetak-1.1"),
+      effectiveModelTier,
       Boolean(skip_diagrams),
       {
         primaryTopic: firstUserPrompt || String(lastUserPrompt),
@@ -1691,6 +1738,13 @@ export async function POST(req: NextRequest) {
         }, 7000);
 
         try {
+          if (redirectedToResearch) {
+            controller.enqueue(
+              encoder.encode(
+                sseModeRedirectEvent(effectiveMode, effectiveModelTier, "research_paper_report")
+              )
+            );
+          }
           const res = await executeSynthesis(
             (step) => controller.enqueue(encoder.encode(sseAgentEvent(step))),
             (sources) => controller.enqueue(encoder.encode(sseSourcesEvent(sources))),

@@ -74,6 +74,7 @@ import {
   extractDocxFromBytesBrowser,
   patchDocxBytesBrowser,
 } from "@/lib/chetakDocxBrowser";
+import { isResearchPaperOrReportRequest } from "@/lib/chetakPlans";
 
 type ChatMode = "general" | "research" | "find_journal";
 type ChetakModelTier = "chetak-go" | "chetak-1.1" | "chetak-1.2-low" | "chetak-1.2-medium" | "chetak-1.2-high";
@@ -235,6 +236,14 @@ export default function ChetakChatInterface() {
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
   const [usageLimitModal, setUsageLimitModal] = useState<string | null>(null);
   const [diagramGateModal, setDiagramGateModal] = useState<string | null>(null);
+  const [researchSubModal, setResearchSubModal] = useState<string | null>(null);
+  const [redirectToast, setRedirectToast] = useState<string | null>(null);
+  const redirectToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingResearchRedirectRef = useRef<{
+    prompt: string;
+    attachmentText: string;
+    attachmentName?: string;
+  } | null>(null);
   const pendingDiagramRequestRef = useRef<{
     prompt: string;
     mode: ChatMode;
@@ -421,6 +430,50 @@ export default function ChetakChatInterface() {
       // ignore storage errors
     }
   }, [authUser?.id]);
+
+  // Lightweight presence heartbeat so Admin Panel accurately shows online/active users
+  useEffect(() => {
+    if (!authUser?.id || typeof window === "undefined") return;
+
+    const sendHeartbeat = () => {
+      if (document.visibilityState !== "visible") return;
+      fetch("/api/chetak/auth/heartbeat", {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+      }).catch(() => {});
+    };
+
+    sendHeartbeat();
+    const intervalId = window.setInterval(sendHeartbeat, 45000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") sendHeartbeat();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (redirectToastTimerRef.current) {
+        clearTimeout(redirectToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showRedirectToast = useCallback((msg: string) => {
+    setRedirectToast(msg);
+    if (redirectToastTimerRef.current) {
+      clearTimeout(redirectToastTimerRef.current);
+    }
+    redirectToastTimerRef.current = setTimeout(() => {
+      setRedirectToast(null);
+    }, 5000);
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -1701,7 +1754,7 @@ export default function ChetakChatInterface() {
       setAuthModalMode("login");
       return;
     }
-    const effectiveModelTier = options?.modelTierOverride || modelTier;
+    let effectiveModelTier: ChetakModelTier = options?.modelTierOverride || modelTier;
     const rawPromptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
     const hasAttachedFiles =
       Boolean(options?.retryAttachmentText || attachment) || researchFindings.length > 0;
@@ -1713,7 +1766,7 @@ export default function ChetakChatInterface() {
     const savedAttachmentBeforeSend =
       options?.retryAttachmentText === undefined ? attachment : null;
 
-    const effectiveMode = overrideMode || mode;
+    let effectiveMode: ChatMode = overrideMode || mode;
     if (overrideMode) setMode(overrideMode);
     const dropSet = new Set(options?.dropMsgIds || []);
 
@@ -1734,6 +1787,57 @@ export default function ChetakChatInterface() {
     const effectiveAttachmentDisplay =
       effectiveAttachmentName ||
       (researchFindings.length > 0 ? `${researchFindings.length} findings file(s)` : undefined);
+
+    const hasActiveSubscription = Boolean(
+      authUsage?.allowsChetak12 ||
+        authUser?.allowsChetak12 ||
+        authUsage?.unlimited ||
+        authUser?.unlimited
+    );
+    const isLargeDocEditCandidate =
+      countReadableWords(effectiveGroundingText) > 2200 &&
+      effectiveMode !== "find_journal" &&
+      /\b(edit|revise|rewrite|improve|update|modify|polish|humanize|proofread|paraphrase|format|fix|expand|refine|change|add|remove|replace|correct|enhance|rework)\b/i.test(
+        promptText
+      );
+
+    let smartRedirectSteps: AgentStepItem[] | undefined;
+    if (
+      effectiveMode === "general" &&
+      !isLargeDocEditCandidate &&
+      isResearchPaperOrReportRequest(promptText)
+    ) {
+      if (!hasActiveSubscription) {
+        pendingResearchRedirectRef.current = {
+          prompt: promptText,
+          attachmentText: effectiveGroundingText,
+          attachmentName: effectiveAttachmentDisplay,
+        };
+        setResearchSubModal(
+          "Research papers and research reports are crafted on Canvas in Research AI using Chetak 1.2. Take a Pro (₹149) or Ultra (₹199) subscription to unlock automatic Research AI Canvas mode and Chetak 1.2."
+        );
+        return;
+      }
+
+      effectiveMode = "research";
+      setMode("research");
+      if (!effectiveModelTier.startsWith("chetak-1.2")) {
+        effectiveModelTier = "chetak-1.2-medium";
+        setModelTier("chetak-1.2-medium");
+      }
+      const selectedModelLabel =
+        CHETAK_MODEL_OPTIONS.find((m) => m.id === effectiveModelTier)?.shortLabel || "Chetak 1.2 Med";
+      showRedirectToast(`Switched to Research AI (Canvas) • ${selectedModelLabel} selected`);
+      smartRedirectSteps = [
+        {
+          id: "smart_redirect",
+          agent: "Smart Mode Router",
+          status: "done",
+          detail: `Redirected from General GPT → Research AI (Canvas) • Auto-selected ${selectedModelLabel}`,
+        },
+      ];
+    }
+
     const currentSessionId = activeSession.id;
     const priorMessages = activeSession.messages
       .filter((m) => !dropSet.has(m.id) && !m.error && m.content.trim().length > 0)
@@ -1757,6 +1861,7 @@ export default function ChetakChatInterface() {
       content: "",
       timestamp: new Date().toISOString(),
       mode: effectiveMode,
+      ...(smartRedirectSteps ? { agentSteps: smartRedirectSteps } : {}),
     };
 
     setSessions((prev) =>
@@ -2150,6 +2255,32 @@ export default function ChetakChatInterface() {
         if (response.status === 403 || errJson?.code === "PLAN_UPGRADE_REQUIRED") {
           if (savedInputBeforeSend !== null) setInput(savedInputBeforeSend);
           if (savedAttachmentBeforeSend) setAttachment(savedAttachmentBeforeSend);
+          if (errJson?.code === "RESEARCH_SUBSCRIPTION_REQUIRED") {
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === currentSessionId
+                  ? {
+                      ...s,
+                      messages: s.messages.filter(
+                        (m) => m.id !== userMessage.id && m.id !== assistantId
+                      ),
+                    }
+                  : s
+              )
+            );
+            pendingResearchRedirectRef.current = {
+              prompt: promptText,
+              attachmentText: effectiveGroundingText,
+              attachmentName: effectiveAttachmentDisplay,
+            };
+            setResearchSubModal(
+              errJson?.error ||
+                "Research papers and research reports are crafted on Canvas in Research AI using Chetak 1.2. Take a Pro (₹149) or Ultra (₹199) subscription to unlock this feature."
+            );
+            refreshAuthStatus();
+            setIsStreaming(false);
+            return;
+          }
           const upgradeMsg =
             errJson?.error ||
             "Chetak 1.2 requires a Pro (₹149) or Ultra (₹199) plan. Upgrade to unlock Chetak 1.2.";
@@ -2217,6 +2348,23 @@ export default function ChetakChatInterface() {
       } | null = null;
 
       const handleSseEvent = (parsed: Record<string, unknown>) => {
+        if (parsed?.chetak_event === "mode_redirect") {
+          const nextMode = parsed.mode === "research" ? "research" : null;
+          const nextTierRaw = typeof parsed.model_tier === "string" ? parsed.model_tier : null;
+          const validTier = nextTierRaw
+            ? CHETAK_MODEL_OPTIONS.find((m) => m.id === nextTierRaw)?.id || null
+            : null;
+          if (nextMode) setMode(nextMode);
+          if (validTier) setModelTier(validTier);
+          const label = validTier
+            ? CHETAK_MODEL_OPTIONS.find((m) => m.id === validTier)?.shortLabel || validTier
+            : "Chetak 1.2";
+          if (nextMode === "research") {
+            showRedirectToast(`Switched to Research AI (Canvas) • ${label} selected`);
+          }
+          return;
+        }
+
         if (parsed?.chetak_event === "agent_step" && parsed?.step) {
           const step = parsed.step as AgentStepItem;
           setSessions((prev) =>
@@ -4035,6 +4183,73 @@ export default function ChetakChatInterface() {
         onHumanizeCanvas={() => handleHumanizeContent("canvas", canvasContent, true)}
       />
 
+      {/* Smart Mode Redirect Toast */}
+      {redirectToast && (
+        <div className="fixed top-4 right-4 z-[60] flex items-center gap-2 rounded-xl bg-[#0D1528]/95 border border-sky-500/45 shadow-2xl shadow-sky-950/70 backdrop-blur-md px-3.5 py-2.5 text-xs font-medium text-sky-100">
+          <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span>{redirectToast}</span>
+          <button
+            type="button"
+            onClick={() => setRedirectToast(null)}
+            className="ml-1 text-slate-400 hover:text-white transition"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Research AI Subscription Required Modal (General GPT -> Research AI Canvas redirect gate) */}
+      {researchSubModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => setResearchSubModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#0D1528] border border-sky-500/40 shadow-2xl shadow-sky-950/70 p-6 text-center space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-center">
+              <div className="relative">
+                <div className="absolute -inset-3 rounded-full bg-violet-500/20 blur-xl pointer-events-none" />
+                <img
+                  src="/chetak-logo.png"
+                  alt="Chetak AI"
+                  className="relative h-9 w-auto object-contain"
+                />
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 text-xs font-mono font-semibold">
+              <BookOpen className="w-3.5 h-3.5" />
+              Research AI (Canvas) + Chetak 1.2
+            </div>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              {researchSubModal}
+            </p>
+            <div className="pt-1 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setResearchSubModal(null);
+                  setPricingModalOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-semibold text-sm transition shadow-sm"
+              >
+                <Crown className="w-4 h-4 text-amber-200" />
+                Take Subscription (Pro ₹149 • Ultra ₹199)
+              </button>
+              <button
+                type="button"
+                onClick={() => setResearchSubModal(null)}
+                className="w-full px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium text-xs sm:text-sm transition"
+              >
+                Not Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Chetak 1.2 Diagrams & Graphs Upgrade / Model Selection Modal */}
       {diagramGateModal && (
         <div
@@ -4217,6 +4432,24 @@ export default function ChetakChatInterface() {
           if (u) setAuthUser(u);
           if (usg) setAuthUsage(usg);
           refreshAuthStatus();
+          const pending = pendingResearchRedirectRef.current;
+          const unlocked = Boolean(
+            u?.allowsChetak12 || usg?.allowsChetak12 || u?.unlimited || usg?.unlimited
+          );
+          if (pending && unlocked) {
+            pendingResearchRedirectRef.current = null;
+            setPricingModalOpen(false);
+            setMode("research");
+            setModelTier("chetak-1.2-medium");
+            showRedirectToast("Switched to Research AI (Canvas) • Chetak 1.2 Med selected");
+            setTimeout(() => {
+              sendMessage(pending.prompt, "research", {
+                modelTierOverride: "chetak-1.2-medium",
+                retryAttachmentText: pending.attachmentText,
+                retryAttachmentName: pending.attachmentName,
+              });
+            }, 80);
+          }
         }}
       />
 

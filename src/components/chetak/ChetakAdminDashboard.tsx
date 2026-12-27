@@ -57,6 +57,8 @@ interface AdminUserRow {
   allowsChetak12: boolean;
   hasPersonalKey: boolean;
   personalApiProvider: string | null;
+  isOnline: boolean;
+  lastActiveAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -95,6 +97,7 @@ interface AdminStats {
   unlimitedUsers: number;
   expiredPaidUsers: number;
   activeLast24h: number;
+  onlineNow: number;
   totalCreditsUsedWindow: number;
   totalRevenueInr: number;
   ordersCount: number;
@@ -205,6 +208,7 @@ export default function ChetakAdminDashboard() {
   const [searchQuery, setSearchQuery] = useState("");
   const [loginFilter, setLoginFilter] = useState<"all" | "google" | "local" | "hybrid">("all");
   const [planFilter, setPlanFilter] = useState<"all" | "free" | "pro" | "ultra" | "unlimited">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline">("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Manage plan modal state
@@ -500,9 +504,11 @@ export default function ChetakAdminDashboard() {
           : planFilter === "unlimited"
             ? u.unlimited
             : !u.unlimited && u.plan === planFilter;
-      return matchesSearch && matchesLogin && matchesPlan;
+      const matchesStatus =
+        statusFilter === "all" ? true : statusFilter === "online" ? u.isOnline : !u.isOnline;
+      return matchesSearch && matchesLogin && matchesPlan && matchesStatus;
     });
-  }, [users, searchQuery, loginFilter, planFilter]);
+  }, [users, searchQuery, loginFilter, planFilter, statusFilter]);
 
   const combinedPayments = useMemo(() => {
     const seen = new Set<string>();
@@ -562,6 +568,8 @@ export default function ChetakAdminDashboard() {
       "Credit Limit",
       "Window",
       "BYOK",
+      "Online",
+      "Last Active",
       "Created At",
       "Last Updated",
     ];
@@ -580,6 +588,8 @@ export default function ChetakAdminDashboard() {
           u.unlimited ? "Unlimited" : u.dailyLimit,
           u.renewLabel,
           u.hasPersonalKey ? u.personalApiProvider || "Yes" : "No",
+          u.isOnline ? "Yes" : "No",
+          u.lastActiveAt || "",
           u.createdAt,
           u.updatedAt,
         ]
@@ -847,8 +857,16 @@ export default function ChetakAdminDashboard() {
             <div className="text-2xl sm:text-3xl font-bold text-white font-display">
               {stats?.totalUsers ?? "—"}
             </div>
-            <div className="text-[11px] text-emerald-400 font-mono">
-              {stats?.activeLast24h ?? 0} active (24h)
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+              <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold">
+                <span className="relative inline-flex h-2 w-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+                </span>
+                {stats?.onlineNow ?? 0} online now
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-400">{stats?.activeLast24h ?? 0} active (24h)</span>
             </div>
           </div>
 
@@ -1103,6 +1121,17 @@ export default function ChetakAdminDashboard() {
                   <option value="unlimited">Unlimited VIP</option>
                 </select>
 
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+                  aria-label="Filter by online status"
+                  className="rounded-lg bg-[#070D19] border border-white/15 px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-[#0D9488]"
+                >
+                  <option value="all">All Status</option>
+                  <option value="online">Online Now</option>
+                  <option value="offline">Offline</option>
+                </select>
+
                 <span className="font-mono text-[11px] text-slate-400 px-2">
                   Showing {filteredUsers.length} / {users.length}
                 </span>
@@ -1157,6 +1186,16 @@ export default function ChetakAdminDashboard() {
                                     {u.name}
                                   </div>
                                   <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
+                                    {u.isOnline && (
+                                      <span
+                                        className="relative inline-flex h-2.5 w-2.5 shrink-0"
+                                        title={`Online now${u.lastActiveAt ? ` · Active ${formatDateTime(u.lastActiveAt)}` : ""}`}
+                                        aria-label="Online now"
+                                      >
+                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                                      </span>
+                                    )}
                                     <span className="truncate max-w-[200px]">{u.email}</span>
                                     <button
                                       type="button"
@@ -1274,7 +1313,11 @@ export default function ChetakAdminDashboard() {
                             {/* Joined / Active */}
                             <td className="py-3.5 px-4 whitespace-nowrap font-mono text-[10px] text-slate-400 space-y-0.5">
                               <div>Joined: <span className="text-slate-200">{formatDate(u.createdAt)}</span></div>
-                              <div>Seen: <span className="text-slate-300">{formatDateTime(u.updatedAt)}</span></div>
+                              {u.isOnline ? (
+                                <div className="text-emerald-400 font-semibold">Online now</div>
+                              ) : (
+                                <div>Seen: <span className="text-slate-300">{formatDateTime(u.lastActiveAt || u.updatedAt)}</span></div>
+                              )}
                             </td>
 
                             {/* Actions */}
@@ -1348,14 +1391,30 @@ export default function ChetakAdminDashboard() {
                             <div className="font-semibold text-white text-sm truncate">
                               {u.name}
                             </div>
-                            <div className="text-[11px] font-mono text-slate-400 break-all">
-                              {u.email}
+                            <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400 break-all">
+                              {u.isOnline && (
+                                <span
+                                  className="relative inline-flex h-2.5 w-2.5 shrink-0"
+                                  title={`Online now${u.lastActiveAt ? ` · Active ${formatDateTime(u.lastActiveAt)}` : ""}`}
+                                  aria-label="Online now"
+                                >
+                                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                                </span>
+                              )}
+                              <span>{u.email}</span>
                             </div>
                           </div>
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {u.isOnline && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            Online
+                          </span>
+                        )}
                         {u.loginType === "google" && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 border border-sky-400/30 px-2.5 py-0.5 text-[10px] font-semibold text-sky-200">
                             <GoogleIcon className="h-3 w-3" /> Google

@@ -33,6 +33,7 @@ export async function GET(req: NextRequest) {
 
     const nowMs = Date.now();
     const dayMs = 24 * 60 * 60 * 1000;
+    const ONLINE_WINDOW_MS = 2 * 60 * 1000;
 
     let googleUsers = 0;
     let localUsers = 0;
@@ -44,6 +45,7 @@ export async function GET(req: NextRequest) {
     let unlimitedUsers = 0;
     let expiredPaidUsers = 0;
     let activeLast24h = 0;
+    let onlineNow = 0;
     let totalCreditsUsedWindow = 0;
 
     const users = await Promise.all(
@@ -81,8 +83,18 @@ export async function GET(req: NextRequest) {
           if (isExpiredPaid) expiredPaidUsers += 1;
         }
 
+        const lastActiveMs = u.lastActiveAt ? Date.parse(u.lastActiveAt) : Number.NaN;
+        const isOnline = !Number.isNaN(lastActiveMs) && nowMs - lastActiveMs <= ONLINE_WINDOW_MS;
+        if (isOnline) {
+          onlineNow += 1;
+        }
+
         const updatedMs = Date.parse(u.updatedAt || "");
-        if (!Number.isNaN(updatedMs) && nowMs - updatedMs <= dayMs) {
+        const latestActivityMs = Math.max(
+          Number.isNaN(lastActiveMs) ? 0 : lastActiveMs,
+          Number.isNaN(updatedMs) ? 0 : updatedMs
+        );
+        if (latestActivityMs > 0 && nowMs - latestActivityMs <= dayMs) {
           activeLast24h += 1;
         }
 
@@ -112,6 +124,8 @@ export async function GET(req: NextRequest) {
           allowsChetak12: usage.allowsChetak12,
           hasPersonalKey: Boolean(u.personalApiKeyEnc),
           personalApiProvider: u.personalApiProvider || null,
+          isOnline,
+          lastActiveAt: u.lastActiveAt || null,
           createdAt: u.createdAt,
           updatedAt: u.updatedAt,
         };
@@ -148,6 +162,7 @@ export async function GET(req: NextRequest) {
       unlimitedUsers,
       expiredPaidUsers,
       activeLast24h,
+      onlineNow,
       totalCreditsUsedWindow,
       totalRevenueInr: Math.round(totalRevenuePaise / 100),
       ordersCount: orders.length,

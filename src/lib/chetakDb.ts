@@ -31,6 +31,7 @@ export interface ChetakUser {
   personalApiProvider?: "gemini" | "groq" | "openai" | "anthropic" | null;
   createdAt: string;
   updatedAt: string;
+  lastActiveAt?: string | null;
 }
 
 export interface UserUsageSummary {
@@ -159,6 +160,7 @@ function getSqliteDb(): SqliteDb | null {
         plan_expires_at TEXT,
         personal_api_key_enc TEXT,
         personal_api_provider TEXT,
+        last_active_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -186,6 +188,7 @@ function getSqliteDb(): SqliteDb | null {
     // Safe additive migrations for existing SQLite databases
     try { db.exec("ALTER TABLE chetak_users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'"); } catch { /* already exists */ }
     try { db.exec("ALTER TABLE chetak_users ADD COLUMN plan_expires_at TEXT"); } catch { /* already exists */ }
+    try { db.exec("ALTER TABLE chetak_users ADD COLUMN last_active_at TEXT"); } catch { /* already exists */ }
     sqliteDb = db;
     return db;
   } catch (err) {
@@ -243,6 +246,7 @@ function rowToUser(row: Record<string, unknown>): ChetakUser {
     personalApiProvider: (row.personal_api_provider as ChetakUser["personalApiProvider"]) || null,
     createdAt: String(row.created_at || new Date().toISOString()),
     updatedAt: String(row.updated_at || new Date().toISOString()),
+    lastActiveAt: row.last_active_at ? String(row.last_active_at) : null,
   };
 }
 
@@ -270,10 +274,16 @@ async function getChetakTidbPool() {
           plan_expires_at VARCHAR(64),
           personal_api_key_enc TEXT,
           personal_api_provider VARCHAR(64),
+          last_active_at VARCHAR(64),
           created_at VARCHAR(64) NOT NULL,
           updated_at VARCHAR(64) NOT NULL
         )
       `);
+      try {
+        await pool.query("ALTER TABLE chetak_users ADD COLUMN last_active_at VARCHAR(64)");
+      } catch {
+        /* column already exists */
+      }
       await pool.query(`
         CREATE TABLE IF NOT EXISTS chetak_daily_usage (
           account_key VARCHAR(255) NOT NULL,
@@ -367,6 +377,7 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
     plan: effectivePlan,
     planExpiresAt: user.planExpiresAt || null,
     dailyLimit: isUnlimitedEmail(user.email) ? 999999 : planCfg.credits,
+    lastActiveAt: user.lastActiveAt ?? null,
     updatedAt: new Date().toISOString(),
   };
 
@@ -375,8 +386,8 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
     await tidb.query(
       `INSERT INTO chetak_users (
         id, email, name, avatar, provider, google_id, password_hash,
-        daily_limit, plan, plan_expires_at, personal_api_key_enc, personal_api_provider, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        daily_limit, plan, plan_expires_at, personal_api_key_enc, personal_api_provider, last_active_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         name = VALUES(name),
         avatar = VALUES(avatar),
@@ -388,6 +399,7 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
         plan_expires_at = VALUES(plan_expires_at),
         personal_api_key_enc = VALUES(personal_api_key_enc),
         personal_api_provider = VALUES(personal_api_provider),
+        last_active_at = COALESCE(VALUES(last_active_at), last_active_at),
         updated_at = VALUES(updated_at)`,
       [
         normalized.id,
@@ -402,6 +414,7 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
         normalized.planExpiresAt || null,
         normalized.personalApiKeyEnc || null,
         normalized.personalApiProvider || null,
+        normalized.lastActiveAt || null,
         normalized.createdAt,
         normalized.updatedAt,
       ]
@@ -411,7 +424,17 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
 
   const mongoCol = await getCollection("chetak_users");
   if (mongoCol) {
-    await mongoCol.updateOne({ id: normalized.id }, { $set: normalized }, { upsert: true });
+    if (normalized.lastActiveAt) {
+      await mongoCol.updateOne({ id: normalized.id }, { $set: normalized }, { upsert: true });
+    } else {
+      const rest: Record<string, unknown> = { ...normalized };
+      delete rest.lastActiveAt;
+      await mongoCol.updateOne(
+        { id: normalized.id },
+        { $set: rest, $setOnInsert: { lastActiveAt: null } },
+        { upsert: true }
+      );
+    }
     return normalized;
   }
 
@@ -420,8 +443,8 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
     db.prepare(
       `INSERT INTO chetak_users (
         id, email, name, avatar, provider, google_id, password_hash,
-        daily_limit, plan, plan_expires_at, personal_api_key_enc, personal_api_provider, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        daily_limit, plan, plan_expires_at, personal_api_key_enc, personal_api_provider, last_active_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         avatar = excluded.avatar,
@@ -433,6 +456,7 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
         plan_expires_at = excluded.plan_expires_at,
         personal_api_key_enc = excluded.personal_api_key_enc,
         personal_api_provider = excluded.personal_api_provider,
+        last_active_at = COALESCE(excluded.last_active_at, chetak_users.last_active_at),
         updated_at = excluded.updated_at`
     ).run(
       normalized.id,
@@ -447,6 +471,7 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
       normalized.planExpiresAt || null,
       normalized.personalApiKeyEnc || null,
       normalized.personalApiProvider || null,
+      normalized.lastActiveAt || null,
       normalized.createdAt,
       normalized.updatedAt
     );
@@ -454,9 +479,12 @@ export async function upsertUser(user: ChetakUser): Promise<ChetakUser> {
   }
 
   const store = readJsonStore();
-  store.users[normalized.id] = normalized;
+  store.users[normalized.id] = {
+    ...normalized,
+    lastActiveAt: normalized.lastActiveAt ?? store.users[normalized.id]?.lastActiveAt ?? null,
+  };
   writeJsonStore(store);
-  return normalized;
+  return store.users[normalized.id];
 }
 
 export async function updateUserPlan(
@@ -687,6 +715,7 @@ export async function listAllChetakUsers(): Promise<ChetakUser[]> {
         personalApiProvider: (d.personalApiProvider as ChetakUser["personalApiProvider"]) || null,
         createdAt: String(d.createdAt || new Date().toISOString()),
         updatedAt: String(d.updatedAt || new Date().toISOString()),
+        lastActiveAt: d.lastActiveAt ? String(d.lastActiveAt) : null,
       };
     });
   }
@@ -834,6 +863,7 @@ export async function adminUpdateUserSubscription(params: {
     plan: targetPlan,
     planExpiresAt: nextExpiresAt,
     dailyLimit: isUnlimitedEmail(existing.email) ? 999999 : planCfg.credits,
+    lastActiveAt: existing.lastActiveAt ?? null,
   });
 
   if (params.resetUsage) {
@@ -874,9 +904,86 @@ export async function adminGrantSubscriptionByEmail(params: {
     planExpiresAt: expiresAt,
     personalApiKeyEnc: existing?.personalApiKeyEnc || null,
     personalApiProvider: existing?.personalApiProvider || null,
+    lastActiveAt: existing?.lastActiveAt ?? null,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Live Online Presence Tracking (Throttled heartbeat & instant logout)
+// ---------------------------------------------------------------------------
+const TOUCH_THROTTLE_MS = 20_000;
+const recentActivityTouch = new Map<string, number>();
+
+export async function touchUserActivity(userId: string, force = false): Promise<string> {
+  const nowMs = Date.now();
+  const prevMs = recentActivityTouch.get(userId) || 0;
+  const nowIso = new Date(nowMs).toISOString();
+  if (!force && prevMs > 0 && nowMs - prevMs < TOUCH_THROTTLE_MS) {
+    return new Date(prevMs).toISOString();
+  }
+  recentActivityTouch.set(userId, nowMs);
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query("UPDATE chetak_users SET last_active_at = ? WHERE id = ?", [nowIso, userId]);
+    return nowIso;
+  }
+
+  const mongoCol = await getCollection("chetak_users");
+  if (mongoCol) {
+    await mongoCol.updateOne({ id: userId }, { $set: { lastActiveAt: nowIso } });
+    return nowIso;
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    db.prepare("UPDATE chetak_users SET last_active_at = ? WHERE id = ?").run(nowIso, userId);
+    return nowIso;
+  }
+
+  const store = readJsonStore();
+  if (store.users[userId]) {
+    store.users[userId] = { ...store.users[userId], lastActiveAt: nowIso };
+    writeJsonStore(store);
+  }
+  return nowIso;
+}
+
+export async function markUserOffline(userId: string): Promise<void> {
+  recentActivityTouch.delete(userId);
+  const nowIso = new Date().toISOString();
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query("UPDATE chetak_users SET last_active_at = NULL, updated_at = ? WHERE id = ?", [
+      nowIso,
+      userId,
+    ]);
+    return;
+  }
+
+  const mongoCol = await getCollection("chetak_users");
+  if (mongoCol) {
+    await mongoCol.updateOne({ id: userId }, { $set: { lastActiveAt: null, updatedAt: nowIso } });
+    return;
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    db.prepare("UPDATE chetak_users SET last_active_at = NULL, updated_at = ? WHERE id = ?").run(
+      nowIso,
+      userId
+    );
+    return;
+  }
+
+  const store = readJsonStore();
+  if (store.users[userId]) {
+    store.users[userId] = { ...store.users[userId], lastActiveAt: null, updatedAt: nowIso };
+    writeJsonStore(store);
+  }
 }
 
 export async function adminDeleteUser(userId: string): Promise<boolean> {
