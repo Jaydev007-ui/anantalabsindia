@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node scripts/run_ts.mjs scripts/test_originality_suite.ts",
+    "benchmark": "node scripts/run_ts.mjs scripts/benchmark_originality.ts"
   },
   "dependencies": {
     "@types/katex": "^0.16.8",

@@ -40,12 +40,18 @@ function crc32(buf: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+const MAX_SINGLE_ENTRY_UNCOMPRESSED_BYTES = 18 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED_BYTES = 60 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 1000;
+const MAX_XML_EXPANSION_RATIO = 150;
+
 /**
  * Unzips all entries from a ZIP buffer using the Central Directory
- * (handles STORE/DEFLATE, Data Descriptors, UTF-8 names, and 0-byte entries).
+ * with strict ZIP-bomb protection (entry count, maxOutputLength, total size & ratio checks).
  */
 export function readZipArchiveEntries(buffer: Buffer): Map<string, Buffer> {
   const entries = new Map<string, Buffer>();
+  let totalUncompressedBytes = 0;
   let eocdOffset = -1;
   const minEocd = Math.max(0, buffer.length - 65557);
   for (let i = buffer.length - 22; i >= minEocd; i--) {
@@ -55,6 +61,30 @@ export function readZipArchiveEntries(buffer: Buffer): Map<string, Buffer> {
     }
   }
 
+  const safeInflate = (fileName: string, slice: Buffer, method: number, declaredUncomp: number): Buffer | null => {
+    if (declaredUncomp > MAX_SINGLE_ENTRY_UNCOMPRESSED_BYTES) {
+      throw new Error(`ZIP entry exceeds safe size limit: ${fileName}`);
+    }
+    const isXml = /\.(?:xml|rels)$/i.test(fileName);
+    if (
+      isXml &&
+      declaredUncomp > 1024 * 1024 &&
+      slice.length > 0 &&
+      declaredUncomp / slice.length > MAX_XML_EXPANSION_RATIO
+    ) {
+      throw new Error(`Suspicious ZIP compression ratio detected in ${fileName}`);
+    }
+    const raw =
+      method === 8
+        ? zlib.inflateRawSync(slice, { maxOutputLength: MAX_SINGLE_ENTRY_UNCOMPRESSED_BYTES })
+        : Buffer.from(slice);
+    totalUncompressedBytes += raw.length;
+    if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error("DOCX archive exceeds maximum allowed uncompressed size.");
+    }
+    return raw;
+  };
+
   if (eocdOffset !== -1) {
     const cdSize = buffer.readUInt32LE(eocdOffset + 12);
     const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
@@ -62,6 +92,9 @@ export function readZipArchiveEntries(buffer: Buffer): Map<string, Buffer> {
     const cdEnd = Math.min(buffer.length, cdOffset + cdSize);
 
     while (pos + 46 <= cdEnd && buffer.readUInt32LE(pos) === 0x02014b50) {
+      if (entries.size >= MAX_ZIP_ENTRIES) {
+        throw new Error("DOCX archive contains too many entries.");
+      }
       const compressionMethod = buffer.readUInt16LE(pos + 10);
       const compressedSize = buffer.readUInt32LE(pos + 20);
       const uncompressedSize = buffer.readUInt32LE(pos + 24);
@@ -82,12 +115,15 @@ export function readZipArchiveEntries(buffer: Buffer): Map<string, Buffer> {
         const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
         const dataEnd = Math.min(buffer.length, dataStart + compressedSize);
         if (compressedSize > 0 && dataEnd > dataStart) {
+          const slice = buffer.subarray(dataStart, dataEnd);
           try {
-            const slice = buffer.subarray(dataStart, dataEnd);
-            const raw = compressionMethod === 8 ? zlib.inflateRawSync(slice) : Buffer.from(slice);
-            entries.set(fileName, raw);
-          } catch {
-            // Skip corrupted entry
+            const raw = safeInflate(fileName, slice, compressionMethod, uncompressedSize);
+            if (raw) entries.set(fileName, raw);
+          } catch (err) {
+            if (err instanceof Error && /safe size limit|compression ratio|maximum allowed|too many entries/i.test(err.message)) {
+              throw err;
+            }
+            // Skip corrupted non-critical entry
           }
         }
       }
@@ -102,8 +138,12 @@ export function readZipArchiveEntries(buffer: Buffer): Map<string, Buffer> {
       offset++;
       continue;
     }
+    if (entries.size >= MAX_ZIP_ENTRIES) {
+      throw new Error("DOCX archive contains too many entries.");
+    }
     const compressionMethod = buffer.readUInt16LE(offset + 8);
     const compressedSize = buffer.readUInt32LE(offset + 18);
+    const uncompressedSize = buffer.readUInt32LE(offset + 22);
     const nameLen = buffer.readUInt16LE(offset + 26);
     const extraLen = buffer.readUInt16LE(offset + 28);
     const nameStart = offset + 30;
@@ -112,12 +152,14 @@ export function readZipArchiveEntries(buffer: Buffer): Map<string, Buffer> {
     if (compressedSize === 0) {
       entries.set(fileName, Buffer.alloc(0));
     } else if (dataStart + compressedSize <= buffer.length) {
+      const slice = buffer.subarray(dataStart, dataStart + compressedSize);
       try {
-        const slice = buffer.subarray(dataStart, dataStart + compressedSize);
-        const raw = compressionMethod === 8 ? zlib.inflateRawSync(slice) : Buffer.from(slice);
-        entries.set(fileName, raw);
-      } catch {
-        // ignore
+        const raw = safeInflate(fileName, slice, compressionMethod, uncompressedSize);
+        if (raw) entries.set(fileName, raw);
+      } catch (err) {
+        if (err instanceof Error && /safe size limit|compression ratio|maximum allowed|too many entries/i.test(err.message)) {
+          throw err;
+        }
       }
     }
     offset = dataStart + Math.max(compressedSize, 1);

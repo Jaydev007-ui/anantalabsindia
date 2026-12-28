@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/chetakAuth";
+import { isUnlimitedEmail } from "@/lib/chetakDb";
 import { patchDocxLossless } from "@/lib/chetakDocxPreserver";
+import { getEffectivePlanId, getPlanConfig } from "@/lib/chetakPlans";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
+
+const MAX_DOCX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 export async function POST(req: NextRequest) {
   const authUser = await getAuthenticatedUser(req);
@@ -18,6 +22,18 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const effectivePlan = getEffectivePlanId(authUser.plan, authUser.planExpiresAt);
+  const planCfg = getPlanConfig(effectivePlan, authUser.planExpiresAt);
+  if (!isUnlimitedEmail(authUser.email) && !planCfg.allowsChetak12) {
+    return NextResponse.json(
+      {
+        code: "PLAN_UPGRADE_REQUIRED",
+        error: "Lossless .docx export requires a Pro or Ultra Chetak plan.",
+      },
+      { status: 403 }
+    );
+  }
+
   try {
     const formData = await req.formData();
     const file = formData.get("file");
@@ -29,6 +45,9 @@ export async function POST(req: NextRequest) {
     }
     if (!file.name.toLowerCase().endsWith(".docx")) {
       return NextResponse.json({ error: "Lossless export supports .docx files only." }, { status: 400 });
+    }
+    if (file.size > MAX_DOCX_UPLOAD_BYTES) {
+      return NextResponse.json({ error: "Uploaded .docx exceeds the 25 MB limit." }, { status: 413 });
     }
 
     let rewrittenMap: Record<string, string> = {};
@@ -66,7 +85,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Lossless .docx export failed.";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    console.error("[chetak-export-docx]", err);
+    return NextResponse.json({ error: "Lossless .docx export failed. Please try again." }, { status: 500 });
   }
 }

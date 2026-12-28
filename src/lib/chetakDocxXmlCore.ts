@@ -189,14 +189,16 @@ export function scanTopLevelBodyElements(bodyXml: string): TopLevelBodyElement[]
 }
 
 export function unescapeXml(s: string): string {
+  const safeCodePoint = (code: number) =>
+    Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
   return s
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => safeCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => safeCodePoint(parseInt(dec, 10)));
 }
 
 export function escapeXml(s: string): string {
@@ -220,7 +222,8 @@ export function mimeFromImagePath(p: string): string | null {
   return null;
 }
 
-const LOCKED_OBJECT_XML_RE = /<m:oMathPara\b/;
+const LOCKED_OBJECT_XML_RE =
+  /<(?:m:oMathPara|w:del|w:ins|w:commentRangeStart|w:commentRangeEnd)\b/;
 
 const VISUAL_OBJECT_XML_RE =
   /<(?:w:drawing|w:pict|mc:AlternateContent|v:shape|v:imagedata|w:object|w:txbxContent)\b/;
@@ -252,6 +255,10 @@ const METADATA_TEXT_RE =
 const INLINE_VAULT_TAGS = [
   "m:oMath",
   "w:hyperlink",
+  "w:fldSimple",
+  "mc:AlternateContent",
+  "w:bookmarkStart",
+  "w:bookmarkEnd",
   "w:footnoteReference",
   "w:endnoteReference",
   "w:commentReference",
@@ -322,14 +329,26 @@ function extractParagraphWithInlineVault(pXml: string): InlineVaultedParagraph {
     pPrXml = pPrMatch.xml;
   }
 
-  let primaryRPrXml = "";
+  // Pick primaryRPrXml by majority character weight across non-visual text runs (avoids turning whole paragraph bold!)
+  const rPrWeights = new Map<string, number>();
   for (const el of pPrElements) {
     if (el.tagName === "w:r" && /<w:t\b/.test(el.xml) && !VISUAL_OBJECT_XML_RE.test(el.xml)) {
       const rPrMatch = el.xml.match(/<w:rPr\b[^>]*>[\s\S]*?<\/w:rPr>/);
-      if (rPrMatch) {
-        primaryRPrXml = rPrMatch[0];
-        break;
+      const rPrKey = rPrMatch ? rPrMatch[0] : "";
+      const textLen = unescapeXml(
+        el.xml.replace(/<[^>]+>/g, "")
+      ).trim().length;
+      if (textLen > 0) {
+        rPrWeights.set(rPrKey, (rPrWeights.get(rPrKey) ?? 0) + textLen);
       }
+    }
+  }
+  let primaryRPrXml = "";
+  let bestWeight = -1;
+  for (const [rPrKey, weight] of rPrWeights.entries()) {
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      primaryRPrXml = rPrKey;
     }
   }
 
@@ -360,8 +379,29 @@ function extractParagraphWithInlineVault(pXml: string): InlineVaultedParagraph {
       continue;
     }
 
+    if (el.tagName === "mc:AlternateContent" || isVaultTag(el.tagName)) {
+      tokenCount += 1;
+      const tok = `⟦X${tokenCount}⟧`;
+      xmlTokenMap[tok] = el.xml;
+      const readable =
+        el.tagName === "m:oMath" || el.tagName === "mc:AlternateContent"
+          ? extractPlainFromXml(el.xml).trim() || ""
+          : el.tagName === "w:hyperlink" || el.tagName === "w:fldSimple"
+          ? extractPlainFromXml(el.xml).trim() || ""
+          : "";
+      displayTokenMap[tok] = readable;
+      textParts.push(tok);
+      if (readable) displayParts.push(readable);
+      idx++;
+      continue;
+    }
+
     if (VISUAL_OBJECT_XML_RE.test(el.xml)) {
-      detachedVisualRuns.push(el.xml);
+      tokenCount += 1;
+      const tok = `⟦X${tokenCount}⟧`;
+      xmlTokenMap[tok] = el.xml;
+      displayTokenMap[tok] = "";
+      textParts.push(tok);
       idx++;
       continue;
     }
@@ -804,6 +844,11 @@ function buildPatchedParagraphXml(
   originalPXml: string,
   rewrittenWithTokens: string
 ): string | null {
+  // Reject patching if any un-restored inline ⟦T...⟧ token leaked through
+  if (/⟦T\d+⟧/.test(rewrittenWithTokens)) {
+    return null;
+  }
+
   const vaulted = extractParagraphWithInlineVault(originalPXml);
   const requiredXmlTokens = Object.keys(vaulted.xmlTokenMap);
 
@@ -823,10 +868,8 @@ function buildPatchedParagraphXml(
       if (!exactXml) return null;
       runsXml.push(exactXml);
     } else {
-      const cleanText = seg.replace(/⟦T\d+⟧/g, "");
-      if (!cleanText) continue;
       runsXml.push(
-        `<w:r>${vaulted.primaryRPrXml}<w:t xml:space="preserve">${escapeXml(cleanText)}</w:t></w:r>`
+        `<w:r>${vaulted.primaryRPrXml}<w:t xml:space="preserve">${escapeXml(seg)}</w:t></w:r>`
       );
     }
   }
@@ -857,6 +900,7 @@ export function patchDocumentXmlLossless(
   const beforePict = countXmlOccurrences(bodyXml, /<w:pict[\s>]/g);
   const beforeOMath = countXmlOccurrences(bodyXml, /<m:oMath[\s>]/g);
   const beforeFldBegin = countXmlOccurrences(bodyXml, /<w:fldChar\b[^>]*w:fldCharType="begin"/g);
+  const beforeFldSimple = countXmlOccurrences(bodyXml, /<w:fldSimple[\s>]/g);
 
   let proseCounter = 0;
   let patchedParagraphs = 0;
@@ -989,16 +1033,18 @@ export function patchDocumentXmlLossless(
   const afterPict = countXmlOccurrences(newBodyXml, /<w:pict[\s>]/g);
   const afterOMath = countXmlOccurrences(newBodyXml, /<m:oMath[\s>]/g);
   const afterFldBegin = countXmlOccurrences(newBodyXml, /<w:fldChar\b[^>]*w:fldCharType="begin"/g);
+  const afterFldSimple = countXmlOccurrences(newBodyXml, /<w:fldSimple[\s>]/g);
 
   if (
     beforeTbl !== afterTbl ||
     beforeDrawing !== afterDrawing ||
     beforePict !== afterPict ||
     beforeOMath !== afterOMath ||
-    beforeFldBegin !== afterFldBegin
+    beforeFldBegin !== afterFldBegin ||
+    beforeFldSimple !== afterFldSimple
   ) {
     throw new Error(
-      `DOCX integrity check failed! Before/After — Tables: ${beforeTbl}/${afterTbl}, Drawings: ${beforeDrawing}/${afterDrawing}, Pictures: ${beforePict}/${afterPict}, Equations: ${beforeOMath}/${afterOMath}, Fields: ${beforeFldBegin}/${afterFldBegin}`
+      `DOCX integrity check failed! Before/After — Tables: ${beforeTbl}/${afterTbl}, Drawings: ${beforeDrawing}/${afterDrawing}, Pictures: ${beforePict}/${afterPict}, Equations: ${beforeOMath}/${afterOMath}, Fields: ${beforeFldBegin}/${afterFldBegin}, FldSimple: ${beforeFldSimple}/${afterFldSimple}`
     );
   }
 

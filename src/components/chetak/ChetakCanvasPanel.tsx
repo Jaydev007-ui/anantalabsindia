@@ -33,6 +33,8 @@ import {
   parseDocumentBlocks,
 } from "@/lib/chetakPlagiarismEngine";
 import { ChetakVerificationReport } from "@/lib/chetakAiReport";
+import type { OriginalityReport } from "@/lib/originality/types";
+import ChetakOriginalityReport from "./ChetakOriginalityReport";
 
 type ExportFmt = "docx" | "pdf" | "tex" | "md";
 
@@ -57,6 +59,8 @@ interface ChetakCanvasPanelProps {
   sourceDocMeta?: CanvasSourceDocMeta | null;
   plagiarismReport?: PlagiarismAuditReport | null;
   verificationReport?: ChetakVerificationReport | null;
+  originalityReport?: OriginalityReport | null;
+  onDismissOriginalityReport?: () => void;
   plagiarismError?: string | null;
   onDismissPlagiarismError?: () => void;
   onCheckAiAndPlagiarism?: () => void;
@@ -90,6 +94,8 @@ export default function ChetakCanvasPanel({
   sourceDocMeta = null,
   plagiarismReport = null,
   verificationReport = null,
+  originalityReport = null,
+  onDismissOriginalityReport,
   plagiarismError = null,
   onDismissPlagiarismError,
   onCheckAiAndPlagiarism,
@@ -240,7 +246,7 @@ export default function ChetakCanvasPanel({
           } | null;
           if (abortController.signal.aborted || !data) return;
 
-          if (sourcesChanged) {
+          if (sourcesChanged && toCheck.length === eligibleBlocks.length) {
             prevSourcesKeyRef.current = sourcesKey;
           }
           for (const b of toCheck) {
@@ -496,6 +502,15 @@ export default function ChetakCanvasPanel({
             </div>
           </div>
         )}
+
+      {/* Enterprise 5-Layer Originality Report */}
+      {originalityReport && (
+        <ChetakOriginalityReport
+          report={originalityReport}
+          documentText={content}
+          onClose={onDismissOriginalityReport}
+        />
+      )}
 
       {/* Standalone AI Content & Plagiarism Check Report Banner */}
       {verificationReport && !plagiarismReport && (

@@ -9,9 +9,29 @@ import {
   PlagiarismAuditReport,
   PlagiarismChecker,
 } from "@/lib/chetakPlagiarismEngine";
+import { runOriginalityAnalysis } from "@/lib/originality/engine";
+import type { SourceDocument } from "@/lib/originality/types";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+
+const ANALYZE_RATE_LIMIT_MAX = 20;
+const ANALYZE_RATE_LIMIT_WINDOW_MS = 60_000;
+const analyzeRateLimitMap = new Map<string, number[]>();
+
+function checkAnalyzeRateLimit(userId: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - ANALYZE_RATE_LIMIT_WINDOW_MS;
+  const list = (analyzeRateLimitMap.get(userId) || []).filter((ts) => ts > cutoff);
+  if (list.length >= ANALYZE_RATE_LIMIT_MAX) {
+    const retryAfterSec = Math.max(1, Math.ceil(((list[0] ?? now) + ANALYZE_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    analyzeRateLimitMap.set(userId, list);
+    return { allowed: false, retryAfterSec };
+  }
+  list.push(now);
+  analyzeRateLimitMap.set(userId, list);
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 const MAX_REFERENCE_SOURCES = 20;
 const MAX_SOURCE_CHARS = 50000;
@@ -55,7 +75,8 @@ function parseSources(raw: unknown): {
 
 async function embedSentencesWithGemini(texts: string[]): Promise<number[][] | null> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
-  if (!apiKey || texts.length === 0 || texts.length > 240) return null;
+  if (!apiKey || texts.length === 0) return null;
+  if (texts.length > 240) return null;
 
   const CHUNK_SIZE = 90;
   const allVectors: number[][] = [];
@@ -193,6 +214,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const rl = checkAnalyzeRateLimit(authUser.id);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { code: "RATE_LIMIT", error: "Too many analysis requests. Please wait a few seconds." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
   try {
     const body = await req.json();
     const content = typeof body?.content === "string" ? body.content : "";
@@ -234,13 +263,30 @@ export async function POST(req: NextRequest) {
         })
       : null;
 
-    const [llmEval, plagCheck] = await Promise.all([
+    const sourceDocs: SourceDocument[] = Object.entries(sources).map(([name, text], idx) => ({
+      id: `user_src_${idx + 1}`,
+      title: name,
+      sourceType: "user_text",
+      retrievedAt: new Date().toISOString(),
+      text,
+    }));
+
+    const [llmEval, plagCheck, originalityReport] = await Promise.all([
       runGeminiForensicAiCheck(proseSample),
       checker
         ? hasSources
           ? checker.check(proseText, sources)
           : checker.checkInternal(proseText)
         : Promise.resolve(null),
+      runOriginalityAnalysis({
+        title,
+        documentText: content,
+        sources: sourceDocs,
+        extraWarnings: sourceWarnings,
+        config: {
+          embedder: hasSources ? embedSentencesWithGemini : undefined,
+        },
+      }),
     ]);
 
     if (plagCheck) {
@@ -262,7 +308,11 @@ export async function POST(req: NextRequest) {
       report = blendLlmAiAssessment(report, llmEval);
     }
 
-    return NextResponse.json({ report, warnings: sourceWarnings });
+    return NextResponse.json({
+      report,
+      originalityReport,
+      warnings: originalityReport.warnings,
+    });
   } catch (err: unknown) {
     console.error("[chetak-plagiarism-analyze]", err);
     return NextResponse.json({ error: "Analysis failed. Please try again." }, { status: 500 });

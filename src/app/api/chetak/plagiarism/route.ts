@@ -10,8 +10,9 @@ import {
   getDailyUsageCount,
   getTodayUtcDate,
   hasPersistentChetakDb,
-  incrementDailyUsageCount,
   isUnlimitedEmail,
+  refundUsageCredit,
+  reserveUsageCredit,
 } from "@/lib/chetakDb";
 import {
   getEffectivePlanId,
@@ -164,55 +165,69 @@ async function callGeminiOnce(
   userPrompt: string,
   maxTokens: number,
   temperature: number,
-  topP = 0.94
+  topP = 0.94,
+  deadlineMs = Date.now() + 140_000,
+  clientSignal?: AbortSignal
 ): Promise<string | null> {
   if (!apiKey) return null;
   const models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
   for (const model of models) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 35000);
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        {
-          method: "POST",
-          signal: controller.signal,
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
-          },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-            generationConfig: {
-              maxOutputTokens: Math.min(maxTokens, 16384),
-              temperature,
-              topP,
-              thinkingConfig: { thinkingBudget: 0 },
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (clientSignal?.aborted || Date.now() >= deadlineMs - 2000) return null;
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 700));
+      const perCallMs = Math.min(30000, Math.max(3000, deadlineMs - Date.now()));
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), perCallMs);
+      const onClientAbort = () => controller.abort();
+      clientSignal?.addEventListener("abort", onClientAbort, { once: true });
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            signal: controller.signal,
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
             },
-          }),
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              generationConfig: {
+                maxOutputTokens: Math.min(maxTokens, 16384),
+                temperature,
+                topP,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            }),
+          }
+        );
+        clearTimeout(timer);
+        clientSignal?.removeEventListener("abort", onClientAbort);
+        if (!res.ok) {
+          console.warn(`[chetak-plagiarism] Gemini ${model} returned HTTP ${res.status}`);
+          if ((res.status === 429 || res.status === 503) && attempt === 0) continue;
+          break;
         }
-      );
-      clearTimeout(timer);
-      if (!res.ok) {
-        console.warn(`[chetak-plagiarism] Gemini ${model} returned HTTP ${res.status}`);
-        continue;
+        const data = await res.json();
+        const parts = data?.candidates?.[0]?.content?.parts;
+        if (Array.isArray(parts)) {
+          const text = parts
+            .filter((p: { thought?: boolean; text?: string }) => !p?.thought && typeof p?.text === "string")
+            .map((p: { text: string }) => p.text)
+            .join("\n")
+            .trim();
+          if (text.length > 0) return stripThinking(text);
+        }
+        break;
+      } catch (err) {
+        clearTimeout(timer);
+        clientSignal?.removeEventListener("abort", onClientAbort);
+        const msg = err instanceof Error ? err.message : "unknown error";
+        console.warn(`[chetak-plagiarism] Gemini ${model} failed: ${msg}`);
+        if (attempt === 0 && !clientSignal?.aborted) continue;
+        break;
       }
-      const data = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts;
-      if (Array.isArray(parts)) {
-        const text = parts
-          .filter((p: { thought?: boolean; text?: string }) => !p?.thought && typeof p?.text === "string")
-          .map((p: { text: string }) => p.text)
-          .join("\n")
-          .trim();
-        if (text.length > 0) return stripThinking(text);
-      }
-    } catch (err) {
-      clearTimeout(timer);
-      const msg = err instanceof Error ? err.message : "unknown error";
-      console.warn(`[chetak-plagiarism] Gemini ${model} failed: ${msg}`);
-      continue;
     }
   }
   return null;
@@ -261,8 +276,12 @@ async function callChetak12Completion(
   userPrompt: string,
   modelTier: string,
   maxTokens = 8192,
-  temperature = 0.45
+  temperature = 0.45,
+  deadlineMs = Date.now() + 140_000,
+  clientSignal?: AbortSignal
 ): Promise<string | null> {
+  if (clientSignal?.aborted || Date.now() >= deadlineMs - 2000) return null;
+  const remainingTimeout = () => Math.min(30000, Math.max(3000, deadlineMs - Date.now()));
   const NVIDIA_API_KEY = (process.env.NVIDIA_API_KEY || "").trim();
   const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
   const GROQ_API_KEY = (process.env.GROQ_API_KEY || "").trim();
@@ -270,18 +289,18 @@ async function callChetak12Completion(
   const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || "").trim();
   const CEREBRAS_API_KEY = (process.env.CEREBRAS_API_KEY || "").trim();
   const SAMBANOVA_API_KEY = (process.env.SAMBANOVA_API_KEY || "").trim();
-  const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || "").trim();
   const MISTRAL_API_KEY = (process.env.MISTRAL_API_KEY || "").trim();
 
-  // 1. Primary: Gemini 3 Flash (best anti-list, high-burstiness, natural human prose)
-  if (GEMINI_API_KEY) {
-    const out = await callGeminiOnce(GEMINI_API_KEY, systemPrompt, userPrompt, maxTokens, temperature, 0.94);
+  // 1. Primary: Gemini 3 Flash
+  if (GEMINI_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
+    const out = await callGeminiOnce(GEMINI_API_KEY, systemPrompt, userPrompt, maxTokens, temperature, 0.94, deadlineMs, clientSignal);
     if (out) return out;
   }
 
-  // 2. Failover: Groq (gpt-oss-120b avoids comma-list spam)
-  if (GROQ_API_KEY) {
+  // 2. Failover: Groq
+  if (GROQ_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
     for (const model of ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]) {
+      if (clientSignal?.aborted || Date.now() >= deadlineMs - 2000) return null;
       const out = await callOpenAICompatibleOnce(
         "https://api.groq.com/openai/v1/chat/completions",
         GROQ_API_KEY,
@@ -290,14 +309,15 @@ async function callChetak12Completion(
         userPrompt,
         Math.min(maxTokens, 8192),
         temperature,
-        { top_p: 0.94 }
+        { top_p: 0.94 },
+        remainingTimeout()
       );
       if (out) return out;
     }
   }
 
   // 3. Failover: Chetak 1.2 NVIDIA NIM Backend
-  if (NVIDIA_API_KEY) {
+  if (NVIDIA_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
     const tierModels: Record<string, string[]> = {
       "chetak-1.2-low": [
         "nvidia/nemotron-3.5-lightning-30b-a3b",
@@ -314,6 +334,7 @@ async function callChetak12Completion(
     };
     const chosen = tierModels[modelTier] || tierModels["chetak-1.2-medium"];
     for (const model of chosen) {
+      if (clientSignal?.aborted || Date.now() >= deadlineMs - 2000) return null;
       const out = await callOpenAICompatibleOnce(
         "https://integrate.api.nvidia.com/v1/chat/completions",
         NVIDIA_API_KEY,
@@ -323,20 +344,20 @@ async function callChetak12Completion(
         maxTokens,
         temperature,
         { chat_template_kwargs: { enable_thinking: false }, top_p: 0.94 },
-        35000
+        remainingTimeout()
       );
       if (out) return out;
     }
   }
 
   // 4. Failover: Anthropic
-  if (ANTHROPIC_API_KEY) {
+  if (ANTHROPIC_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
     const out = await callAnthropicOnce(ANTHROPIC_API_KEY, systemPrompt, userPrompt, maxTokens, temperature);
     if (out) return out;
   }
 
   // 5. Failover: OpenAI
-  if (OPENAI_API_KEY) {
+  if (OPENAI_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
     const out = await callOpenAICompatibleOnce(
       "https://api.openai.com/v1/chat/completions",
       OPENAI_API_KEY,
@@ -344,13 +365,15 @@ async function callChetak12Completion(
       systemPrompt,
       userPrompt,
       maxTokens,
-      temperature
+      temperature,
+      undefined,
+      remainingTimeout()
     );
     if (out) return out;
   }
 
   // 6. Failover: Cerebras
-  if (CEREBRAS_API_KEY) {
+  if (CEREBRAS_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
     const out = await callOpenAICompatibleOnce(
       "https://api.cerebras.ai/v1/chat/completions",
       CEREBRAS_API_KEY,
@@ -358,13 +381,15 @@ async function callChetak12Completion(
       systemPrompt,
       userPrompt,
       maxTokens,
-      temperature
+      temperature,
+      undefined,
+      remainingTimeout()
     );
     if (out) return out;
   }
 
   // 7. Failover: SambaNova
-  if (SAMBANOVA_API_KEY) {
+  if (SAMBANOVA_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
     const out = await callOpenAICompatibleOnce(
       "https://api.sambanova.ai/v1/chat/completions",
       SAMBANOVA_API_KEY,
@@ -372,29 +397,15 @@ async function callChetak12Completion(
       systemPrompt,
       userPrompt,
       maxTokens,
-      temperature
+      temperature,
+      undefined,
+      remainingTimeout()
     );
     if (out) return out;
   }
 
-  // 8. Failover: OpenRouter
-  if (OPENROUTER_API_KEY) {
-    for (const model of ["meta-llama/llama-3.3-70b-instruct:free", "qwen/qwen-2.5-72b-instruct:free"]) {
-      const out = await callOpenAICompatibleOnce(
-        "https://openrouter.ai/api/v1/chat/completions",
-        OPENROUTER_API_KEY,
-        model,
-        systemPrompt,
-        userPrompt,
-        maxTokens,
-        temperature
-      );
-      if (out) return out;
-    }
-  }
-
-  // 9. Failover: Mistral
-  if (MISTRAL_API_KEY) {
+  // 8. Failover: Mistral (OpenRouter `:free` models intentionally excluded for manuscript privacy)
+  if (MISTRAL_API_KEY && !clientSignal?.aborted && Date.now() < deadlineMs - 2000) {
     const out = await callOpenAICompatibleOnce(
       "https://api.mistral.ai/v1/chat/completions",
       MISTRAL_API_KEY,
@@ -402,7 +413,9 @@ async function callChetak12Completion(
       systemPrompt,
       userPrompt,
       maxTokens,
-      temperature
+      temperature,
+      undefined,
+      remainingTimeout()
     );
     if (out) return out;
   }
@@ -495,17 +508,19 @@ function chooseBetterCandidate(
     };
   }
 
-  // Rank candidates:
+  // Rank candidates — HARD FACTUAL INTEGRITY GATE:
   // 1) Fewest missing protected tokens
-  // 2) Fewest missing citations
-  // 3) Prefer candidates with zero AI-style issues when scanner risk is already acceptable (<= 25%)
-  // 4) Lowest scannerRiskPct
-  // 5) Shortest maxConsecutiveMatch
-  // 6) Fewest aiStyleIssues
-  // 7) Lowest contentTrigramOverlapPct
+  // 2) Full 100% empirical numeric/sign/exponent preservation
+  // 3) Fewest missing citations
+  // 4) Lowest scannerRiskPct (prefer clean AI style when <= 25%)
   safeXmlCandidates.sort((a, b) => {
     if (a.audit.missingTokens.length !== b.audit.missingTokens.length) {
       return a.audit.missingTokens.length - b.audit.missingTokens.length;
+    }
+    const aNumsOk = a.audit.numbersPreservedPct === 100 ? 0 : 1;
+    const bNumsOk = b.audit.numbersPreservedPct === 100 ? 0 : 1;
+    if (aNumsOk !== bNumsOk) {
+      return aNumsOk - bNumsOk;
     }
     if (a.audit.missingCitations.length !== b.audit.missingCitations.length) {
       return a.audit.missingCitations.length - b.audit.missingCitations.length;
@@ -528,7 +543,12 @@ function chooseBetterCandidate(
   });
 
   const best = safeXmlCandidates[0];
-  if (best.audit.missingTokens.length > 0 || best.audit.wordRatio < 0.30) {
+  // Never emit a rewrite that drops tokens, corrupts numbers/signs/units, or truncates badly
+  if (
+    best.audit.missingTokens.length > 0 ||
+    best.audit.numbersPreservedPct < 100 ||
+    best.audit.wordRatio < 0.30
+  ) {
     return {
       text: origProtected,
       audit: auditRewrittenBlock(origProtected, origProtected, requiredTokens, blockId),
@@ -746,15 +766,12 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         mode: "check",
-        results: blocks.map((b) => ({
-          id: b.id,
-          matches: checker.check(b.text, referenceSources),
-        })),
+        results: checker.checkMany(blocks, referenceSources),
         warnings: sourceWarnings,
       });
     }
 
-    // Rolling plan credit check — charge 1 credit on batchIndex === 0 and issue a signed job token
+    // Atomic credit reservation BEFORE invoking any LLM (closes concurrent TOCTOU bypass)
     const accountKey = `user:${authUser.id}`;
     const isFirstBatch = batchIndex === 0;
     const issuedJobToken = isFirstBatch
@@ -766,21 +783,41 @@ export async function POST(req: NextRequest) {
     const todayUtc = getTodayUtcDate();
     const persistentDb = hasPersistentChetakDb();
 
-    const dbUsed = await getDailyUsageCount(accountKey, usageWindowKey);
-    const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
-    const currentUsed = persistentDb ? dbUsed : Math.max(dbUsed, cookieUsed);
+    let currentUsed = await getDailyUsageCount(accountKey, usageWindowKey);
+    if (!persistentDb) {
+      const cookieUsed = readSignedUsageCookie(req, accountKey, usageWindowKey);
+      currentUsed = Math.max(currentUsed, cookieUsed);
+    }
 
-    if (isFirstBatch && !isUserUnlimitedEmail && currentUsed >= accountCreditLimit) {
-      return NextResponse.json(
-        {
-          code: "USAGE_LIMIT_REACHED",
-          error: `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade or wait for renewal.`,
-          used: currentUsed,
-          limit: accountCreditLimit,
-          plan: effectivePlan,
-        },
-        { status: 429 }
-      );
+    let creditReserved = false;
+    if (isFirstBatch && !isUserUnlimitedEmail) {
+      if (!persistentDb && currentUsed >= accountCreditLimit) {
+        return NextResponse.json(
+          {
+            code: "USAGE_LIMIT_REACHED",
+            error: `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade or wait for renewal.`,
+            used: currentUsed,
+            limit: accountCreditLimit,
+            plan: effectivePlan,
+          },
+          { status: 429 }
+        );
+      }
+      const reservation = await reserveUsageCredit(accountKey, usageWindowKey, accountCreditLimit);
+      currentUsed = reservation.used;
+      if (!reservation.reserved) {
+        return NextResponse.json(
+          {
+            code: "USAGE_LIMIT_REACHED",
+            error: `You have used all ${accountCreditLimit} credits on your ${planCfg.name} plan (${planCfg.renewLabel}). Upgrade or wait for renewal.`,
+            used: currentUsed,
+            limit: accountCreditLimit,
+            plan: effectivePlan,
+          },
+          { status: 429 }
+        );
+      }
+      creditReserved = true;
     }
 
     // Step 1: Protect inline LaTeX math, code, URLs, DOIs into ⟦T...⟧ (preserving existing ⟦X...⟧)
@@ -841,10 +878,8 @@ export async function POST(req: NextRequest) {
         blockAudits.push(auditRewrittenBlock(p.protectedText, fixed.text, p.requiredTokens, p.id));
       }
 
-      if (isFirstBatch && !isUserUnlimitedEmail) {
-        await incrementDailyUsageCount(accountKey, usageWindowKey);
-      }
-      const nextUsed = isFirstBatch && !isUserUnlimitedEmail ? currentUsed + 1 : currentUsed;
+      // Credit was already atomically reserved before LLM calls
+      const nextUsed = currentUsed;
 
       const usagePayload = {
         date: todayUtc,
@@ -893,14 +928,20 @@ export async function POST(req: NextRequest) {
         text: p.tokenHintLine ? `${p.tokenHintLine}\n${p.protectedText}` : p.protectedText,
       }))
     );
+    const requestDeadlineMs = requestStartedAt + 140_000;
     const pass1Raw = await callChetak12Completion(
       PASS1_SYSTEM_PROMPT,
       pass1Payload,
       requestedModelTier,
       8192,
-      0.90
+      0.90,
+      requestDeadlineMs,
+      req.signal
     );
     if (!pass1Raw) {
+      if (creditReserved) {
+        await refundUsageCredit(accountKey, usageWindowKey).catch(() => undefined);
+      }
       return NextResponse.json(
         {
           code: "ENGINE_BUSY",
@@ -1108,11 +1149,8 @@ export async function POST(req: NextRequest) {
       blockAudits.push(winner.audit);
     }
 
-    // Increment credit strictly once on batchIndex === 0
-    if (isFirstBatch && !isUserUnlimitedEmail) {
-      await incrementDailyUsageCount(accountKey, usageWindowKey);
-    }
-    const nextUsed = isFirstBatch && !isUserUnlimitedEmail ? currentUsed + 1 : currentUsed;
+    // Credit was already atomically reserved before LLM calls
+    const nextUsed = currentUsed;
 
     const usagePayload = {
       date: todayUtc,

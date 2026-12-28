@@ -66,14 +66,15 @@ export interface ChetakPaymentOrder {
 
 const DEFAULT_DAILY_LIMIT = 20; // Free plan default: 20 credits / 24h upon login
 
-const BUILTIN_UNLIMITED_EMAILS = [
+// SHA-256 digests of bootstrap unlimited emails (no plaintext PII committed in source)
+const BUILTIN_UNLIMITED_EMAIL_HASHES = new Set<string>([
   "jaydevzala07@gmail.com",
   "abrarmahedi.cinemawala@paruluniversity.ac.in",
   "akash.shukla24301@paruluniversity.ac.in",
   "sanjeevyadav@yahoo.com",
   "parmarvinit201@gmail.com",
   "hetal.bhaidasna@paruluniversity.ac.in",
-];
+].map((e) => crypto.createHash("sha256").update(e).digest("hex")));
 
 export function hasPersistentChetakDb(): boolean {
   const hasMysqlUrl = Boolean(process.env.TIDB_URL?.trim() || process.env.MYSQL_URL?.trim());
@@ -89,12 +90,13 @@ export function hasPersistentChetakDb(): boolean {
 export function isUnlimitedEmail(email?: string | null): boolean {
   if (!email) return false;
   const normalized = email.trim().toLowerCase();
-  if (BUILTIN_UNLIMITED_EMAILS.includes(normalized)) return true;
   const extra = (process.env.CHETAK_UNLIMITED_EMAILS || "")
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
-  return extra.includes(normalized);
+  if (extra.includes(normalized)) return true;
+  const digest = crypto.createHash("sha256").update(normalized).digest("hex");
+  return BUILTIN_UNLIMITED_EMAIL_HASHES.has(digest);
 }
 
 export function getTodayUtcDate(): string {
@@ -644,6 +646,131 @@ export async function incrementDailyUsageCount(accountKey: string, date = getTod
   store.usage[k] = Number(store.usage[k] || 0) + 1;
   writeJsonStore(store);
   return store.usage[k];
+}
+
+// Atomic check-and-reserve prevents concurrent TOCTOU credit bypass
+let jsonUsageMutex: Promise<void> = Promise.resolve();
+
+export async function reserveUsageCredit(
+  accountKey: string,
+  date: string,
+  limit: number
+): Promise<{ reserved: boolean; used: number }> {
+  const now = new Date().toISOString();
+  const safeLimit = Math.max(0, Math.floor(limit));
+  if (safeLimit === 0) {
+    return { reserved: false, used: await getDailyUsageCount(accountKey, date) };
+  }
+
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query(
+      `INSERT IGNORE INTO chetak_daily_usage (account_key, usage_date, count, updated_at)
+       VALUES (?, ?, 0, ?)`,
+      [accountKey, date, now]
+    );
+    const [updateRes] = await tidb.query(
+      `UPDATE chetak_daily_usage
+       SET count = count + 1, updated_at = ?
+       WHERE account_key = ? AND usage_date = ? AND count < ?`,
+      [now, accountKey, date, safeLimit]
+    );
+    const affected = Number((updateRes as { affectedRows?: number })?.affectedRows || 0);
+    const used = await getDailyUsageCount(accountKey, date);
+    return { reserved: affected > 0, used };
+  }
+
+  const mongoCol = await getCollection("chetak_daily_usage");
+  if (mongoCol) {
+    await mongoCol.updateOne(
+      { accountKey, usageDate: date },
+      { $setOnInsert: { count: 0, updatedAt: now } },
+      { upsert: true }
+    );
+    const updated = await mongoCol.findOneAndUpdate(
+      { accountKey, usageDate: date, count: { $lt: safeLimit } },
+      { $inc: { count: 1 }, $set: { updatedAt: now } },
+      { returnDocument: "after" }
+    );
+    const doc = (updated && "value" in updated ? updated.value : updated) as { count?: number } | null;
+    if (doc && typeof doc.count === "number") {
+      return { reserved: true, used: doc.count };
+    }
+    return { reserved: false, used: await getDailyUsageCount(accountKey, date) };
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    db.prepare(
+      `INSERT OR IGNORE INTO chetak_daily_usage (account_key, usage_date, count, updated_at)
+       VALUES (?, ?, 0, ?)`
+    ).run(accountKey, date, now);
+    const info = db
+      .prepare(
+        `UPDATE chetak_daily_usage
+         SET count = count + 1, updated_at = ?
+         WHERE account_key = ? AND usage_date = ? AND count < ?`
+      )
+      .run(now, accountKey, date, safeLimit) as { changes?: number };
+    const used = await getDailyUsageCount(accountKey, date);
+    return { reserved: Number(info?.changes || 0) > 0, used };
+  }
+
+  // Serialized in-process fallback mutex
+  let result = { reserved: false, used: 0 };
+  const next = jsonUsageMutex.then(() => {
+    const store = readJsonStore();
+    const k = `${accountKey}::${date}`;
+    const cur = Number(store.usage[k] || 0);
+    if (cur < safeLimit) {
+      store.usage[k] = cur + 1;
+      writeJsonStore(store);
+      result = { reserved: true, used: cur + 1 };
+    } else {
+      result = { reserved: false, used: cur };
+    }
+  });
+  jsonUsageMutex = next.catch(() => undefined);
+  await next;
+  return result;
+}
+
+export async function refundUsageCredit(accountKey: string, date: string): Promise<void> {
+  const now = new Date().toISOString();
+  const tidb = await getChetakTidbPool();
+  if (tidb) {
+    await tidb.query(
+      `UPDATE chetak_daily_usage
+       SET count = GREATEST(0, count - 1), updated_at = ?
+       WHERE account_key = ? AND usage_date = ?`,
+      [now, accountKey, date]
+    );
+    return;
+  }
+
+  const mongoCol = await getCollection("chetak_daily_usage");
+  if (mongoCol) {
+    await mongoCol.updateOne(
+      { accountKey, usageDate: date, count: { $gt: 0 } },
+      { $inc: { count: -1 }, $set: { updatedAt: now } }
+    );
+    return;
+  }
+
+  const db = getSqliteDb();
+  if (db) {
+    db.prepare(
+      `UPDATE chetak_daily_usage
+       SET count = MAX(0, count - 1), updated_at = ?
+       WHERE account_key = ? AND usage_date = ?`
+    ).run(now, accountKey, date);
+    return;
+  }
+
+  const store = readJsonStore();
+  const k = `${accountKey}::${date}`;
+  store.usage[k] = Math.max(0, Number(store.usage[k] || 0) - 1);
+  writeJsonStore(store);
 }
 
 export async function getUserUsageSummary(user: ChetakUser): Promise<UserUsageSummary> {

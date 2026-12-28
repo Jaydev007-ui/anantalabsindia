@@ -47,6 +47,7 @@ import ChetakAuthModal, { ChetakPublicUser, ChetakUsageInfo } from "./ChetakAuth
 import ChetakCanvasPanel from "./ChetakCanvasPanel";
 import ChetakPricingModal from "./ChetakPricingModal";
 import ChetakTutorialModal from "./ChetakTutorialModal";
+import type { OriginalityReport } from "@/lib/originality/types";
 import {
   ManuscriptPartSpec,
   stripImagesForLlm,
@@ -291,6 +292,7 @@ export default function ChetakChatInterface() {
   const [canvasDocxManualEdited, setCanvasDocxManualEdited] = useState(false);
   const [canvasPlagiarismReport, setCanvasPlagiarismReport] = useState<PlagiarismAuditReport | null>(null);
   const [canvasVerificationReport, setCanvasVerificationReport] = useState<ChetakVerificationReport | null>(null);
+  const [canvasOriginalityReport, setCanvasOriginalityReport] = useState<OriginalityReport | null>(null);
   const [canvasPrePlagiarismSnapshot, setCanvasPrePlagiarismSnapshot] = useState<string | null>(null);
   const [canvasPlagiarismError, setCanvasPlagiarismError] = useState<string | null>(null);
   const logoDataUriCacheRef = useRef<Record<string, string | null>>({});
@@ -1308,7 +1310,6 @@ export default function ChetakChatInterface() {
     setCanvasVerificationReport(null);
     setCanvasPlagiarismError(null);
     const manualEdited = override ? false : canvasDocxManualEdited;
-    setCanvasDocxManualEdited(false);
     setIsRemovingPlagiarism(true);
 
     const controller = new AbortController();
@@ -1487,6 +1488,9 @@ export default function ChetakChatInterface() {
         }
 
         succeededBatches += 1;
+        if (b === 0) {
+          setCanvasDocxManualEdited(false);
+        }
         if (b === 0 && typeof data?.jobToken === "string" && data.jobToken) {
           plagiarismJobToken = data.jobToken;
         }
@@ -1694,7 +1698,13 @@ export default function ChetakChatInterface() {
         setAuthModalMode("login");
         return;
       }
-      const data = (await res.json().catch(() => ({}))) as { report?: ChetakVerificationReport };
+      const data = (await res.json().catch(() => ({}))) as {
+        report?: ChetakVerificationReport;
+        originalityReport?: OriginalityReport;
+      };
+      if (res.ok && data?.originalityReport) {
+        setCanvasOriginalityReport(data.originalityReport);
+      }
       if (res.ok && data?.report) {
         setCanvasVerificationReport({
           ...data.report,
@@ -4435,6 +4445,8 @@ export default function ChetakChatInterface() {
         }
         plagiarismReport={canvasPlagiarismReport}
         verificationReport={canvasVerificationReport}
+        originalityReport={canvasOriginalityReport}
+        onDismissOriginalityReport={() => setCanvasOriginalityReport(null)}
         plagiarismError={canvasPlagiarismError}
         onDismissPlagiarismError={() => setCanvasPlagiarismError(null)}
         onCheckAiAndPlagiarism={handleCheckAiAndPlagiarismOnCanvas}

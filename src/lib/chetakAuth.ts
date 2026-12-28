@@ -11,12 +11,44 @@ export const USAGE_COOKIE_NAME = "chetak_usage";
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 
 function getAuthSecret(): Buffer {
-  const raw =
+  const configured = (
     process.env.CHETAK_AUTH_SECRET ||
     process.env.NEXTAUTH_SECRET ||
-    process.env.GEMINI_API_KEY ||
-    "ananta-labs-chetak-1-1-local-session-secret";
-  return crypto.createHash("sha256").update(raw).digest();
+    ""
+  ).trim();
+  if (configured) {
+    return crypto.createHash("sha256").update(configured).digest();
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "CHETAK_AUTH_SECRET must be set in production (minimum 32 random characters)."
+    );
+  }
+  return crypto
+    .createHash("sha256")
+    .update("dev-only-chetak-ephemeral-session-key")
+    .digest();
+}
+
+export function getDataEncryptionKey(): Buffer {
+  const raw = (
+    process.env.CHETAK_DATA_ENCRYPTION_KEY ||
+    process.env.CHETAK_AUTH_SECRET ||
+    process.env.NEXTAUTH_SECRET ||
+    ""
+  ).trim();
+  if (raw) {
+    return crypto.createHash("sha256").update(`chetak-data-v1:${raw}`).digest();
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "CHETAK_DATA_ENCRYPTION_KEY (or CHETAK_AUTH_SECRET) must be set in production."
+    );
+  }
+  return crypto
+    .createHash("sha256")
+    .update("dev-only-chetak-data-encryption-key")
+    .digest();
 }
 
 export function hashPassword(password: string): string {
@@ -265,22 +297,9 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<ChetakUser
 
   let resolvedUser: ChetakUser;
   if (existing) {
-    if (hasPersistentChetakDb()) {
-      // Authoritative DB mode: always honor live admin upgrades/downgrades immediately
-      resolvedUser = existing;
-    } else {
-      const dbPlan = getEffectivePlanId(existing.plan, existing.planExpiresAt);
-      if (rank[cookiePlan] > rank[dbPlan]) {
-        resolvedUser = {
-          ...existing,
-          plan: cookiePlan,
-          planExpiresAt: payload.planExpiresAt || existing.planExpiresAt || null,
-          dailyLimit: isUnlimitedEmail(existing.email) ? 999999 : getPlanConfig(cookiePlan).credits,
-        };
-      } else {
-        resolvedUser = existing;
-      }
-    }
+    // Always honor authoritative DB plan state when a DB record exists
+    // so admin downgrades/revocations take effect immediately.
+    resolvedUser = existing;
   } else {
     // Serverless cold-start resilience: re-hydrate verified user from the HMAC-signed 30-day session cookie
     const now = new Date().toISOString();

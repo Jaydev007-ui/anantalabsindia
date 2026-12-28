@@ -2,6 +2,9 @@
 // Guarantees that diagrams, figures, tables, equations, code blocks, headings, captions,
 // metadata, and references are NEVER sent to the LLM or altered during plagiarism removal.
 
+import { extractCitationStrings } from "./originality/layer5Citation";
+import { extractNumericMultiset, verifyFactualIntegrity } from "./originality/factualIntegrity";
+
 export type LockedBlockCategory =
   | "image"
   | "diagram"
@@ -481,10 +484,20 @@ export function protectInlineTokens(text: string): {
   // Inline code spans
   out = out.replace(/`[^`\n]+`/g, stash);
 
+  // Inline display math $$...$$ or \[...\] embedded inside prose paragraphs
+  out = out.replace(/\$\$[\s\S]+?\$\$/g, stash);
+  out = out.replace(/\\\[[\s\S]+?\\\]/g, stash);
+
   // Inline LaTeX \(...\)
   out = out.replace(/\\\([\s\S]+?\\\)/g, stash);
 
-  // Inline LaTeX $...$ (avoid matching currency like "$100 to $200" or blank space inside)
+  // Inline LaTeX $...$ — skip standalone currency literals ($50, $50/unit, $1,200.50 USD) BEFORE scanning math pairs
+  const currencyStash: string[] = [];
+  out = out.replace(/\$\d[\d,]*(?:\.\d+)?(?:\/[a-zA-Z]+)?(?=\s|[,.;:!?)]|$)/g, (curr) => {
+    const key = `\uE004CURR${currencyStash.length}\uE005`;
+    currencyStash.push(curr);
+    return key;
+  });
   out = out.replace(/(?<!\$)\$(?!\$|\s)([^$\n]*?)(?<!\$|\s)\$(?!\$)/g, (full, inner) => {
     const s = String(inner || "").trim();
     if (!s) return full;
@@ -494,6 +507,7 @@ export function protectInlineTokens(text: string): {
     }
     return stash(full);
   });
+  out = out.replace(/\uE004CURR(\d+)\uE005/g, (_, idx) => currencyStash[Number(idx)] ?? "");
 
   // Collect both newly created ⟦T...⟧ tokens and any pre-existing ⟦X...⟧ OOXML tokens
   const existingXmlTokens = out.match(/⟦X\d+⟧/g) || [];
@@ -1032,28 +1046,11 @@ export function computeShingleOverlap(
 }
 
 function extractCitations(text: string): string[] {
-  const withoutTokens = text.replace(/⟦[TX]\d+⟧/g, " ");
-  const numericCites = withoutTokens.match(/\[\d+(?:\s*[-–,]\s*\d+)*\]/g) || [];
-  const authorYearCites =
-    withoutTokens.match(/\([A-Z][a-zA-Z\-']+(?:\s+(?:et\s+al\.?|&|and)\s+[A-Z]?[a-zA-Z\-'.]*)?,\s*\d{4}[a-z]?\)/g) ||
-    [];
-  return Array.from(new Set([...numericCites, ...authorYearCites].map((c) => c.trim())));
+  return extractCitationStrings(text);
 }
 
 function extractKeyNumbers(text: string): string[] {
-  // Remove tokens & bracketed citations before extracting empirical numeric values
-  const cleaned = text
-    .replace(/⟦[TX]\d+⟧/g, " ")
-    .replace(/\[\d+(?:\s*[-–,]\s*\d+)*\]/g, " ");
-  const matches = cleaned.match(/(?<![a-zA-Z0-9_])[-+]?\d+(?:,\d{3})*(?:\.\d+)?%?(?![a-zA-Z0-9_])/g) || [];
-  return Array.from(
-    new Set(
-      matches
-        .map((m) => m.replace(/,/g, ""))
-        // Ignore bare single-digit integers (1-9) without % or decimal so "three" vs "3" doesn't falsely fail
-        .filter((m) => !(m.length === 1 && /^[1-9]$/.test(m)))
-    )
-  );
+  return extractNumericMultiset(text);
 }
 
 /**
@@ -1101,22 +1098,11 @@ export function auditRewrittenBlock(
 
   const sim = computeScannerSimilarity(cleanOrig, cleanNew);
   const aiStyleIssues = detectAiStyleIssues(cleanNew);
-  const missingTokens = requiredTokens.filter((tok) => !cleanNew.includes(tok));
-  const origCitations = extractCitations(cleanOrig);
-  const missingCitations = origCitations.filter((c) => !cleanNew.includes(c));
-
+  const integrity = verifyFactualIntegrity(cleanOrig, cleanNew, requiredTokens);
+  const missingTokens = integrity.missingTokens;
+  const missingCitations = integrity.missingCitations;
+  const numbersPreservedPct = integrity.numbersPreservedPct;
   const origNumbers = extractKeyNumbers(cleanOrig);
-  const normalizedNewForNums = cleanNew.replace(/,/g, "");
-  let preservedNums = 0;
-  for (const num of origNumbers) {
-    const escaped = num.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const numRe = new RegExp(`(?<![a-zA-Z0-9.])${escaped}(?![a-zA-Z0-9]|\\.\\d)`);
-    if (numRe.test(normalizedNewForNums)) preservedNums++;
-  }
-  const numbersPreservedPct =
-    origNumbers.length === 0
-      ? 100
-      : Math.round((preservedNums / origNumbers.length) * 1000) / 10;
 
   const origWords = Math.max(1, countPlainWords(cleanOrig));
   const newWords = countPlainWords(cleanNew);
@@ -1144,6 +1130,18 @@ export function auditRewrittenBlock(
   }
   if (numbersPreservedPct < 100 && origNumbers.length > 0) {
     reasons.push(`Only ${numbersPreservedPct}% of original empirical numbers preserved`);
+  }
+  if (integrity.missingUnits.length > 0) {
+    reasons.push(`Missing scientific unit(s): ${integrity.missingUnits.join(", ")}`);
+  }
+  if (integrity.missingFormulas.length > 0) {
+    reasons.push(`Missing chemical formula(s): ${integrity.missingFormulas.join(", ")}`);
+  }
+  if (integrity.missingEquations.length > 0) {
+    reasons.push(`Missing equation(s): ${integrity.missingEquations.length}`);
+  }
+  if (integrity.relationshipInversions.length > 0) {
+    reasons.push(...integrity.relationshipInversions);
   }
   if (origWords >= 15 && (wordRatio < 0.45 || wordRatio > 1.65)) {
     reasons.push(`Word ratio ${wordRatio}x outside safe range (0.45x-1.65x)`);
@@ -1240,7 +1238,12 @@ export function computeDocumentPlagiarismReport(params: {
   );
   const allIntegrityChecksPassed =
     params.fallbackOriginalBlocks === 0 &&
-    params.audits.every((a) => a.missingTokens.length === 0 && a.missingCitations.length === 0);
+    params.audits.every(
+      (a) =>
+        a.missingTokens.length === 0 &&
+        a.missingCitations.length === 0 &&
+        a.numbersPreservedPct === 100
+    );
 
   return {
     mode: params.mode,
@@ -1393,11 +1396,7 @@ export function extractWordNgrams(text: string, n: number): Set<string> {
  * Extracts sorted numeric literals (`\d+(?:\.\d+)?`) ignoring protected tokens and thousands commas.
  */
 export function extractExactNumbersList(text: string): string[] {
-  const cleaned = (text || "")
-    .replace(/⟦[TX]\d+⟧/g, " ")
-    .replace(/(?<=\d),(?=\d{3}(?:\D|$))/g, "");
-  const matches = cleaned.match(/\d+(?:\.\d+)?/g);
-  return matches ? [...matches].sort() : [];
+  return extractNumericMultiset(text);
 }
 
 /**
@@ -1499,6 +1498,54 @@ export class OriginalityFixer {
 
   check(text: string, sources: Record<string, string>): SentenceMatch[] {
     return findCopiedSentences(text, sources, this.n, this.threshold);
+  }
+
+  /**
+   * Batch check that builds each source's n-gram index ONCE across all blocks (up to ~20x faster).
+   */
+  checkMany(
+    blocks: Array<{ id: string; text: string }>,
+    sources: Record<string, string>
+  ): Array<{ id: string; matches: SentenceMatch[] }> {
+    const sourceEntries = Object.entries(sources || {}).filter(
+      ([name, body]) => name.trim().length > 0 && body.trim().length > 0
+    );
+    if (sourceEntries.length === 0) {
+      return blocks.map((b) => ({ id: b.id, matches: [] }));
+    }
+    const sourceIndex = sourceEntries.map(([name, srcText]) => ({
+      name,
+      grams: extractWordNgrams(srcText, this.n),
+    }));
+    return blocks.map((b) => {
+      const found: SentenceMatch[] = [];
+      for (const s of splitSentences(b.text)) {
+        if (extractUnicodeWords(s).length < this.n) continue;
+        const sentGrams = extractWordNgrams(s, this.n);
+        if (sentGrams.size === 0) continue;
+        let bestName = "";
+        let bestScore = -1;
+        for (const src of sourceIndex) {
+          let hits = 0;
+          for (const g of sentGrams) {
+            if (src.grams.has(g)) hits++;
+          }
+          const sc = hits / sentGrams.size;
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestName = src.name;
+          }
+        }
+        if (bestScore >= this.threshold) {
+          found.push({
+            sentence: s,
+            source: bestName,
+            score: Math.round(bestScore * 100) / 100,
+          });
+        }
+      }
+      return { id: b.id, matches: found };
+    });
   }
 
   async rewrite(
