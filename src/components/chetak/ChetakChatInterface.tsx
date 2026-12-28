@@ -286,6 +286,9 @@ export default function ChetakChatInterface() {
   const [canvasPlagiarismReport, setCanvasPlagiarismReport] = useState<PlagiarismAuditReport | null>(null);
   const [canvasPrePlagiarismSnapshot, setCanvasPrePlagiarismSnapshot] = useState<string | null>(null);
   const [canvasPlagiarismError, setCanvasPlagiarismError] = useState<string | null>(null);
+  const [canvasReferenceSources, setCanvasReferenceSources] = useState<
+    Array<{ id: string; name: string; text: string }>
+  >([]);
   const [researchFindings, setResearchFindings] = useState<Array<{ name: string; content: string; pages: number }>>([]);
   const [extractingFindings, setExtractingFindings] = useState(false);
   const [isChetakSubdomain, setIsChetakSubdomain] = useState(false);
@@ -1352,6 +1355,14 @@ export default function ChetakChatInterface() {
         return;
       }
 
+      const activeSourcesMap: Record<string, string> = {};
+      for (const src of canvasReferenceSources) {
+        const sName = src.name.trim();
+        const sText = src.text.trim();
+        if (sName && sText) activeSourcesMap[sName] = sText;
+      }
+      const hasActiveSources = Object.keys(activeSourcesMap).length > 0;
+
       const batches = groupProseBlocksIntoBatches(proseItems, 650, 8);
       const xmlRewrittenMap: Record<string, string> = {};
       const displayRewrittenMap: Record<string, string> = {};
@@ -1359,6 +1370,8 @@ export default function ChetakChatInterface() {
       let totalSecondPass = 0;
       let totalThirdPass = 0;
       let totalFallbacks = 0;
+      let totalSourceMatches = 0;
+      let totalNeedsReview = 0;
       let succeededBatches = 0;
       let failedBatches = 0;
       let lastErrorMsg = "";
@@ -1399,6 +1412,7 @@ export default function ChetakChatInterface() {
                 batchIndex: b,
                 model_tier: effectivePlagTier,
                 tokenHints: batchTokenHints,
+                sources: hasActiveSources ? activeSourcesMap : undefined,
               }),
             });
             data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1461,6 +1475,8 @@ export default function ChetakChatInterface() {
         totalSecondPass += Number(data?.secondPassCount) || 0;
         totalThirdPass += Number(data?.thirdPassCount) || 0;
         totalFallbacks += Number(data?.fallbackOriginalCount) || 0;
+        totalSourceMatches += Array.isArray(data?.sourceMatches) ? data.sourceMatches.length : 0;
+        totalNeedsReview += Array.isArray(data?.needsReview) ? data.needsReview.length : 0;
 
         const batchMap = (data?.rewrittenMap || {}) as Record<string, string>;
         const batchAudits = Array.isArray(data?.blockAudits)
@@ -1484,18 +1500,22 @@ export default function ChetakChatInterface() {
         if (isDocxLossless) {
           setCanvasDocxRewrittenMap(xmlRewrittenMap);
         }
-        const report = computeDocumentPlagiarismReport({
-          mode,
-          audits: allAudits,
-          secondPassBlocks: totalSecondPass,
-          thirdPassBlocks: totalThirdPass,
-          fallbackOriginalBlocks: totalFallbacks,
-          tablesLocked,
-          diagramsLocked,
-          imagesLocked,
-          equationsLocked,
-          referencesLocked,
-        });
+        const report: PlagiarismAuditReport = {
+          ...computeDocumentPlagiarismReport({
+            mode,
+            audits: allAudits,
+            secondPassBlocks: totalSecondPass,
+            thirdPassBlocks: totalThirdPass,
+            fallbackOriginalBlocks: totalFallbacks,
+            tablesLocked,
+            diagramsLocked,
+            imagesLocked,
+            equationsLocked,
+            referencesLocked,
+          }),
+          sourceMatchesCount: totalSourceMatches,
+          needsReviewCount: totalNeedsReview,
+        };
         setCanvasPlagiarismReport(report);
       }
       if (!controller.signal.aborted && succeededBatches === 0 && failedBatches > 0) {
@@ -4169,6 +4189,8 @@ export default function ChetakChatInterface() {
         plagiarismReport={canvasPlagiarismReport}
         plagiarismError={canvasPlagiarismError}
         onDismissPlagiarismError={() => setCanvasPlagiarismError(null)}
+        referenceSources={canvasReferenceSources}
+        onChangeReferenceSources={setCanvasReferenceSources}
         canRestoreOriginal={Boolean(canvasPrePlagiarismSnapshot)}
         progressLabel={canvasProgressLabel}
         onStopProgress={handleStopStreaming}

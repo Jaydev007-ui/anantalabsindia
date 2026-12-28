@@ -69,8 +69,30 @@ export interface PlagiarismAuditReport {
   imagesLocked: number;
   equationsLocked: number;
   referencesLocked: number;
+  sourceMatchesCount?: number;
+  needsReviewCount?: number;
   allIntegrityChecksPassed: boolean;
   completedAt: string;
+}
+
+export interface SentenceMatch {
+  sentence: string;
+  source: string;
+  score: number; // share of the sentence's word n-grams found in the source
+}
+
+export interface OriginalityFixResult {
+  text: string;
+  matches: SentenceMatch[];
+  needsReview: string[];
+  rewrittenCount: number;
+}
+
+export interface OriginalityFixerOptions {
+  n?: number;
+  threshold?: number;
+  maxTries?: number;
+  citeSources?: boolean;
 }
 
 const LOCKED_SECTION_HEADING_RE =
@@ -1271,4 +1293,262 @@ export function countMarkdownTablesClient(markdown: string): number {
     }
   }
   return count;
+}
+
+// ---------------------------------------------------------------------------
+// Sentence-Level OriginalityFixer (Find copied sentences, rewrite, cite, re-check)
+// ---------------------------------------------------------------------------
+
+const SENTENCE_ABBR_PLACEHOLDER = "\uE002DOT\uE003";
+const COMMON_ABBR_RE = /\b(et\s+al|e\.g|i\.e|Fig|Eq|Dr|Mr|Mrs|Ms|Prof|vs|No|Vol)\./gi;
+
+function extractUnicodeWords(text: string): string[] {
+  const cleaned = (text || "").replace(/⟦[TX]\d+⟧/g, " ");
+  const matches = cleaned.match(/[\p{L}\p{N}_]+/gu);
+  return matches ? matches.map((w) => w.toLowerCase()) : [];
+}
+
+/**
+ * Splits prose into sentences on `.`, `!`, `?`, and Devanagari danda `।`,
+ * shielding common abbreviations like `et al.`, `Fig.`, `Dr.`, `e.g.`, `i.e.`.
+ */
+export function splitSentences(text: string): string[] {
+  if (!text || !text.trim()) return [];
+  const shielded = text.replace(COMMON_ABBR_RE, (full) =>
+    full.replace(/\./g, SENTENCE_ABBR_PLACEHOLDER)
+  );
+  return shielded
+    .split(/(?<=[.!?।])\s+/u)
+    .map((s) => s.replaceAll(SENTENCE_ABBR_PLACEHOLDER, ".").trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Extracts lowercase Unicode word n-grams as a Set (short texts return one full-length n-gram).
+ */
+export function extractWordNgrams(text: string, n: number): Set<string> {
+  const words = extractUnicodeWords(text);
+  const out = new Set<string>();
+  if (words.length === 0) return out;
+  const safeN = Math.max(1, Math.floor(n));
+  const limit = Math.max(1, words.length - safeN + 1);
+  for (let i = 0; i < limit; i++) {
+    out.add(words.slice(i, i + safeN).join(" "));
+  }
+  return out;
+}
+
+/**
+ * Extracts sorted numeric literals (`\d+(?:\.\d+)?`) ignoring protected tokens and thousands commas.
+ */
+export function extractExactNumbersList(text: string): string[] {
+  const cleaned = (text || "")
+    .replace(/⟦[TX]\d+⟧/g, " ")
+    .replace(/(?<=\d),(?=\d{3}(?:\D|$))/g, "");
+  const matches = cleaned.match(/\d+(?:\.\d+)?/g);
+  return matches ? [...matches].sort() : [];
+}
+
+/**
+ * Computes the share of a sentence's word n-grams that appear in `sourceText`.
+ * Short sentences use shorter n-grams matched to the source size.
+ */
+export function scoreSentenceAgainstSource(
+  sentence: string,
+  sourceText: string,
+  n = 4
+): number {
+  const grams = extractWordNgrams(sentence, n);
+  if (grams.size === 0) return 0;
+  const firstGram = grams.values().next().value as string;
+  const size = firstGram.split(" ").length;
+  const srcGrams = extractWordNgrams(sourceText, size);
+  let hits = 0;
+  for (const g of grams) {
+    if (srcGrams.has(g)) hits++;
+  }
+  return hits / grams.size;
+}
+
+/**
+ * Finds sentences whose highest n-gram overlap against `sources` meets or exceeds `threshold`.
+ */
+export function findCopiedSentences(
+  text: string,
+  sources: Record<string, string>,
+  n = 4,
+  threshold = 0.3
+): SentenceMatch[] {
+  const sourceEntries = Object.entries(sources || {}).filter(
+    ([name, body]) => name.trim().length > 0 && body.trim().length > 0
+  );
+  if (sourceEntries.length === 0) return [];
+
+  const found: SentenceMatch[] = [];
+  for (const s of splitSentences(text)) {
+    if (extractUnicodeWords(s).length < n) continue;
+    let bestName = "";
+    let bestScore = -1;
+    for (const [name, srcText] of sourceEntries) {
+      const sc = scoreSentenceAgainstSource(s, srcText, n);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestName = name;
+      }
+    }
+    if (bestScore >= threshold) {
+      found.push({
+        sentence: s,
+        source: bestName,
+        score: Math.round(bestScore * 100) / 100,
+      });
+    }
+  }
+  return found;
+}
+
+/**
+ * TypeScript port of OriginalityFixer:
+ * finds copied sentences, rewrites each with an LLM under strict n-gram, number, token,
+ * and natural-human-writing checks, optionally cites the source, or falls back safely
+ * to quoting the original and marking it for review.
+ */
+export class OriginalityFixer {
+  readonly llm: (prompt: string) => Promise<string | null>;
+  readonly n: number;
+  readonly threshold: number;
+  readonly maxTries: number;
+  readonly citeSources: boolean;
+
+  constructor(
+    llm: (prompt: string) => Promise<string | null>,
+    options?: OriginalityFixerOptions
+  ) {
+    this.llm = llm;
+    this.n = options?.n ?? 4;
+    this.threshold = options?.threshold ?? 0.3;
+    this.maxTries = options?.maxTries ?? 3;
+    this.citeSources = options?.citeSources ?? true;
+  }
+
+  score(sentence: string, sourceText: string): number {
+    return scoreSentenceAgainstSource(sentence, sourceText, this.n);
+  }
+
+  check(text: string, sources: Record<string, string>): SentenceMatch[] {
+    return findCopiedSentences(text, sources, this.n, this.threshold);
+  }
+
+  async rewrite(
+    match: SentenceMatch,
+    sourceText: string,
+    requiredTokens: string[] = []
+  ): Promise<string | null> {
+    const sentTokens = requiredTokens.filter((t) => match.sentence.includes(t));
+    const origNums = extractExactNumbersList(match.sentence);
+    const origNumsKey = JSON.stringify(origNums);
+
+    const basePromptLines = [
+      "Restate the idea below in your own words with a new sentence structure. Keep every fact, number and name. Add nothing. Return only the sentence, with no citation.",
+      "Rules: Use plain everyday words and strong active verbs. Never use em dashes. Avoid AI buzzwords (delve, robust, pivotal, transformative, cutting-edge, showcasing, underscoring, tapestry, multifaceted, seamless, holistic) and avoid 'not only X, but also Y'.",
+    ];
+    if (sentTokens.length > 0) {
+      basePromptLines.push(
+        `Keep these exact protected tokens unchanged: ${sentTokens.join(", ")}`
+      );
+    }
+    basePromptLines.push("", `Sentence: ${match.sentence}`);
+
+    let retryFeedback = "";
+    for (let attempt = 0; attempt < this.maxTries; attempt++) {
+      const prompt = retryFeedback
+        ? `${basePromptLines.join("\n")}\n\nFix from last attempt: ${retryFeedback}`
+        : basePromptLines.join("\n");
+
+      const raw = await this.llm(prompt);
+      if (!raw) {
+        retryFeedback = "Return a single rewritten sentence with no commentary.";
+        continue;
+      }
+
+      let candidate = raw
+        .trim()
+        .replace(/^["'`]+|["'`]+$/g, "")
+        .replace(/\s*\n+\s*/g, " ")
+        .trim();
+      candidate = normalizeInlineTokens(candidate, sentTokens);
+      candidate = sanitizeNaturalPunctuation(candidate);
+
+      if (!candidate) {
+        retryFeedback = "Output was empty.";
+        continue;
+      }
+
+      const missingTokens = sentTokens.filter((t) => !candidate.includes(t));
+      if (missingTokens.length > 0) {
+        retryFeedback = `Keep these exact tokens verbatim: ${missingTokens.join(", ")}.`;
+        continue;
+      }
+
+      if (JSON.stringify(extractExactNumbersList(candidate)) !== origNumsKey) {
+        retryFeedback = `Keep all exact numbers (${origNums.join(", ") || "none"}) without adding or dropping any.`;
+        continue;
+      }
+
+      const aiIssues = detectAiStyleIssues(candidate);
+      if (aiIssues.length > 0) {
+        retryFeedback = `Remove AI-like phrasing or em dashes: ${aiIssues.join(", ")}.`;
+        continue;
+      }
+
+      const newScore = this.score(candidate, sourceText);
+      if (newScore >= this.threshold) {
+        retryFeedback = `Word overlap is still too high (${Math.round(newScore * 100)}%). Change both sentence order and everyday wording.`;
+        continue;
+      }
+
+      return candidate;
+    }
+    return null;
+  }
+
+  async fix(
+    text: string,
+    sources: Record<string, string>,
+    requiredTokens: string[] = []
+  ): Promise<OriginalityFixResult> {
+    let out = text;
+    const needsReview: string[] = [];
+    let rewrittenCount = 0;
+    const matches = this.check(text, sources);
+
+    for (const m of matches) {
+      const rewritten = await this.rewrite(m, sources[m.source], requiredTokens);
+      let replacement: string;
+      if (this.citeSources) {
+        if (rewritten) {
+          replacement = `${rewritten.replace(/[.!?।]+$/u, "")} (${m.source}).`;
+          rewrittenCount += 1;
+        } else {
+          replacement = `"${m.sentence}" (${m.source}).`;
+          needsReview.push(m.sentence);
+        }
+      } else {
+        if (rewritten) {
+          replacement = rewritten;
+          rewrittenCount += 1;
+        } else {
+          replacement = m.sentence;
+          needsReview.push(m.sentence);
+        }
+      }
+
+      const idx = out.indexOf(m.sentence);
+      if (idx !== -1) {
+        out = out.slice(0, idx) + replacement + out.slice(idx + m.sentence.length);
+      }
+    }
+
+    return { text: out, matches, needsReview, rewrittenCount };
+  }
 }

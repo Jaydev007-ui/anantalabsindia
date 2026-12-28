@@ -19,6 +19,8 @@ import {
 } from "@/lib/chetakPlans";
 import {
   BlockAuditResult,
+  OriginalityFixer,
+  SentenceMatch,
   auditRewrittenBlock,
   buildPlagiarismBatchPayload,
   normalizeInlineTokens,
@@ -473,6 +475,40 @@ function chooseBetterCandidate(
   return { text: best.text, audit: best.audit, usedFallback: false };
 }
 
+const SENTENCE_REWRITE_SYSTEM_PROMPT = [
+  "You are Chetak 1.2 Sentence Originality Rewriter by Ananta Labs India.",
+  "Rewrite a single sentence cleanly so it expresses the exact same facts in a new structure and fresh everyday words.",
+  NATURAL_HUMAN_WRITING_RULES,
+  "Return ONLY the rewritten sentence with no quotes, no label, no citation, and no explanation.",
+].join("\n\n");
+
+function makeSentenceLlm(modelTier: string, temperature: number) {
+  return (prompt: string) =>
+    callChetak12Completion(
+      SENTENCE_REWRITE_SYSTEM_PROMPT,
+      prompt,
+      modelTier,
+      512,
+      temperature
+    );
+}
+
+function parseReferenceSources(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 20) break;
+    const name = String(k || "").trim().slice(0, 80);
+    const text = typeof v === "string" ? v.trim().slice(0, 25000) : "";
+    if (name && text) {
+      out[name] = text;
+      count += 1;
+    }
+  }
+  return out;
+}
+
 export async function POST(req: NextRequest) {
   const requestStartedAt = Date.now();
   const authUser = await getAuthenticatedUser(req);
@@ -517,6 +553,8 @@ export async function POST(req: NextRequest) {
       typeof body?.model_tier === "string" && body.model_tier.startsWith("chetak-1.2")
         ? body.model_tier
         : "chetak-1.2-medium";
+    const referenceSources = parseReferenceSources(body?.sources);
+    const hasReferenceSources = Object.keys(referenceSources).length > 0;
 
     if (rawBlocks.length === 0) {
       return NextResponse.json({ error: "No prose blocks provided." }, { status: 400 });
@@ -593,6 +631,74 @@ export async function POST(req: NextRequest) {
     });
     const preparedById = new Map(prepared.map((p) => [p.id, p]));
     const expectedIds = prepared.map((p) => p.id);
+
+    // Branch A: Source Check, Rewrite & Cite Mode (OriginalityFixer against user-supplied sources)
+    if (hasReferenceSources) {
+      const fixer = new OriginalityFixer(makeSentenceLlm(requestedModelTier, 0.72), {
+        n: 4,
+        threshold: 0.3,
+        maxTries: 3,
+        citeSources: true,
+      });
+
+      const rewrittenMap: Record<string, string> = {};
+      const blockAudits: BlockAuditResult[] = [];
+      const sourceMatches: SentenceMatch[] = [];
+      const needsReview: string[] = [];
+      let fallbackOriginalCount = 0;
+
+      for (const p of prepared) {
+        if (Date.now() - requestStartedAt >= 90_000) {
+          rewrittenMap[p.id] = restoreInlineTokens(p.protectedText, p.tokenMap);
+          blockAudits.push(auditRewrittenBlock(p.protectedText, p.protectedText, p.requiredTokens, p.id));
+          fallbackOriginalCount += 1;
+          continue;
+        }
+        const fixed = await fixer.fix(p.protectedText, referenceSources, p.requiredTokens);
+        sourceMatches.push(...fixed.matches);
+        needsReview.push(...fixed.needsReview);
+        const restored = restoreInlineTokens(fixed.text, p.tokenMap);
+        rewrittenMap[p.id] = restored;
+        blockAudits.push(auditRewrittenBlock(p.protectedText, fixed.text, p.requiredTokens, p.id));
+      }
+
+      if (isFirstBatch && !isUserUnlimitedEmail) {
+        await incrementDailyUsageCount(accountKey, usageWindowKey);
+      }
+      const nextUsed = isFirstBatch && !isUserUnlimitedEmail ? currentUsed + 1 : currentUsed;
+
+      const usagePayload = {
+        date: todayUtc,
+        windowKey: usageWindowKey,
+        used: nextUsed,
+        limit: accountCreditLimit,
+        remaining: isUserUnlimitedEmail ? 999999 : Math.max(0, accountCreditLimit - nextUsed),
+        plan: isUserUnlimitedEmail ? "ultra" : effectivePlan,
+        planName: isUserUnlimitedEmail ? "Unlimited" : planCfg.name,
+        windowMinutes,
+        renewLabel: isUserUnlimitedEmail ? "No usage cap" : planCfg.renewLabel,
+        nextResetAt: getNextWindowResetIso(windowMinutes),
+        allowsChetak12: canUseChetak12,
+        unlimited: isUserUnlimitedEmail,
+      };
+
+      const res = NextResponse.json({
+        rewrittenMap,
+        blockAudits,
+        sourceMatches,
+        needsReview,
+        secondPassCount: 0,
+        thirdPassCount: 0,
+        fallbackOriginalCount,
+        model: "chetak-1.2",
+        usage: usagePayload,
+      });
+
+      if (isFirstBatch && !isUserUnlimitedEmail && !persistentDb) {
+        setSignedUsageCookie(res, accountKey, usageWindowKey, nextUsed, req);
+      }
+      return res;
+    }
 
     // Step 2: Pass 1 Natural Re-Authoring (temp 0.65)
     const pass1Payload = buildPlagiarismBatchPayload(
@@ -731,61 +837,62 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Step 4: Pass 3 Fresh-Draft Re-Author (temp 0.85, guarded by time budget)
+    // Step 4: Pass 3 Surgical Sentence-Level OriginalityFixer (self-originality mode, no fake citations)
     let thirdPassCount = 0;
     const pass3Results = new Map<string, { text: string; audit: BlockAuditResult }>();
+    const MAX_SENTENCE_FIXES_PER_REQUEST = 12;
 
     if (pass3Ids.length > 0 && Date.now() - requestStartedAt < 75_000) {
-      thirdPassCount = pass3Ids.length;
-      const pass3Payload = pass3Ids
-        .map((id) => {
-          const p = preparedById.get(id)!;
-          const prev = pass2Results.get(id) || pass1Results.get(id);
-          const notes: string[] = [];
-          if (p.tokenHintLine) notes.push(p.tokenHintLine);
-          if (prev?.audit.overlappingPhrases.length) {
-            notes.push(
-              `BANNED PHRASES (ELIMINATE ALL): ${prev.audit.overlappingPhrases
-                .map((ph) => `"${ph}"`)
-                .join(", ")}`
-            );
-          }
-          if (prev?.audit.aiStyleIssues.length) {
-            notes.push(
-              `BANNED AI PHRASES (ELIMINATE ALL): ${prev.audit.aiStyleIssues
-                .map((ph) => `"${ph}"`)
-                .join(", ")}`
-            );
-          }
-          if (prev?.audit.missingTokens.length) {
-            notes.push(`REQUIRED TOKENS: ${prev.audit.missingTokens.join(", ")}`);
-          }
-          if (prev?.audit.missingCitations.length) {
-            notes.push(`REQUIRED CITATIONS: ${prev.audit.missingCitations.join(", ")}`);
-          }
-          return [
-            `<<<${id}>>>`,
-            notes.join("\n"),
-            `ORIGINAL:\n${p.protectedText}`,
-            `<<<END_${id}>>>`,
-          ].join("\n");
-        })
-        .join("\n\n");
+      const sentenceFixer = new OriginalityFixer(makeSentenceLlm(requestedModelTier, 0.8), {
+        n: 4,
+        threshold: 0.25,
+        maxTries: 2,
+        citeSources: false,
+      });
 
-      const pass3Raw = await callChetak12Completion(
-        buildPass3SystemPrompt(),
-        pass3Payload,
-        "chetak-1.2-high",
-        8192,
-        0.85
-      );
-      if (pass3Raw) {
-        const pass3Parsed = parsePlagiarismBatchResponse(pass3Raw, pass3Ids);
-        for (const id of pass3Ids) {
-          const p = preparedById.get(id)!;
-          const rawCandidate = pass3Parsed[id];
-          const cleanCandidate = rawCandidate ? sanitizeOutputBlock(rawCandidate, p.requiredTokens) : "";
-          if (!cleanCandidate) continue;
+      let sentenceBudgetUsed = 0;
+      for (const id of pass3Ids) {
+        if (Date.now() - requestStartedAt >= 75_000 || sentenceBudgetUsed >= MAX_SENTENCE_FIXES_PER_REQUEST) {
+          break;
+        }
+        const p = preparedById.get(id)!;
+        const currentBest = chooseBetterCandidate(p.protectedText, p.requiredTokens, id, [
+          pass1Results.get(id) || null,
+          pass2Results.get(id) || null,
+        ]);
+        const seedText = currentBest.usedFallback ? p.protectedText : currentBest.text;
+        const needsSentencePass =
+          currentBest.usedFallback ||
+          currentBest.audit.scannerRiskPct > 15 ||
+          currentBest.audit.maxConsecutiveMatch >= 4 ||
+          currentBest.audit.overlap4GramPct > 2 ||
+          currentBest.audit.aiStyleIssues.length > 0;
+        if (!needsSentencePass) continue;
+
+        const matches = sentenceFixer.check(seedText, { original: p.protectedText });
+        if (matches.length === 0) continue;
+
+        thirdPassCount += 1;
+        const remainingBudget = MAX_SENTENCE_FIXES_PER_REQUEST - sentenceBudgetUsed;
+        const targetedMatches = matches.slice(0, remainingBudget);
+        let updatedText = seedText;
+        for (const m of targetedMatches) {
+          if (Date.now() - requestStartedAt >= 75_000) break;
+          sentenceBudgetUsed += 1;
+          const rewrittenSentence = await sentenceFixer.rewrite(m, p.protectedText, p.requiredTokens);
+          if (rewrittenSentence) {
+            const idx = updatedText.indexOf(m.sentence);
+            if (idx !== -1) {
+              updatedText =
+                updatedText.slice(0, idx) +
+                rewrittenSentence +
+                updatedText.slice(idx + m.sentence.length);
+            }
+          }
+        }
+
+        const cleanCandidate = sanitizeOutputBlock(updatedText, p.requiredTokens);
+        if (cleanCandidate) {
           const audit = auditRewrittenBlock(p.protectedText, cleanCandidate, p.requiredTokens, id);
           pass3Results.set(id, { text: cleanCandidate, audit });
         }
@@ -833,6 +940,8 @@ export async function POST(req: NextRequest) {
     const res = NextResponse.json({
       rewrittenMap,
       blockAudits,
+      sourceMatches: [],
+      needsReview: [],
       secondPassCount,
       thirdPassCount,
       fallbackOriginalCount,
