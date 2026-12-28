@@ -2,27 +2,107 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/chetakAuth";
 import {
   analyzeDocumentAiAndPlagiarism,
+  applyPlagiarismCheckResult,
   blendLlmAiAssessment,
 } from "@/lib/chetakAiReport";
-import { PlagiarismAuditReport } from "@/lib/chetakPlagiarismEngine";
+import {
+  PlagiarismAuditReport,
+  PlagiarismChecker,
+} from "@/lib/chetakPlagiarismEngine";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-function parseSources(raw: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+const MAX_REFERENCE_SOURCES = 20;
+const MAX_SOURCE_CHARS = 50000;
+
+function parseSources(raw: unknown): {
+  sources: Record<string, string>;
+  warnings: string[];
+} {
+  const sources: Record<string, string> = {};
+  const warnings: string[] = [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { sources, warnings };
+  }
   let count = 0;
+  let skipped = 0;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (count >= 20) break;
     const name = String(k || "").trim().slice(0, 80);
-    const text = typeof v === "string" ? v.trim().slice(0, 25000) : "";
-    if (name && text) {
-      out[name] = text;
-      count += 1;
+    const trimmed = typeof v === "string" ? v.trim() : "";
+    if (!name || !trimmed) continue;
+    if (count >= MAX_REFERENCE_SOURCES) {
+      skipped += 1;
+      continue;
+    }
+    if (trimmed.length > MAX_SOURCE_CHARS) {
+      warnings.push(
+        `Source "${name}" exceeded ${MAX_SOURCE_CHARS.toLocaleString()} characters and was truncated (${trimmed.length.toLocaleString()} -> ${MAX_SOURCE_CHARS.toLocaleString()} chars).`
+      );
+      sources[name] = trimmed.slice(0, MAX_SOURCE_CHARS);
+    } else {
+      sources[name] = trimmed;
+    }
+    count += 1;
+  }
+  if (skipped > 0) {
+    warnings.push(
+      `Only the first ${MAX_REFERENCE_SOURCES} reference sources were checked (${skipped} additional source(s) were skipped).`
+    );
+  }
+  return { sources, warnings };
+}
+
+async function embedSentencesWithGemini(texts: string[]): Promise<number[][] | null> {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  if (!apiKey || texts.length === 0 || texts.length > 240) return null;
+
+  const CHUNK_SIZE = 90;
+  const allVectors: number[][] = [];
+
+  for (let i = 0; i < texts.length; i += CHUNK_SIZE) {
+    const slice = texts.slice(i, i + CHUNK_SIZE);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents`,
+        {
+          method: "POST",
+          signal: controller.signal,
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify({
+            requests: slice.map((t) => ({
+              model: "models/gemini-embedding-001",
+              content: { parts: [{ text: t.slice(0, 1500) }] },
+              taskType: "SEMANTIC_SIMILARITY",
+              outputDimensionality: 768,
+            })),
+          }),
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        embeddings?: Array<{ values?: number[] }>;
+      };
+      if (!Array.isArray(data?.embeddings) || data.embeddings.length !== slice.length) {
+        return null;
+      }
+      for (const emb of data.embeddings) {
+        if (!Array.isArray(emb?.values) || emb.values.length === 0) return null;
+        allVectors.push(emb.values);
+      }
+    } catch {
+      clearTimeout(timer);
+      return null;
     }
   }
-  return out;
+
+  return allVectors;
 }
 
 async function runGeminiForensicAiCheck(
@@ -45,11 +125,14 @@ async function runGeminiForensicAiCheck(
     const timer = setTimeout(() => controller.abort(), 18000);
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: "POST",
           signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: "user", parts: [{ text: proseSample.slice(0, 10000) }] }],
@@ -116,9 +199,12 @@ export async function POST(req: NextRequest) {
     if (!content.trim()) {
       return NextResponse.json({ error: "Document content is empty." }, { status: 400 });
     }
+    if (content.length > 250_000) {
+      return NextResponse.json({ error: "Document exceeds maximum analysis length." }, { status: 400 });
+    }
 
     const title = typeof body?.title === "string" ? body.title.trim().slice(0, 140) : "Manuscript";
-    const sources = parseSources(body?.sources);
+    const { sources, warnings: sourceWarnings } = parseSources(body?.sources);
     const mode =
       body?.mode === "post_cleaning_audit" ? "post_cleaning_audit" : "standalone_check";
     const plagiarismReport =
@@ -134,18 +220,51 @@ export async function POST(req: NextRequest) {
       plagiarismReport,
     });
 
-    const proseSample = report.sentenceBreakdown
-      .map((s) => s.text)
-      .join(" ")
-      .slice(0, 10000);
-    const llmEval = await runGeminiForensicAiCheck(proseSample);
+    const proseText = report.sentenceBreakdown.map((s) => s.text).join("\n");
+    const proseSample = proseText.slice(0, 10000);
+    const hasSources = Object.keys(sources).length > 0;
+    const shouldRunChecker = !plagiarismReport && (mode === "standalone_check" || hasSources);
+
+    const checker = shouldRunChecker
+      ? new PlagiarismChecker({
+          n: 5,
+          exact: 0.4,
+          meaning: 0.88,
+          embed: embedSentencesWithGemini,
+        })
+      : null;
+
+    const [llmEval, plagCheck] = await Promise.all([
+      runGeminiForensicAiCheck(proseSample),
+      checker
+        ? hasSources
+          ? checker.check(proseText, sources)
+          : checker.checkInternal(proseText)
+        : Promise.resolve(null),
+    ]);
+
+    if (plagCheck) {
+      const methodLabel = plagCheck.meaning_check
+        ? "Exact 5-gram + Multilingual Meaning Check"
+        : "Exact 5-gram Check";
+      const scopeLabel = hasSources
+        ? `${methodLabel} against ${Object.keys(sources).length} supplied reference source(s). External web databases were not queried.`
+        : `${methodLabel} for internal document repetition (add Reference Sources in Canvas to compare external papers).`;
+      report = applyPlagiarismCheckResult(
+        report,
+        plagCheck,
+        scopeLabel,
+        hasSources ? sources : undefined
+      );
+    }
+
     if (llmEval) {
       report = blendLlmAiAssessment(report, llmEval);
     }
 
-    return NextResponse.json({ report });
+    return NextResponse.json({ report, warnings: sourceWarnings });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "AI & plagiarism analysis failed.";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    console.error("[chetak-plagiarism-analyze]", err);
+    return NextResponse.json({ error: "Analysis failed. Please try again." }, { status: 500 });
   }
 }

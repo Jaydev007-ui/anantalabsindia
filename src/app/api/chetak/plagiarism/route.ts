@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  createPlagiarismJobToken,
   getAuthenticatedUser,
   readSignedUsageCookie,
   setSignedUsageCookie,
+  verifyPlagiarismJobToken,
 } from "@/lib/chetakAuth";
 import {
   getDailyUsageCount,
@@ -34,6 +36,63 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 180;
 
 const MAX_BLOCKS_PER_BATCH = 30;
+const MAX_CHARS_PER_BLOCK = 10000;
+const MAX_TOTAL_CHARS_PER_BATCH = 30000;
+const MAX_BATCHES_PER_JOB = 40;
+const MAX_REFERENCE_SOURCES = 20;
+const MAX_SOURCE_CHARS = 50000;
+const CHECK_RATE_LIMIT_MAX = 30;
+const CHECK_RATE_LIMIT_WINDOW_MS = 60_000;
+
+const checkRateLimitMap = new Map<string, number[]>();
+
+function checkLiveRateLimit(userId: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - CHECK_RATE_LIMIT_WINDOW_MS;
+  if (checkRateLimitMap.size > 1000) {
+    for (const [k, list] of checkRateLimitMap.entries()) {
+      const fresh = list.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) {
+        checkRateLimitMap.delete(k);
+      } else {
+        checkRateLimitMap.set(k, fresh);
+      }
+    }
+  }
+  const existing = (checkRateLimitMap.get(userId) || []).filter((ts) => ts > cutoff);
+  if (existing.length >= CHECK_RATE_LIMIT_MAX) {
+    const oldest = existing[0] ?? now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + CHECK_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    checkRateLimitMap.set(userId, existing);
+    return { allowed: false, retryAfterSec };
+  }
+  existing.push(now);
+  checkRateLimitMap.set(userId, existing);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+const consumedJobBatches = new Map<string, number>();
+
+function isJobBatchConsumed(jobId: string, batchIndex: number): boolean {
+  const key = `${jobId}:${batchIndex}`;
+  const exp = consumedJobBatches.get(key);
+  if (exp === undefined) return false;
+  if (exp < Math.floor(Date.now() / 1000)) {
+    consumedJobBatches.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markJobBatchConsumed(jobId: string, batchIndex: number, expSec: number): void {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (consumedJobBatches.size > 1000) {
+    for (const [k, exp] of consumedJobBatches.entries()) {
+      if (exp < nowSec) consumedJobBatches.delete(k);
+    }
+  }
+  consumedJobBatches.set(`${jobId}:${batchIndex}`, expSec);
+}
 
 function stripThinking(raw: string): string {
   return String(raw || "")
@@ -114,11 +173,14 @@ async function callGeminiOnce(
     const timer = setTimeout(() => controller.abort(), 35000);
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: "POST",
           signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: "user", parts: [{ text: userPrompt }] }],
@@ -495,20 +557,41 @@ function makeSentenceLlm(modelTier: string, temperature: number) {
     );
 }
 
-function parseReferenceSources(raw: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
-  let count = 0;
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (count >= 20) break;
-    const name = String(k || "").trim().slice(0, 80);
-    const text = typeof v === "string" ? v.trim().slice(0, 25000) : "";
-    if (name && text) {
-      out[name] = text;
-      count += 1;
-    }
+function parseReferenceSources(raw: unknown): {
+  sources: Record<string, string>;
+  warnings: string[];
+} {
+  const sources: Record<string, string> = {};
+  const warnings: string[] = [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { sources, warnings };
   }
-  return out;
+  let count = 0;
+  let skipped = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const name = String(k || "").trim().slice(0, 80);
+    const trimmed = typeof v === "string" ? v.trim() : "";
+    if (!name || !trimmed) continue;
+    if (count >= MAX_REFERENCE_SOURCES) {
+      skipped += 1;
+      continue;
+    }
+    if (trimmed.length > MAX_SOURCE_CHARS) {
+      warnings.push(
+        `Source "${name}" exceeded ${MAX_SOURCE_CHARS.toLocaleString()} characters and was truncated (${trimmed.length.toLocaleString()} -> ${MAX_SOURCE_CHARS.toLocaleString()} chars).`
+      );
+      sources[name] = trimmed.slice(0, MAX_SOURCE_CHARS);
+    } else {
+      sources[name] = trimmed;
+    }
+    count += 1;
+  }
+  if (skipped > 0) {
+    warnings.push(
+      `Only the first ${MAX_REFERENCE_SOURCES} reference sources were checked (${skipped} additional source(s) were skipped).`
+    );
+  }
+  return { sources, warnings };
 }
 
 export async function POST(req: NextRequest) {
@@ -546,7 +629,19 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const rawBlocks = Array.isArray(body?.blocks) ? body.blocks : [];
-    const batchIndex = Math.max(0, Number(body?.batchIndex) || 0);
+    const rawBatchIndex = body?.batchIndex === undefined ? 0 : Number(body.batchIndex);
+    if (
+      !Number.isInteger(rawBatchIndex) ||
+      rawBatchIndex < 0 ||
+      rawBatchIndex >= MAX_BATCHES_PER_JOB
+    ) {
+      return NextResponse.json({ error: "Invalid batch index." }, { status: 400 });
+    }
+    const batchIndex = rawBatchIndex;
+    const rawTotalBatches = Number(body?.totalBatches);
+    const requestedTotalBatches = Number.isFinite(rawTotalBatches)
+      ? Math.min(MAX_BATCHES_PER_JOB, Math.max(1, Math.floor(rawTotalBatches)))
+      : 1;
     const rawTokenHints =
       body?.tokenHints && typeof body.tokenHints === "object" && !Array.isArray(body.tokenHints)
         ? (body.tokenHints as Record<string, unknown>)
@@ -555,8 +650,28 @@ export async function POST(req: NextRequest) {
       typeof body?.model_tier === "string" && body.model_tier.startsWith("chetak-1.2")
         ? body.model_tier
         : "chetak-1.2-medium";
-    const referenceSources = parseReferenceSources(body?.sources);
+    const { sources: referenceSources, warnings: sourceWarnings } = parseReferenceSources(
+      body?.sources
+    );
     const hasReferenceSources = Object.keys(referenceSources).length > 0;
+
+    let verifiedJob: { jobId: string; maxBatches: number; exp: number } | null = null;
+    if (body?.mode !== "check" && batchIndex > 0) {
+      verifiedJob = verifyPlagiarismJobToken(body?.jobToken, authUser.id);
+      if (
+        !verifiedJob ||
+        batchIndex >= verifiedJob.maxBatches ||
+        isJobBatchConsumed(verifiedJob.jobId, batchIndex)
+      ) {
+        return NextResponse.json(
+          {
+            code: "INVALID_JOB_TOKEN",
+            error: "Invalid or expired document session. Please run the check again.",
+          },
+          { status: 403 }
+        );
+      }
+    }
 
     if (rawBlocks.length === 0) {
       return NextResponse.json({ error: "No prose blocks provided." }, { status: 400 });
@@ -581,10 +696,70 @@ export async function POST(req: NextRequest) {
     if (blocks.length === 0) {
       return NextResponse.json({ error: "All provided prose blocks are empty." }, { status: 400 });
     }
+    if (blocks.some((b) => b.text.length > MAX_CHARS_PER_BLOCK)) {
+      return NextResponse.json(
+        { error: "A single block exceeds the maximum allowed length." },
+        { status: 400 }
+      );
+    }
+    const totalChars = blocks.reduce((sum, b) => sum + b.text.length, 0);
+    if (totalChars > MAX_TOTAL_CHARS_PER_BATCH) {
+      return NextResponse.json(
+        { error: "Batch text exceeds the maximum allowed size." },
+        { status: 400 }
+      );
+    }
 
-    // Rolling plan credit check — charge 1 credit ONLY on batchIndex === 0
+    if (body?.mode === "check") {
+      const rl = checkLiveRateLimit(authUser.id);
+      if (!rl.allowed) {
+        return NextResponse.json(
+          {
+            code: "CHECK_RATE_LIMIT",
+            error: "Too many live checks. Please wait a few seconds.",
+          },
+          {
+            status: 429,
+            headers: { "Retry-After": String(rl.retryAfterSec) },
+          }
+        );
+      }
+      if (!hasReferenceSources) {
+        return NextResponse.json(
+          { error: "Add at least one source to check against." },
+          { status: 400 }
+        );
+      }
+      if (blocks.some((b) => b.text.length > 5000)) {
+        return NextResponse.json(
+          { error: "Each block must be under 5,000 characters." },
+          { status: 400 }
+        );
+      }
+
+      const checker = new OriginalityFixer(async () => null, {
+        n: 5,
+        threshold: 0.4,
+        maxTries: 1,
+        citeSources: true,
+      });
+
+      return NextResponse.json({
+        mode: "check",
+        results: blocks.map((b) => ({
+          id: b.id,
+          matches: checker.check(b.text, referenceSources),
+        })),
+        warnings: sourceWarnings,
+      });
+    }
+
+    // Rolling plan credit check — charge 1 credit on batchIndex === 0 and issue a signed job token
     const accountKey = `user:${authUser.id}`;
     const isFirstBatch = batchIndex === 0;
+    const issuedJobToken = isFirstBatch
+      ? createPlagiarismJobToken(authUser.id, requestedTotalBatches)
+      : undefined;
     const accountCreditLimit = isUserUnlimitedEmail ? 999999 : planCfg.credits;
     const windowMinutes = planCfg.windowMinutes;
     const usageWindowKey = getUsageWindowKey(windowMinutes);
@@ -647,12 +822,14 @@ export async function POST(req: NextRequest) {
       const blockAudits: BlockAuditResult[] = [];
       const sourceMatches: SentenceMatch[] = [];
       const needsReview: string[] = [];
+      const uncheckedBlockIds: string[] = [];
       let fallbackOriginalCount = 0;
 
       for (const p of prepared) {
         if (Date.now() - requestStartedAt >= 90_000) {
           rewrittenMap[p.id] = restoreInlineTokens(p.protectedText, p.tokenMap);
           blockAudits.push(auditRewrittenBlock(p.protectedText, p.protectedText, p.requiredTokens, p.id));
+          uncheckedBlockIds.push(p.id);
           fallbackOriginalCount += 1;
           continue;
         }
@@ -684,16 +861,23 @@ export async function POST(req: NextRequest) {
         unlimited: isUserUnlimitedEmail,
       };
 
+      if (verifiedJob) {
+        markJobBatchConsumed(verifiedJob.jobId, batchIndex, verifiedJob.exp);
+      }
+
       const res = NextResponse.json({
         rewrittenMap,
         blockAudits,
         sourceMatches,
         needsReview,
+        uncheckedBlockIds,
+        warnings: sourceWarnings,
         secondPassCount: 0,
         thirdPassCount: 0,
         fallbackOriginalCount,
         model: "chetak-1.2",
         usage: usagePayload,
+        ...(issuedJobToken ? { jobToken: issuedJobToken } : {}),
       });
 
       if (isFirstBatch && !isUserUnlimitedEmail && !persistentDb) {
@@ -945,16 +1129,23 @@ export async function POST(req: NextRequest) {
       unlimited: isUserUnlimitedEmail,
     };
 
+    if (verifiedJob) {
+      markJobBatchConsumed(verifiedJob.jobId, batchIndex, verifiedJob.exp);
+    }
+
     const res = NextResponse.json({
       rewrittenMap,
       blockAudits,
       sourceMatches: [],
       needsReview: [],
+      uncheckedBlockIds: [],
+      warnings: [],
       secondPassCount,
       thirdPassCount,
       fallbackOriginalCount,
       model: "chetak-1.2",
       usage: usagePayload,
+      ...(issuedJobToken ? { jobToken: issuedJobToken } : {}),
     });
 
     if (isFirstBatch && !isUserUnlimitedEmail && !persistentDb) {
@@ -962,7 +1153,7 @@ export async function POST(req: NextRequest) {
     }
     return res;
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Plagiarism removal failed.";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    console.error("[chetak-plagiarism]", err);
+    return NextResponse.json({ error: "Processing failed. Please try again." }, { status: 500 });
   }
 }

@@ -396,3 +396,61 @@ export function setSignedUsageCookie(
   const sig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
   res.cookies.set(USAGE_COOKIE_NAME, `${encoded}.${sig}`, getCookieOptions(req, 60 * 60 * 26));
 }
+
+interface PlagiarismJobTokenPayload {
+  kind: "plag_job";
+  uid: string;
+  jid: string;
+  maxBatches: number;
+  exp: number;
+}
+
+export function createPlagiarismJobToken(userId: string, maxBatches: number): string {
+  const payload: PlagiarismJobTokenPayload = {
+    kind: "plag_job",
+    uid: userId,
+    jid: crypto.randomBytes(8).toString("hex"),
+    maxBatches: Math.min(40, Math.max(1, Math.floor(maxBatches))),
+    exp: Math.floor(Date.now() / 1000) + 900,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyPlagiarismJobToken(
+  token: unknown,
+  userId: string
+): { jobId: string; maxBatches: number; exp: number } | null {
+  if (typeof token !== "string" || !token.includes(".")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8")
+    ) as PlagiarismJobTokenPayload;
+    if (
+      parsed?.kind !== "plag_job" ||
+      parsed.uid !== userId ||
+      typeof parsed.jid !== "string" ||
+      !parsed.jid ||
+      typeof parsed.maxBatches !== "number" ||
+      !Number.isInteger(parsed.maxBatches) ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp < Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    return { jobId: parsed.jid, maxBatches: parsed.maxBatches, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}

@@ -3,6 +3,8 @@
 
 import {
   PlagiarismAuditReport,
+  PlagiarismCheckReport,
+  PlagiarismMatchType,
   detectAiStyleIssues,
   extractWordNgrams,
   findCopiedSentences,
@@ -22,6 +24,7 @@ export interface PlagiarismPassageMatch {
   sentence: string;
   source: string;
   score: number;
+  type?: PlagiarismMatchType;
 }
 
 export interface ChetakVerificationReport {
@@ -36,6 +39,9 @@ export interface ChetakVerificationReport {
   plagiarismSimilarityPct: number;
   originalityPct: number;
   plagiarismScope: string;
+  meaningCheckEnabled?: boolean;
+  copiedMatchesCount?: number;
+  rewordedMatchesCount?: number;
   maxConsecutiveMatch: number;
   matchedPassages: PlagiarismPassageMatch[];
   sentenceBreakdown: SentenceAiItem[];
@@ -333,18 +339,18 @@ export function analyzeDocumentAiAndPlagiarism(
     };
   } else if (hasRefSources) {
     const cleanSources: Record<string, string> = Object.fromEntries(refEntries);
-    const copied = findCopiedSentences(proseText, cleanSources, 4, 0.25);
-    matchedPassages = copied.slice(0, 30);
+    const copied = findCopiedSentences(proseText, cleanSources, 5, 0.4);
+    matchedPassages = copied.slice(0, 30).map((m) => ({ ...m, type: "copied" as const }));
     const matchedWords = copied.reduce((sum, m) => sum + countWords(m.sentence), 0);
     plagiarismSimilarityPct = totalWords > 0 ? round1((matchedWords / totalWords) * 100) : 0;
     for (const m of copied) {
       const mc = estimateMaxConsecutiveMatch(m.sentence, cleanSources[m.source] || "");
       if (mc > maxConsecutiveMatch) maxConsecutiveMatch = mc;
     }
-    plagiarismScope = `Compared against ${refEntries.length} supplied reference source(s). External web databases were not queried.`;
+    plagiarismScope = `Exact 5-gram check against ${refEntries.length} supplied reference source(s). External web databases were not queried.`;
   } else {
     const internal = findInternalRepetitions(allSentences);
-    matchedPassages = internal.matches;
+    matchedPassages = internal.matches.map((m) => ({ ...m, type: "copied" as const }));
     maxConsecutiveMatch = internal.maxConsecutive;
     plagiarismSimilarityPct = totalWords > 0 ? round1((internal.matchedWords / totalWords) * 100) : 0;
     plagiarismScope =
@@ -383,6 +389,9 @@ export function analyzeDocumentAiAndPlagiarism(
     plagiarismSimilarityPct,
     originalityPct,
     plagiarismScope,
+    meaningCheckEnabled: false,
+    copiedMatchesCount: matchedPassages.length,
+    rewordedMatchesCount: 0,
     maxConsecutiveMatch,
     matchedPassages,
     sentenceBreakdown,
@@ -435,5 +444,56 @@ export function blendLlmAiAssessment(
     aiVerdict: verdictFromAiPct(blendedAi),
     detectedAiSignals: mergedSignals,
     forensicSummary: cleanSummary,
+  };
+}
+
+/**
+ * Applies a `PlagiarismChecker` result (exact 5-gram copied + semantic reworded matches)
+ * onto a `ChetakVerificationReport` without altering the separate AI Content % score.
+ */
+export function applyPlagiarismCheckResult(
+  base: ChetakVerificationReport,
+  check: PlagiarismCheckReport,
+  scopeLabel: string,
+  sources?: Record<string, string>
+): ChetakVerificationReport {
+  const plagiarismSimilarityPct = round1(check.matched_percent);
+  const originalityPct = round1(100 - plagiarismSimilarityPct);
+  const copiedMatchesCount = check.matches.filter((m) => m.type === "copied").length;
+  const rewordedMatchesCount = check.matches.filter((m) => m.type === "reworded").length;
+
+  let maxConsecutiveMatch = base.maxConsecutiveMatch;
+  if (sources && check.matches.length > 0) {
+    maxConsecutiveMatch = 0;
+    for (const m of check.matches) {
+      if (m.type !== "copied") continue;
+      const mc = estimateMaxConsecutiveMatch(m.sentence, sources[m.source] || "");
+      if (mc > maxConsecutiveMatch) maxConsecutiveMatch = mc;
+    }
+  } else if (check.matches.length === 0) {
+    maxConsecutiveMatch = 0;
+  }
+
+  return {
+    ...base,
+    plagiarismSimilarityPct,
+    originalityPct,
+    plagiarismScope: scopeLabel,
+    meaningCheckEnabled: check.meaning_check,
+    copiedMatchesCount,
+    rewordedMatchesCount,
+    maxConsecutiveMatch,
+    matchedPassages: check.matches.slice(0, 40).map((m) => ({
+      sentence: m.sentence,
+      source: m.source,
+      score: m.score,
+      type: m.type,
+    })),
+    forensicSummary:
+      base.aiContentPct >= 55
+        ? `Strong AI-like writing signals detected (${base.aiContentPct}% estimated AI). Plagiarism similarity is reported separately at ${plagiarismSimilarityPct}% (${copiedMatchesCount} copied, ${rewordedMatchesCount} reworded).`
+        : base.aiContentPct >= 28
+        ? `Mixed writing signals detected (${base.aiContentPct}% AI, ${base.humanContentPct}% human). Plagiarism similarity is ${plagiarismSimilarityPct}% (${copiedMatchesCount} copied, ${rewordedMatchesCount} reworded).`
+        : `Writing reads largely natural and human (${base.humanContentPct}% human, ${base.aiContentPct}% AI). Plagiarism similarity is ${plagiarismSimilarityPct}% (${copiedMatchesCount} copied, ${rewordedMatchesCount} reworded).`,
   };
 }

@@ -1435,16 +1435,27 @@ export function findCopiedSentences(
   );
   if (sourceEntries.length === 0) return [];
 
+  const sourceIndex = sourceEntries.map(([name, srcText]) => ({
+    name,
+    grams: extractWordNgrams(srcText, n),
+  }));
+
   const found: SentenceMatch[] = [];
   for (const s of splitSentences(text)) {
     if (extractUnicodeWords(s).length < n) continue;
+    const sentGrams = extractWordNgrams(s, n);
+    if (sentGrams.size === 0) continue;
     let bestName = "";
     let bestScore = -1;
-    for (const [name, srcText] of sourceEntries) {
-      const sc = scoreSentenceAgainstSource(s, srcText, n);
+    for (const src of sourceIndex) {
+      let hits = 0;
+      for (const g of sentGrams) {
+        if (src.grams.has(g)) hits++;
+      }
+      const sc = hits / sentGrams.size;
       if (sc > bestScore) {
         bestScore = sc;
-        bestName = name;
+        bestName = src.name;
       }
     }
     if (bestScore >= threshold) {
@@ -1601,5 +1612,301 @@ export class OriginalityFixer {
     }
 
     return { text: out, matches, needsReview, rewrittenCount };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PlagiarismChecker: Exact 5-gram copying + Optional Meaning-Based Matching
+// ---------------------------------------------------------------------------
+
+export type PlagiarismMatchType = "copied" | "reworded";
+
+export interface PlagiarismCheckerMatch {
+  sentence: string;
+  source: string;
+  type: PlagiarismMatchType;
+  score: number;
+}
+
+export interface PlagiarismCheckReport {
+  matched_percent: number;
+  words_checked: number;
+  meaning_check: boolean;
+  matches: PlagiarismCheckerMatch[];
+}
+
+export type PlagiarismEmbedder = (texts: string[]) => Promise<number[][] | null>;
+
+export interface PlagiarismCheckerOptions {
+  n?: number;
+  exact?: number;
+  meaning?: number;
+  embed?: PlagiarismEmbedder | null;
+}
+
+/**
+ * Splits text on sentence terminators (`.`, `!`, `?`, Devanagari `।`) or newlines,
+ * shielding common abbreviations like `et al.`, `Fig.`, `Dr.`, `e.g.`, `i.e.`.
+ */
+export function splitCheckerSentences(text: string): string[] {
+  if (!text || !text.trim()) return [];
+  const shielded = text.replace(COMMON_ABBR_RE, (full) =>
+    full.replace(/\./g, SENTENCE_ABBR_PLACEHOLDER)
+  );
+  return shielded
+    .split(/(?<=[.!?।])\s+|\n+/u)
+    .map((s) => s.replaceAll(SENTENCE_ABBR_PLACEHOLDER, ".").trim())
+    .filter((s) => s.length > 0);
+}
+
+function exactNgrams(words: string[], n: number): Set<string> {
+  const out = new Set<string>();
+  const safeN = Math.max(1, Math.floor(n));
+  if (words.length < safeN) return out;
+  for (let i = 0; i <= words.length - safeN; i++) {
+    out.add(words.slice(i, i + safeN).join(" "));
+  }
+  return out;
+}
+
+function l2Normalize(vec: number[]): number[] {
+  let sumSq = 0;
+  for (let i = 0; i < vec.length; i++) sumSq += vec[i] * vec[i];
+  const norm = Math.sqrt(sumSq) || 1;
+  return vec.map((x) => x / norm);
+}
+
+function dotProduct(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  let sum = 0;
+  for (let i = 0; i < len; i++) sum += a[i] * b[i];
+  return sum;
+}
+
+/**
+ * TypeScript port of `PlagiarismChecker`:
+ * - Exact n-gram overlap flags `"copied"` sentences (`score >= exact`).
+ * - Optional embedding function flags `"reworded"` paraphrases (`cosine >= meaning`).
+ * - Returns word-weighted `matched_percent`, `words_checked`, `meaning_check`, and `matches`.
+ */
+export class PlagiarismChecker {
+  readonly n: number;
+  readonly exact: number;
+  readonly meaning: number;
+  readonly embed: PlagiarismEmbedder | null;
+
+  constructor(options?: PlagiarismCheckerOptions) {
+    this.n = options?.n ?? 5;
+    this.exact = options?.exact ?? 0.4;
+    this.meaning = options?.meaning ?? 0.82;
+    this.embed = options?.embed ?? null;
+  }
+
+  async check(
+    text: string,
+    sources: Record<string, string>
+  ): Promise<PlagiarismCheckReport> {
+    const cleanSources = Object.entries(sources || {}).filter(
+      ([name, body]) => name.trim().length > 0 && body.trim().length > 0
+    );
+    const srcEntries: Array<{ name: string; sentence: string }> = [];
+    const index: Array<{ name: string; grams: Set<string> }> = [];
+
+    for (const [name, body] of cleanSources) {
+      index.push({ name, grams: exactNgrams(extractUnicodeWords(body), this.n) });
+      for (const s of splitCheckerSentences(body)) {
+        if (extractUnicodeWords(s).length >= 3) {
+          srcEntries.push({ name, sentence: s });
+        }
+      }
+    }
+
+    const docSentences = splitCheckerSentences(text);
+    const docData = docSentences.map((sent) => {
+      const w = extractUnicodeWords(sent);
+      const g = w.length >= this.n ? exactNgrams(w, this.n) : new Set<string>();
+      let bestName: string | null = null;
+      let bestScore = 0;
+      if (g.size > 0 && index.length > 0) {
+        for (const srcIdx of index) {
+          let hits = 0;
+          for (const gram of g) {
+            if (srcIdx.grams.has(gram)) hits++;
+          }
+          const sc = hits / g.size;
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestName = srcIdx.name;
+          }
+        }
+      }
+      const copied = g.size > 0 && bestScore >= this.exact && bestName !== null;
+      return {
+        sent,
+        wordCount: w.length,
+        eligible: w.length >= this.n,
+        kind: (copied ? "copied" : null) as PlagiarismMatchType | null,
+        source: copied ? (bestName as string) : "",
+        score: copied ? bestScore : 0,
+      };
+    });
+
+    // Optional semantic meaning check for non-copied sentences
+    const semanticCandidates = docData.filter((d) => d.eligible && !d.kind);
+    let meaningCheckActive = false;
+
+    if (this.embed && srcEntries.length > 0 && semanticCandidates.length > 0) {
+      const allTexts = [
+        ...srcEntries.map((s) => s.sentence),
+        ...semanticCandidates.map((c) => c.sent),
+      ];
+      try {
+        const rawVecs = await this.embed(allTexts);
+        if (Array.isArray(rawVecs) && rawVecs.length === allTexts.length) {
+          const normVecs = rawVecs.map(l2Normalize);
+          const srcVecs = normVecs.slice(0, srcEntries.length);
+          const candVecs = normVecs.slice(srcEntries.length);
+          meaningCheckActive = true;
+
+          for (let ci = 0; ci < semanticCandidates.length; ci++) {
+            const cVec = candVecs[ci];
+            let bestSim = -1;
+            let bestIdx = 0;
+            for (let si = 0; si < srcVecs.length; si++) {
+              const sim = dotProduct(srcVecs[si], cVec);
+              if (sim > bestSim) {
+                bestSim = sim;
+                bestIdx = si;
+              }
+            }
+            if (bestSim >= this.meaning) {
+              semanticCandidates[ci].kind = "reworded";
+              semanticCandidates[ci].source = srcEntries[bestIdx].name;
+              semanticCandidates[ci].score = bestSim;
+            }
+          }
+        }
+      } catch {
+        meaningCheckActive = false;
+      }
+    }
+
+    let total = 0;
+    let flagged = 0;
+    const matches: PlagiarismCheckerMatch[] = [];
+
+    for (const d of docData) {
+      total += d.wordCount;
+      if (d.kind) {
+        flagged += d.wordCount;
+        matches.push({
+          sentence: d.sent,
+          source: d.source,
+          type: d.kind,
+          score: Math.round(d.score * 100) / 100,
+        });
+      }
+    }
+
+    return {
+      matched_percent: total > 0 ? Math.round((1000 * flagged) / total) / 10 : 0,
+      words_checked: total,
+      meaning_check: meaningCheckActive,
+      matches,
+    };
+  }
+
+  /**
+   * Checks a document against itself for internal copied or reworded repetition.
+   */
+  async checkInternal(text: string): Promise<PlagiarismCheckReport> {
+    const docSentences = splitCheckerSentences(text);
+    const items = docSentences.map((sent) => {
+      const w = extractUnicodeWords(sent);
+      return {
+        sent,
+        words: w,
+        wordCount: w.length,
+        grams: w.length >= this.n ? exactNgrams(w, this.n) : new Set<string>(),
+        kind: null as PlagiarismMatchType | null,
+        score: 0,
+      };
+    });
+
+    // Exact 5-gram duplicate check across distinct sentences
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].grams.size === 0) continue;
+      let bestScore = 0;
+      for (let j = 0; j < items.length; j++) {
+        if (i === j || items[j].grams.size === 0) continue;
+        let hits = 0;
+        for (const g of items[i].grams) {
+          if (items[j].grams.has(g)) hits++;
+        }
+        const sc = hits / items[i].grams.size;
+        if (sc > bestScore) bestScore = sc;
+      }
+      if (bestScore >= this.exact) {
+        items[i].kind = "copied";
+        items[i].score = bestScore;
+      }
+    }
+
+    // Optional semantic self-repetition check (stricter threshold to avoid same-topic false positives)
+    let meaningCheckActive = false;
+    const eligibleIndices = items
+      .map((it, idx) => (it.wordCount >= this.n ? idx : -1))
+      .filter((idx) => idx !== -1);
+
+    if (this.embed && eligibleIndices.length >= 2) {
+      const internalThreshold = Math.max(this.meaning, 0.92);
+      try {
+        const rawVecs = await this.embed(eligibleIndices.map((idx) => items[idx].sent));
+        if (Array.isArray(rawVecs) && rawVecs.length === eligibleIndices.length) {
+          const normVecs = rawVecs.map(l2Normalize);
+          meaningCheckActive = true;
+          for (let a = 0; a < eligibleIndices.length; a++) {
+            const idxA = eligibleIndices[a];
+            if (items[idxA].kind) continue;
+            let bestSim = -1;
+            for (let b = 0; b < eligibleIndices.length; b++) {
+              if (a === b) continue;
+              const sim = dotProduct(normVecs[a], normVecs[b]);
+              if (sim > bestSim) bestSim = sim;
+            }
+            if (bestSim >= internalThreshold) {
+              items[idxA].kind = "reworded";
+              items[idxA].score = bestSim;
+            }
+          }
+        }
+      } catch {
+        meaningCheckActive = false;
+      }
+    }
+
+    let total = 0;
+    let flagged = 0;
+    const matches: PlagiarismCheckerMatch[] = [];
+
+    for (const it of items) {
+      total += it.wordCount;
+      if (it.kind) {
+        flagged += it.wordCount;
+        matches.push({
+          sentence: it.sent,
+          source: "Internal Repetition",
+          type: it.kind,
+          score: Math.round(it.score * 100) / 100,
+        });
+      }
+    }
+
+    return {
+      matched_percent: total > 0 ? Math.round((1000 * flagged) / total) / 10 : 0,
+      words_checked: total,
+      meaning_check: meaningCheckActive,
+      matches,
+    };
   }
 }

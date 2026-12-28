@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   X,
   Eye,
@@ -26,7 +26,12 @@ import {
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import { countReadableWords, WORDS_PER_PAGE } from "@/lib/chetakChunker";
-import { PlagiarismAuditReport, countMarkdownTablesClient } from "@/lib/chetakPlagiarismEngine";
+import {
+  PlagiarismAuditReport,
+  SentenceMatch,
+  countMarkdownTablesClient,
+  parseDocumentBlocks,
+} from "@/lib/chetakPlagiarismEngine";
 import { ChetakVerificationReport } from "@/lib/chetakAiReport";
 
 type ExportFmt = "docx" | "pdf" | "tex" | "md";
@@ -107,14 +112,183 @@ export default function ChetakCanvasPanel({
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
   const [copied, setCopied] = useState(false);
   const [sourcesPanelOpen, setSourcesPanelOpen] = useState(false);
+  const [liveMatchesByBlock, setLiveMatchesByBlock] = useState<Record<string, SentenceMatch[]>>({});
+  const [liveCheckWarnings, setLiveCheckWarnings] = useState<string[]>([]);
+  const [isLiveChecking, setIsLiveChecking] = useState(false);
+  const [liveMatchesExpanded, setLiveMatchesExpanded] = useState(false);
   const canvasFileRef = useRef<HTMLInputElement>(null);
   const plagiarismFileRef = useRef<HTMLInputElement>(null);
+  const prevBlockTextRef = useRef<Map<string, string>>(new Map());
+  const prevSourcesKeyRef = useRef<string>("");
+  const liveCheckAbortRef = useRef<AbortController | null>(null);
+
+  const isBusy =
+    isUploadingToCanvas ||
+    isStreaming ||
+    isHumanizing ||
+    isRemovingPlagiarism ||
+    isCheckingAiPlagiarism;
+
+  useEffect(() => {
+    const activeSourcesMap: Record<string, string> = {};
+    for (const s of referenceSources) {
+      const sName = s.name.trim();
+      const sText = s.text.trim();
+      if (sName && sText) activeSourcesMap[sName] = sText;
+    }
+    const hasSources = Object.keys(activeSourcesMap).length > 0;
+
+    if (!open || !canUseChetak12 || isBusy || !hasSources || !content.trim()) {
+      liveCheckAbortRef.current?.abort();
+      liveCheckAbortRef.current = null;
+      setIsLiveChecking(false);
+      if (!hasSources || !content.trim()) {
+        prevBlockTextRef.current = new Map();
+        prevSourcesKeyRef.current = "";
+        setLiveMatchesByBlock({});
+        setLiveCheckWarnings([]);
+      }
+      return;
+    }
+
+    const parsed = parseDocumentBlocks(content);
+    const proseBlocks = parsed.blocks
+      .filter((b): b is { kind: "prose"; id: string; raw: string } => b.kind === "prose")
+      .map((b) => ({ id: b.id, text: b.raw.trim() }))
+      .filter((b) => b.text.length > 0);
+    const currentIdSet = new Set(proseBlocks.map((b) => b.id));
+
+    for (const id of Array.from(prevBlockTextRef.current.keys())) {
+      if (!currentIdSet.has(id)) {
+        prevBlockTextRef.current.delete(id);
+      }
+    }
+    setLiveMatchesByBlock((prev) => {
+      let changed = false;
+      const next: Record<string, SentenceMatch[]> = {};
+      for (const [id, matches] of Object.entries(prev)) {
+        if (currentIdSet.has(id)) {
+          next[id] = matches;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    const sourcesKey = JSON.stringify(activeSourcesMap);
+    const sourcesChanged = sourcesKey !== prevSourcesKeyRef.current;
+
+    const changedBlocks = proseBlocks.filter(
+      (b) => sourcesChanged || prevBlockTextRef.current.get(b.id) !== b.text
+    );
+
+    if (changedBlocks.length === 0) return;
+
+    const oversizedBlocks = changedBlocks.filter((b) => b.text.length > 5000);
+    const eligibleBlocks = changedBlocks.filter((b) => b.text.length <= 5000);
+    const localWarnings: string[] = [];
+    if (oversizedBlocks.length > 0) {
+      localWarnings.push(
+        `${oversizedBlocks.length} paragraph(s) exceeded 5,000 characters and were skipped in live checking.`
+      );
+    }
+
+    const toCheck: Array<{ id: string; text: string }> = [];
+    let runningChars = 0;
+    for (const b of eligibleBlocks) {
+      if (toCheck.length >= 30 || runningChars + b.text.length > 28000) break;
+      toCheck.push(b);
+      runningChars += b.text.length;
+    }
+
+    if (toCheck.length === 0) {
+      setLiveCheckWarnings(localWarnings);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      liveCheckAbortRef.current?.abort();
+      const abortController = new AbortController();
+      liveCheckAbortRef.current = abortController;
+      setIsLiveChecking(true);
+
+      void (async () => {
+        try {
+          const res = await fetch("/api/chetak/plagiarism", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            signal: abortController.signal,
+            body: JSON.stringify({
+              mode: "check",
+              blocks: toCheck,
+              sources: activeSourcesMap,
+            }),
+          });
+          if (!res.ok) {
+            if (abortController.signal.aborted) return;
+            const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+            if (errData?.error) {
+              setLiveCheckWarnings([...localWarnings, errData.error]);
+            }
+            return;
+          }
+          const data = (await res.json().catch(() => null)) as {
+            results?: Array<{ id: string; matches: SentenceMatch[] }>;
+            warnings?: string[];
+          } | null;
+          if (abortController.signal.aborted || !data) return;
+
+          if (sourcesChanged) {
+            prevSourcesKeyRef.current = sourcesKey;
+          }
+          for (const b of toCheck) {
+            prevBlockTextRef.current.set(b.id, b.text);
+          }
+
+          setLiveMatchesByBlock((prev) => {
+            const next: Record<string, SentenceMatch[]> = {};
+            for (const [id, matches] of Object.entries(prev)) {
+              if (currentIdSet.has(id)) next[id] = matches;
+            }
+            if (Array.isArray(data.results)) {
+              for (const r of data.results) {
+                if (currentIdSet.has(r.id)) {
+                  next[r.id] = Array.isArray(r.matches) ? r.matches : [];
+                }
+              }
+            }
+            return next;
+          });
+
+          const serverWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+          setLiveCheckWarnings([...serverWarnings, ...localWarnings]);
+        } catch (err: unknown) {
+          if ((err as { name?: string })?.name === "AbortError") return;
+        } finally {
+          if (liveCheckAbortRef.current === abortController) {
+            liveCheckAbortRef.current = null;
+            setIsLiveChecking(false);
+          }
+        }
+      })();
+    }, 650);
+
+    return () => {
+      window.clearTimeout(timer);
+      liveCheckAbortRef.current?.abort();
+    };
+  }, [open, content, referenceSources, canUseChetak12, isBusy]);
 
   if (!open) return null;
 
   const activeSourceCount = referenceSources.filter(
     (s) => s.name.trim().length > 0 && s.text.trim().length > 0
   ).length;
+  const allLiveMatches = Object.entries(liveMatchesByBlock).flatMap(([blockId, matches]) =>
+    matches.map((m) => ({ blockId, ...m }))
+  );
 
   const wordCount = countReadableWords(content);
   const estPages = wordCount > 0 ? Math.max(1, Math.round(wordCount / WORDS_PER_PAGE)) : 0;
@@ -126,7 +300,6 @@ export default function ChetakCanvasPanel({
     sourceDocMeta?.tableCount ?? 0,
     countMarkdownTablesClient(content)
   );
-  const isBusy = isUploadingToCanvas || isStreaming || isHumanizing || isRemovingPlagiarism || isCheckingAiPlagiarism;
 
   const handleCopy = async () => {
     try {
@@ -391,8 +564,21 @@ export default function ChetakCanvasPanel({
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
             <span className="font-medium text-cyan-200">{verificationReport.aiVerdict}</span>
+            {verificationReport.meaningCheckEnabled && (
+              <>
+                <span>•</span>
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono">
+                  Meaning Check On
+                </span>
+              </>
+            )}
             <span>•</span>
-            <span className="font-mono">Matches: {verificationReport.matchedPassages.length}</span>
+            <span className="font-mono">
+              Matches: {verificationReport.matchedPassages.length}
+              {verificationReport.matchedPassages.length > 0
+                ? ` (Copied: ${verificationReport.copiedMatchesCount ?? verificationReport.matchedPassages.length} • Reworded: ${verificationReport.rewordedMatchesCount ?? 0})`
+                : ""}
+            </span>
             <span>•</span>
             <span className="font-mono">Burstiness CV: {verificationReport.documentStats.burstinessCv}</span>
             <span>•</span>
@@ -770,6 +956,68 @@ export default function ChetakCanvasPanel({
                   />
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Zero-Credit Source Check Status Bar */}
+      {canUseChetak12 && activeSourceCount > 0 && content.trim().length > 0 && (
+        <div className="shrink-0 px-3 sm:px-4 py-1.5 border-b border-slate-800/90 bg-[#0b1220] text-[11px] space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {isLiveChecking ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                  <span className="text-amber-200">Checking changed paragraphs against sources…</span>
+                </>
+              ) : allLiveMatches.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setLiveMatchesExpanded((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-amber-200 hover:text-amber-100 font-medium transition"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>
+                    Live check: {allLiveMatches.length} matched{" "}
+                    {allLiveMatches.length === 1 ? "sentence" : "sentences"} (click to{" "}
+                    {liveMatchesExpanded ? "hide" : "view"})
+                  </span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-emerald-300 font-medium">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Live check: 0 exact 5-gram source matches</span>
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] font-mono text-slate-500">0 credits • Tables untouched</span>
+          </div>
+          {liveCheckWarnings.length > 0 && (
+            <div className="space-y-0.5 text-[10px] text-amber-300/90">
+              {liveCheckWarnings.map((w, idx) => (
+                <div key={idx}>• {w}</div>
+              ))}
+            </div>
+          )}
+          {liveMatchesExpanded && allLiveMatches.length > 0 && (
+            <div className="max-h-36 overflow-y-auto pt-1 space-y-1 border-t border-slate-800/80">
+              {allLiveMatches.slice(0, 25).map((m, idx) => (
+                <div
+                  key={`${m.blockId}-${idx}`}
+                  className="rounded bg-slate-950/70 border border-amber-500/25 px-2 py-1 text-[10px] text-slate-200"
+                >
+                  <span className="font-mono text-amber-300 mr-1.5">
+                    [{m.source} • {Math.round(m.score * 100)}%]
+                  </span>
+                  <span>{m.sentence}</span>
+                </div>
+              ))}
+              {allLiveMatches.length > 25 && (
+                <div className="text-[10px] text-slate-400">
+                  Showing first 25 of {allLiveMatches.length} matches.
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -73,15 +73,20 @@ export function buildChetakVerificationReportHtml(
   const matchedRows =
     report.matchedPassages.length > 0
       ? report.matchedPassages
-          .map(
-            (m, idx) => `
+          .map((m, idx) => {
+            const isReworded = m.type === "reworded";
+            const typeBadge = isReworded
+              ? `<span class="score-chip chip-mixed">REWORDED</span>`
+              : `<span class="score-chip chip-ai">COPIED</span>`;
+            return `
           <tr>
             <td style="width:36px;color:#64748b;font-weight:600;">${idx + 1}</td>
             <td>${escHtml(m.sentence)}</td>
-            <td style="width:150px;font-weight:600;color:#0f172a;">${escHtml(m.source)}</td>
-            <td style="width:76px;text-align:right;font-weight:700;color:#b91c1c;">${Math.round(m.score * 100)}%</td>
-          </tr>`
-          )
+            <td style="width:94px;text-align:center;">${typeBadge}</td>
+            <td style="width:140px;font-weight:600;color:#0f172a;">${escHtml(m.source)}</td>
+            <td style="width:72px;text-align:right;font-weight:700;color:${isReworded ? "#b45309" : "#b91c1c"};">${Math.round(m.score * 100)}%</td>
+          </tr>`;
+          })
           .join("")
       : "";
 
@@ -482,7 +487,13 @@ export function buildChetakVerificationReportHtml(
           </div>
           <div class="metric-row">
             <span>Max Match: <b>${report.maxConsecutiveMatch}w</b></span>
-            <span>Matched Sentences: <b>${report.matchedPassages.length}</b></span>
+            <span>Mode: <b>${report.meaningCheckEnabled ? "Meaning Check: Active (Semantic)" : "Exact 5-Gram Check"}</b></span>
+            ${
+              report.matchedPassages.length > 0
+                ? `<span>Copied: <b>${report.copiedMatchesCount ?? report.matchedPassages.length}</b></span>
+                   <span>Reworded: <b>${report.rewordedMatchesCount ?? 0}</b></span>`
+                : `<span>Matched Sentences: <b>0</b></span>`
+            }
           </div>
         </div>
       </div>
@@ -508,7 +519,7 @@ export function buildChetakVerificationReportHtml(
       ${
         report.matchedPassages.length > 0
           ? `<table>
-              <thead><tr><th>#</th><th>Matched Sentence</th><th>Source</th><th style="text-align:right;">Overlap</th></tr></thead>
+              <thead><tr><th>#</th><th>Matched Sentence</th><th style="text-align:center;">Type</th><th>Source</th><th style="text-align:right;">Score</th></tr></thead>
               <tbody>${matchedRows}</tbody>
             </table>`
           : `<div class="empty-pass">Zero matched plagiarized sentences detected within the checked scope.</div>`

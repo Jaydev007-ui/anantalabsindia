@@ -1382,11 +1382,14 @@ export default function ChetakChatInterface() {
       let totalFallbacks = 0;
       let totalSourceMatches = 0;
       let totalNeedsReview = 0;
+      const allUncheckedBlockIds: string[] = [];
+      const allSourceWarnings = new Set<string>();
       let succeededBatches = 0;
       let failedBatches = 0;
       let lastErrorMsg = "";
 
       let finalPreviewText = targetContent;
+      let plagiarismJobToken: string | undefined;
       for (let b = 0; b < batches.length; b++) {
         if (controller.signal.aborted) break;
         const batch = batches[b];
@@ -1421,6 +1424,8 @@ export default function ChetakChatInterface() {
               body: JSON.stringify({
                 blocks: batch,
                 batchIndex: b,
+                totalBatches: batches.length,
+                jobToken: b > 0 ? plagiarismJobToken : undefined,
                 model_tier: effectivePlagTier,
                 tokenHints: batchTokenHints,
                 sources: hasActiveSources ? activeSourcesMap : undefined,
@@ -1447,6 +1452,7 @@ export default function ChetakChatInterface() {
               ? replaceInlineXmlTokensForDisplay(item.id, item.text, targetSource?.inlineXmlDisplayMap)
               : item.text;
           }
+          if (b === 0) break;
           continue;
         }
 
@@ -1476,10 +1482,14 @@ export default function ChetakChatInterface() {
               ? replaceInlineXmlTokensForDisplay(item.id, item.text, targetSource?.inlineXmlDisplayMap)
               : item.text;
           }
+          if (b === 0) break;
           continue;
         }
 
         succeededBatches += 1;
+        if (b === 0 && typeof data?.jobToken === "string" && data.jobToken) {
+          plagiarismJobToken = data.jobToken;
+        }
         if (data?.usage) {
           setAuthUsage(data.usage as ChetakUsageInfo);
         }
@@ -1488,6 +1498,16 @@ export default function ChetakChatInterface() {
         totalFallbacks += Number(data?.fallbackOriginalCount) || 0;
         totalSourceMatches += Array.isArray(data?.sourceMatches) ? data.sourceMatches.length : 0;
         totalNeedsReview += Array.isArray(data?.needsReview) ? data.needsReview.length : 0;
+        if (Array.isArray(data?.uncheckedBlockIds)) {
+          for (const uid of data.uncheckedBlockIds) {
+            if (typeof uid === "string" && uid) allUncheckedBlockIds.push(uid);
+          }
+        }
+        if (Array.isArray(data?.warnings)) {
+          for (const w of data.warnings) {
+            if (typeof w === "string" && w.trim()) allSourceWarnings.add(w.trim());
+          }
+        }
 
         const batchMap = (data?.rewrittenMap || {}) as Record<string, string>;
         const batchAudits = Array.isArray(data?.blockAudits)
@@ -1578,10 +1598,26 @@ export default function ChetakChatInterface() {
         setCanvasPlagiarismError(
           lastErrorMsg || "Plagiarism removal failed. Please try again shortly."
         );
-      } else if (!controller.signal.aborted && succeededBatches > 0 && failedBatches > 0) {
-        setCanvasPlagiarismError(
-          `${failedBatches} of ${batches.length} section batch(es) could not be rewritten and were kept original for safety. ${lastErrorMsg ? `(${lastErrorMsg})` : ""}`.trim()
-        );
+      } else if (!controller.signal.aborted) {
+        const noticeParts: string[] = [];
+        if (succeededBatches > 0 && failedBatches > 0) {
+          noticeParts.push(
+            `${failedBatches} of ${batches.length} section batch(es) could not be rewritten and were kept original for safety.${lastErrorMsg ? ` (${lastErrorMsg})` : ""}`
+          );
+        }
+        if (allUncheckedBlockIds.length > 0) {
+          const previewIds = allUncheckedBlockIds.slice(0, 8).join(", ");
+          const suffix = allUncheckedBlockIds.length > 8 ? ", ..." : "";
+          noticeParts.push(
+            `${allUncheckedBlockIds.length} block(s) were not checked due to the 90s time limit and were kept original (${previewIds}${suffix}). Do not treat them as clean.`
+          );
+        }
+        if (allSourceWarnings.size > 0) {
+          noticeParts.push(Array.from(allSourceWarnings).join(" "));
+        }
+        if (noticeParts.length > 0) {
+          setCanvasPlagiarismError(noticeParts.join(" "));
+        }
       }
       refreshAuthStatus();
     } catch (err: unknown) {
