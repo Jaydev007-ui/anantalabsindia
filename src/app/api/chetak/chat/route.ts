@@ -29,6 +29,7 @@ import {
   predictWithNeuralEngine,
   shouldInvokeNeural,
 } from "@/lib/chetakNeural";
+import { sanitizeNaturalPunctuation } from "@/lib/chetakPlagiarismEngine";
 import {
   formatLocal05BHybridContext,
   generateLocal05BDraft,
@@ -1131,11 +1132,15 @@ export async function POST(req: NextRequest) {
         goGuidanceBlock,
       });
 
-      const effectiveTemperature = isChetakGo
+      const isHumanizeTask = Boolean(is_humanize_request);
+      const effectiveTemperature = isHumanizeTask
+        ? 0.90
+        : isChetakGo
         ? plan.needsMathAudit
           ? 0.25
           : 0.55
         : temperature;
+      const providerTemperature = isHumanizeTask ? effectiveTemperature : temperature;
 
       const isChetak12 = effectiveModelTier.startsWith("chetak-1.2");
       const isLongFormRequest =
@@ -1251,6 +1256,71 @@ export async function POST(req: NextRequest) {
       let succeeded = false;
       let anyRateLimited = false;
 
+      // Dedicated Humanize Primary Path: Gemini 3 Flash at high natural temperature (0.90, topP 0.94)
+      // Produces high burstiness, breaks stacked inline comma lists, and avoids Nemotron's flat rhythm.
+      const GEMINI_API_KEY_CHAT = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+      if (!succeeded && isHumanizeTask && GEMINI_API_KEY_CHAT) {
+        const geminiModels = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
+        const systemInstructionText = formatted
+          .filter((m) => m.role === "system")
+          .map((m) => m.content)
+          .join("\n\n");
+        const userContents = formatted
+          .filter((m) => m.role !== "system")
+          .map((m) => ({
+            role: m.role === "assistant" ? "model" : "user",
+            parts: [{ text: m.content }],
+          }));
+        for (const gm of geminiModels) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 45000);
+          try {
+            const gRes = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${gm}:generateContent?key=${GEMINI_API_KEY_CHAT}`,
+              {
+                method: "POST",
+                signal: controller.signal,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  systemInstruction: systemInstructionText
+                    ? { parts: [{ text: systemInstructionText }] }
+                    : undefined,
+                  contents: userContents,
+                  generationConfig: {
+                    maxOutputTokens: Math.min(effectiveMaxTokens, 16384),
+                    temperature: effectiveTemperature,
+                    topP: 0.94,
+                    thinkingConfig: { thinkingBudget: 0 },
+                  },
+                }),
+              }
+            );
+            clearTimeout(timer);
+            if (!gRes.ok) {
+              if (gRes.status === 429) anyRateLimited = true;
+              continue;
+            }
+            const gData = await gRes.json();
+            const parts = gData?.candidates?.[0]?.content?.parts;
+            if (Array.isArray(parts)) {
+              const rawText = parts
+                .filter((p: { thought?: boolean; text?: string }) => !p?.thought && typeof p?.text === "string")
+                .map((p: { text: string }) => p.text)
+                .join("\n")
+                .trim();
+              if (rawText) {
+                collectDelta(sanitizeNaturalPunctuation(rawText));
+                succeeded = true;
+                break;
+              }
+            }
+          } catch {
+            clearTimeout(timer);
+            continue;
+          }
+        }
+      }
+
       // Chetak 1.2 (Low / Medium / High) -> NVIDIA NIM Backend (fused silently with Sovereign Core, zero third-party branding on UI)
       if (!succeeded && isChetak12 && NVIDIA_API_KEY) {
         const nvidiaTierOrder: Record<string, string[]> = {
@@ -1263,7 +1333,6 @@ export async function POST(req: NextRequest) {
             "nvidia/nemotron-3.5-lightning-30b-a3b",
           ],
           "chetak-1.2-high": [
-            "nvidia/nemotron-3-ultra-550b-a55b",
             "nvidia/nemotron-3.5-super-vl-120b-a12b",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
           ],
@@ -1287,7 +1356,7 @@ export async function POST(req: NextRequest) {
             nvModel,
             formatted,
             nvidiaMaxTokens,
-            temperature,
+            providerTemperature,
             collectDelta,
             {
               extraBody: { chat_template_kwargs: { enable_thinking: false } },
@@ -1692,11 +1761,14 @@ export async function POST(req: NextRequest) {
           { status: 503 }
         );
       }
+      const finalContent = is_humanize_request
+        ? sanitizeNaturalPunctuation(result.text)
+        : result.text;
       const resJson = NextResponse.json({
         model: effectiveModelTier,
         mode: effectiveMode,
         redirected: redirectedToResearch,
-        choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }],
+        choices: [{ index: 0, message: { role: "assistant", content: finalContent }, finish_reason: "stop" }],
         agent_steps: capturedSteps,
         sources: capturedSources,
         open_canvas: Boolean(openedCanvasTitle),

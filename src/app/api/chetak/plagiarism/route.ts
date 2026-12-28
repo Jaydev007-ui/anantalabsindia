@@ -104,7 +104,8 @@ async function callGeminiOnce(
   systemPrompt: string,
   userPrompt: string,
   maxTokens: number,
-  temperature: number
+  temperature: number,
+  topP = 0.94
 ): Promise<string | null> {
   if (!apiKey) return null;
   const models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
@@ -124,6 +125,7 @@ async function callGeminiOnce(
             generationConfig: {
               maxOutputTokens: Math.min(maxTokens, 16384),
               temperature,
+              topP,
               thinkingConfig: { thinkingBudget: 0 },
             },
           }),
@@ -209,7 +211,30 @@ async function callChetak12Completion(
   const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || "").trim();
   const MISTRAL_API_KEY = (process.env.MISTRAL_API_KEY || "").trim();
 
-  // 1. Primary: Chetak 1.2 NVIDIA NIM Backend
+  // 1. Primary: Gemini 3 Flash (best anti-list, high-burstiness, natural human prose)
+  if (GEMINI_API_KEY) {
+    const out = await callGeminiOnce(GEMINI_API_KEY, systemPrompt, userPrompt, maxTokens, temperature, 0.94);
+    if (out) return out;
+  }
+
+  // 2. Failover: Groq (gpt-oss-120b avoids comma-list spam)
+  if (GROQ_API_KEY) {
+    for (const model of ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]) {
+      const out = await callOpenAICompatibleOnce(
+        "https://api.groq.com/openai/v1/chat/completions",
+        GROQ_API_KEY,
+        model,
+        systemPrompt,
+        userPrompt,
+        Math.min(maxTokens, 8192),
+        temperature,
+        { top_p: 0.94 }
+      );
+      if (out) return out;
+    }
+  }
+
+  // 3. Failover: Chetak 1.2 NVIDIA NIM Backend
   if (NVIDIA_API_KEY) {
     const tierModels: Record<string, string[]> = {
       "chetak-1.2-low": [
@@ -235,30 +260,8 @@ async function callChetak12Completion(
         userPrompt,
         maxTokens,
         temperature,
-        { chat_template_kwargs: { enable_thinking: false } },
+        { chat_template_kwargs: { enable_thinking: false }, top_p: 0.94 },
         35000
-      );
-      if (out) return out;
-    }
-  }
-
-  // 2. Failover: Gemini
-  if (GEMINI_API_KEY) {
-    const out = await callGeminiOnce(GEMINI_API_KEY, systemPrompt, userPrompt, maxTokens, temperature);
-    if (out) return out;
-  }
-
-  // 3. Failover: Groq
-  if (GROQ_API_KEY) {
-    for (const model of ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]) {
-      const out = await callOpenAICompatibleOnce(
-        "https://api.groq.com/openai/v1/chat/completions",
-        GROQ_API_KEY,
-        model,
-        systemPrompt,
-        userPrompt,
-        Math.min(maxTokens, 8192),
-        temperature
       );
       if (out) return out;
     }
@@ -346,20 +349,19 @@ async function callChetak12Completion(
 }
 
 const NATURAL_HUMAN_WRITING_RULES = [
-  "NATURAL HUMAN WRITING RULES (FOLLOW STRICTLY):",
-  "- Write naturally, directly, and specifically. Sound like a real person, not an AI, template, or corporate writer.",
+  "ANTI-AI-DETECTOR AND NATURAL HUMAN WRITING RULES (FOLLOW STRICTLY):",
+  "- KILL INLINE COMMA LISTS: Never stack 3-item to 5-item comma lists ('A, B, C, and D'). Allow at most one short comma list in an entire paragraph. Break grouped ideas into natural pairs, contrasting clauses, or cause-and-effect sentences instead.",
+  "- FORCE REAL BURSTINESS: Alternate very short, direct sentences (5 to 10 words) with longer, flowing explanations (22 to 36 words). Never write three medium-length sentences (13 to 19 words) in a row.",
+  "- USE A REAL HUMAN VOICE: Sound like an experienced person explaining their work directly, not an AI summarizing bullet points. Vary sentence openings (start with a finding, a constraint, a condition, or a plain transition like 'In practice,', 'The catch is simple.', 'Even then,'). Never write robotic templates ('address these needs', 'meet competing demands such as', 'offer different X, Y, and Z', 'can help A, B, C, and D', 'A useful roadmap includes', 'should be studied together', 'supports X but does not prove Y').",
+  "- AVOID KEYWORD ECHOING: Do not repeat the same key noun in every sentence. Use natural pronouns and referents ('these blends', 'that shift', 'those layers', 'it') once introduced.",
   "- START WITH THE POINT. Skip generic openings and begin with useful information.",
   "- CUT FILLER. Every sentence must add meaning, context, or personality. Remove repetition and unnecessary summaries.",
-  "- BE SPECIFIC. Keep exact names, dates, numbers, units, p-values, R^2 values, examples, and real results. Replace vague claims with concrete facts from the source.",
-  "- STAY ACCURATE. Never invent or exaggerate facts, statistics, quotes, sources, URLs, names, or dates. If the source expresses uncertainty, keep that uncertainty.",
-  "- USE SIMPLE LANGUAGE. Prefer everyday words and strong active verbs. Avoid unnecessary jargon, stiff corporate or formal wording, and AI buzzwords (delve, robust, pivotal, transformative, cutting-edge, showcasing, underscoring, tapestry, multifaceted, realm, seamless, holistic, landscape, leverage, utilize, facilitate).",
-  "- WRITE NATURALLY. Vary sentence length and structure. Avoid canned transitions (Moreover, Furthermore, Additionally, It is worth noting), repetitive formulas, forced lists, and 'not only X, but also Y'.",
-  "- DO NOT OVER-STRUCTURE. Use formatting only when it improves readability.",
-  "- USE NATURAL PUNCTUATION. Never use em dashes (never output '—' or ' -- '). Avoid excessive punctuation.",
-  "- MATCH THE CONTEXT. Keep casual messages (such as WhatsApp or chats) casual, emails professional without sounding robotic, and research or technical prose clear, plain, and direct without stiff academic bloat.",
-  "- PRESERVE VOICE. Keep the original meaning, personality, and tone. Improve clarity without making it artificial.",
-  "- STOP WHEN THE POINT IS COMPLETE. Do not add generic conclusions, predictions, or life lessons.",
-  "- Before writing your final block, silently remove filler, repetition, vague wording, inflated claims, awkward phrasing, and AI-like patterns.",
+  "- BE SPECIFIC AND 100% ACCURATE: Keep every exact name, date, number, numeric range (such as '0 to 20 wt%'), unit, p-value, R^2 value, material, and citation. Never drop details, invent facts, or add new `⟦...⟧` brackets that were not in the input.",
+  "- USE SIMPLE LANGUAGE: Prefer everyday words and strong active verbs. Avoid jargon, stiff corporate or formal wording, and AI buzzwords (delve, robust, pivotal, transformative, cutting-edge, showcasing, underscoring, tapestry, multifaceted, realm, seamless, holistic, landscape, leverage, utilize, facilitate).",
+  "- AVOID CANNED TRANSITIONS AND FORMULAS: Never use 'Moreover,', 'Furthermore,', 'Additionally,', 'It is worth noting', or 'not only X, but also Y'.",
+  "- USE NATURAL PUNCTUATION: Never use em dashes (never output '—' or ' -- '). Avoid excessive punctuation.",
+  "- MATCH THE CONTEXT AND PRESERVE VOICE: Keep WhatsApp/casual messages casual, emails professional without sounding robotic, and research or technical prose clear and direct.",
+  "- STOP WHEN THE POINT IS COMPLETE. Do not add generic wrap-ups, predictions, or life lessons.",
 ].join("\n");
 
 const PASS1_SYSTEM_PROMPT = [
@@ -634,7 +636,7 @@ export async function POST(req: NextRequest) {
 
     // Branch A: Source Check, Rewrite & Cite Mode (OriginalityFixer against user-supplied sources)
     if (hasReferenceSources) {
-      const fixer = new OriginalityFixer(makeSentenceLlm(requestedModelTier, 0.72), {
+      const fixer = new OriginalityFixer(makeSentenceLlm(requestedModelTier, 0.82), {
         n: 4,
         threshold: 0.3,
         maxTries: 3,
@@ -700,7 +702,7 @@ export async function POST(req: NextRequest) {
       return res;
     }
 
-    // Step 2: Pass 1 Natural Re-Authoring (temp 0.65)
+    // Step 2: Pass 1 Natural Re-Authoring (temp 0.90 for natural human perplexity)
     const pass1Payload = buildPlagiarismBatchPayload(
       prepared.map((p) => ({
         id: p.id,
@@ -712,7 +714,7 @@ export async function POST(req: NextRequest) {
       pass1Payload,
       requestedModelTier,
       8192,
-      0.65
+      0.90
     );
     if (!pass1Raw) {
       return NextResponse.json(
@@ -735,7 +737,13 @@ export async function POST(req: NextRequest) {
         .replace(/^ORIGINAL:\s*/im, "")
         .trim();
       const normalized = normalizeInlineTokens(stripped, requiredTokens);
-      return sanitizeNaturalPunctuation(normalized);
+      // Remove any hallucinated ⟦...⟧ wrappers that were not in requiredTokens
+      const reqSet = new Set(requiredTokens);
+      const unhallucinated = normalized.replace(/⟦([^⟧]+)⟧/g, (full, inner) => {
+        if (reqSet.has(full)) return full;
+        return String(inner).replace(/^T(\d)/, "$1").trim();
+      });
+      return sanitizeNaturalPunctuation(unhallucinated);
     };
 
     const pass1Parsed = parsePlagiarismBatchResponse(pass1Raw, expectedIds);
@@ -806,7 +814,7 @@ export async function POST(req: NextRequest) {
         retryPayload,
         requestedModelTier === "chetak-1.2-low" ? "chetak-1.2-medium" : requestedModelTier,
         8192,
-        0.78
+        0.95
       );
       if (pass2Raw) {
         const pass2Parsed = parsePlagiarismBatchResponse(pass2Raw, retryIds);
@@ -843,7 +851,7 @@ export async function POST(req: NextRequest) {
     const MAX_SENTENCE_FIXES_PER_REQUEST = 12;
 
     if (pass3Ids.length > 0 && Date.now() - requestStartedAt < 75_000) {
-      const sentenceFixer = new OriginalityFixer(makeSentenceLlm(requestedModelTier, 0.8), {
+      const sentenceFixer = new OriginalityFixer(makeSentenceLlm(requestedModelTier, 0.85), {
         n: 4,
         threshold: 0.25,
         maxTries: 2,

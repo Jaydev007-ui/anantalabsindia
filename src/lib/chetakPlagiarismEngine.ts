@@ -661,11 +661,19 @@ const AI_CLICHE_CHECKS: Array<{ label: string; re: RegExp }> = [
   { label: "in conclusion, it is clear", re: /\bin\s+conclusion,\s+it\s+is\s+clear\b/i },
   { label: "not only ... but also", re: /\bnot\s+only\b[\s\S]{1,120}\bbut\s+also\b/i },
   { label: "canned transition (Moreover/Furthermore/Additionally/Consequently)", re: /(?:^|[.!?]\s+)(?:moreover|furthermore|additionally|consequently|in\s+summary|in\s+conclusion),/i },
+  { label: "robotic phrase (address these needs)", re: /\baddress(?:es|ing)?\s+these\s+needs\b/i },
+  { label: "robotic phrase (meet competing demands)", re: /\bmeet\s+competing\s+demands\s+such\s+as\b/i },
+  { label: "robotic phrase (roadmap includes)", re: /\ba\s+(?:useful|practical|clear)\s+roadmap\s+(?:includes|calls\s+for)\b/i },
+  { label: "stacked verb list (can help A, B, C)", re: /\bcan\s+help\s+[a-z]+(?:\s+[a-z]+)?,\s+[a-z]+(?:\s+[a-z]+)?,\s+(?:and\s+)?[a-z]+/i },
+  { label: "stacked noun list (offer different A, B, and C)", re: /\boffer(?:s)?\s+different\s+[^.]+,\s+[^.]+,\s+and\s+/i },
+  { label: "robotic hedge (should be studied together)", re: /\bshould\s+be\s+studied\s+together\b/i },
+  { label: "robotic phrase (plays a key role)", re: /\bplays?\s+a\s+(?:key|crucial|vital|central)\s+role\b/i },
 ];
 
 /**
  * Scans rewritten prose (excluding protected tokens) for em dashes, AI clichés,
- * formulaic contrasts, and canned transition openers.
+ * formulaic contrasts, canned transition openers, stacked comma lists, uniform
+ * sentence rhythm (low burstiness), and repetitive keyword echoing.
  */
 export function detectAiStyleIssues(text: string): string[] {
   if (!text) return [];
@@ -677,7 +685,50 @@ export function detectAiStyleIssues(text: string): string[] {
       if (found.length >= 8) break;
     }
   }
-  return Array.from(new Set(found));
+
+  // Statistical multi-sentence AI-detector signals
+  const sents = splitSentences(cleaned);
+  if (sents.length >= 3 && found.length < 8) {
+    const commaListCount = sents.filter((s) => /,[^,\n]+,\s*(?:and|or)\s+/i.test(s)).length;
+    if ((commaListCount >= 2 && commaListCount / sents.length >= 0.4) || commaListCount >= 3) {
+      found.push("excessive inline comma lists (break A, B, C, and D lists into separate clauses)");
+    }
+  }
+
+  if (sents.length >= 4 && found.length < 8) {
+    const lens = sents.map((s) => extractUnicodeWords(s).length).filter((n) => n > 0);
+    if (lens.length >= 4) {
+      const mean = lens.reduce((a, b) => a + b, 0) / lens.length;
+      const variance = lens.reduce((sum, n) => sum + (n - mean) ** 2, 0) / lens.length;
+      const cv = mean > 0 ? Math.sqrt(variance) / mean : 0;
+      if (mean >= 8 && cv < 0.30) {
+        found.push("uniform sentence rhythm (mix short 5-10 word sentences with 22-34 word explanations)");
+      }
+    }
+  }
+
+  if (sents.length >= 4 && found.length < 8) {
+    const stemSentCounts = new Map<string, number>();
+    for (const s of sents) {
+      const uniqueStems = new Set<string>();
+      for (const w of extractUnicodeWords(s)) {
+        if (STOPWORDS.has(w) || /^\d+$/.test(w) || w.length < 5) continue;
+        uniqueStems.add(lightStem(w));
+      }
+      for (const st of uniqueStems) {
+        stemSentCounts.set(st, (stemSentCounts.get(st) ?? 0) + 1);
+      }
+    }
+    const repeatLimit = Math.max(4, Math.ceil(sents.length * 0.7));
+    for (const count of stemSentCounts.values()) {
+      if (count >= repeatLimit) {
+        found.push("repetitive keyword echoing (vary wording or use pronouns instead of repeating the same noun)");
+        break;
+      }
+    }
+  }
+
+  return Array.from(new Set(found)).slice(0, 8);
 }
 
 /**

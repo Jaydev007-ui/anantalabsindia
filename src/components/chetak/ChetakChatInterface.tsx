@@ -75,6 +75,11 @@ import {
   patchDocxBytesBrowser,
 } from "@/lib/chetakDocxBrowser";
 import { isResearchPaperOrReportRequest } from "@/lib/chetakPlans";
+import {
+  ChetakVerificationReport,
+  analyzeDocumentAiAndPlagiarism,
+} from "@/lib/chetakAiReport";
+import { buildChetakVerificationReportHtml } from "@/lib/chetakReportHtml";
 
 type ChatMode = "general" | "research" | "find_journal";
 type ChetakModelTier = "chetak-go" | "chetak-1.1" | "chetak-1.2-low" | "chetak-1.2-medium" | "chetak-1.2-high";
@@ -270,6 +275,7 @@ export default function ChetakChatInterface() {
   const [canvasProgressLabel, setCanvasProgressLabel] = useState<string | null>(null);
   const [uploadingCanvasFile, setUploadingCanvasFile] = useState(false);
   const [isRemovingPlagiarism, setIsRemovingPlagiarism] = useState(false);
+  const [isCheckingAiPlagiarism, setIsCheckingAiPlagiarism] = useState(false);
   const [canvasSourceFile, setCanvasSourceFile] = useState<{
     file: File;
     name: string;
@@ -284,8 +290,10 @@ export default function ChetakChatInterface() {
   const [canvasDocxRewrittenMap, setCanvasDocxRewrittenMap] = useState<Record<string, string> | null>(null);
   const [canvasDocxManualEdited, setCanvasDocxManualEdited] = useState(false);
   const [canvasPlagiarismReport, setCanvasPlagiarismReport] = useState<PlagiarismAuditReport | null>(null);
+  const [canvasVerificationReport, setCanvasVerificationReport] = useState<ChetakVerificationReport | null>(null);
   const [canvasPrePlagiarismSnapshot, setCanvasPrePlagiarismSnapshot] = useState<string | null>(null);
   const [canvasPlagiarismError, setCanvasPlagiarismError] = useState<string | null>(null);
+  const logoDataUriCacheRef = useRef<Record<string, string | null>>({});
   const [canvasReferenceSources, setCanvasReferenceSources] = useState<
     Array<{ id: string; name: string; text: string }>
   >([]);
@@ -1192,6 +1200,7 @@ export default function ChetakChatInterface() {
     setCanvasOpen(true);
     setSidebarOpen(false);
     setCanvasPlagiarismReport(null);
+    setCanvasVerificationReport(null);
     setCanvasPlagiarismError(null);
     setCanvasDocxRewrittenMap(null);
     setCanvasDocxManualEdited(false);
@@ -1296,6 +1305,7 @@ export default function ChetakChatInterface() {
 
     setCanvasPrePlagiarismSnapshot((prev) => (override || prev === null ? targetContent : prev));
     setCanvasPlagiarismReport(null);
+    setCanvasVerificationReport(null);
     setCanvasPlagiarismError(null);
     const manualEdited = override ? false : canvasDocxManualEdited;
     setCanvasDocxManualEdited(false);
@@ -1376,6 +1386,7 @@ export default function ChetakChatInterface() {
       let failedBatches = 0;
       let lastErrorMsg = "";
 
+      let finalPreviewText = targetContent;
       for (let b = 0; b < batches.length; b++) {
         if (controller.signal.aborted) break;
         const batch = batches[b];
@@ -1493,6 +1504,7 @@ export default function ChetakChatInterface() {
         }
 
         const updatedPreview = reassembleDocumentBlocks(blocksForPreview, displayRewrittenMap);
+        finalPreviewText = updatedPreview;
         setCanvasContent(updatedPreview);
       }
 
@@ -1517,6 +1529,50 @@ export default function ChetakChatInterface() {
           needsReviewCount: totalNeedsReview,
         };
         setCanvasPlagiarismReport(report);
+        const immediateVerification = analyzeDocumentAiAndPlagiarism({
+          title: override ? override.title : canvasTitle,
+          content: finalPreviewText,
+          mode: "post_cleaning_audit",
+          referenceSources: hasActiveSources ? activeSourcesMap : undefined,
+          plagiarismReport: report,
+          tableCountOverride: tablesLocked,
+          imageCountOverride: diagramsLocked + imagesLocked,
+          equationCountOverride: equationsLocked,
+        });
+        setCanvasVerificationReport(immediateVerification);
+        // Asynchronously enrich AI % with forensic LLM check (non-blocking for user)
+        void (async () => {
+          try {
+            const aRes = await fetch("/api/chetak/plagiarism/analyze", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({
+                title: override ? override.title : canvasTitle,
+                content: finalPreviewText,
+                mode: "post_cleaning_audit",
+                sources: hasActiveSources ? activeSourcesMap : undefined,
+                plagiarismReport: report,
+              }),
+            });
+            if (aRes.ok) {
+              const aData = (await aRes.json().catch(() => null)) as { report?: ChetakVerificationReport } | null;
+              if (aData?.report) {
+                setCanvasVerificationReport({
+                  ...aData.report,
+                  documentStats: {
+                    ...aData.report.documentStats,
+                    tablesCount: Math.max(aData.report.documentStats.tablesCount, tablesLocked),
+                    figuresCount: Math.max(aData.report.documentStats.figuresCount, diagramsLocked + imagesLocked),
+                    equationsCount: Math.max(aData.report.documentStats.equationsCount, equationsLocked),
+                  },
+                });
+              }
+            }
+          } catch {
+            // Keep deterministic report already shown
+          }
+        })();
       }
       if (!controller.signal.aborted && succeededBatches === 0 && failedBatches > 0) {
         setCanvasPlagiarismError(
@@ -1539,6 +1595,160 @@ export default function ChetakChatInterface() {
       setCanvasProgressLabel(null);
       canvasWorkAbortRef.current = null;
     }
+  };
+
+  const loadLogoDataUri = async (assetPath: string): Promise<string | null> => {
+    if (assetPath in logoDataUriCacheRef.current) {
+      return logoDataUriCacheRef.current[assetPath];
+    }
+    try {
+      const res = await fetch(assetPath);
+      if (!res.ok) {
+        logoDataUriCacheRef.current[assetPath] = null;
+        return null;
+      }
+      const blob = await res.blob();
+      const dataUri = await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+      logoDataUriCacheRef.current[assetPath] = dataUri;
+      return dataUri;
+    } catch {
+      logoDataUriCacheRef.current[assetPath] = null;
+      return null;
+    }
+  };
+
+  const handleCheckAiAndPlagiarismOnCanvas = async () => {
+    if (!authUser) {
+      setAuthModalMode("login");
+      return;
+    }
+    if (isStreaming || humanizingId || isRemovingPlagiarism || isCheckingAiPlagiarism) return;
+    if (!canvasContent.trim()) return;
+
+    setCanvasPlagiarismError(null);
+    setIsCheckingAiPlagiarism(true);
+    setCanvasProgressLabel("Chetak AI scanning document for AI content % & plagiarism similarity…");
+
+    const activeSourcesMap: Record<string, string> = {};
+    for (const src of canvasReferenceSources) {
+      const sName = src.name.trim();
+      const sText = src.text.trim();
+      if (sName && sText) activeSourcesMap[sName] = sText;
+    }
+    const hasActiveSources = Object.keys(activeSourcesMap).length > 0;
+
+    try {
+      const res = await fetch("/api/chetak/plagiarism/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          title: canvasTitle || canvasSourceFile?.name || "Manuscript",
+          content: canvasContent,
+          mode: "standalone_check",
+          sources: hasActiveSources ? activeSourcesMap : undefined,
+        }),
+      });
+      if (res.status === 401) {
+        setAuthModalMode("login");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as { report?: ChetakVerificationReport };
+      if (res.ok && data?.report) {
+        setCanvasVerificationReport({
+          ...data.report,
+          documentStats: {
+            ...data.report.documentStats,
+            tablesCount: Math.max(data.report.documentStats.tablesCount, canvasSourceFile?.tableCount ?? 0),
+            figuresCount: Math.max(data.report.documentStats.figuresCount, canvasSourceFile?.imageCount ?? 0),
+            equationsCount: Math.max(data.report.documentStats.equationsCount, canvasSourceFile?.equationCount ?? 0),
+          },
+        });
+      } else {
+        setCanvasVerificationReport(
+          analyzeDocumentAiAndPlagiarism({
+            title: canvasTitle || canvasSourceFile?.name || "Manuscript",
+            content: canvasContent,
+            mode: "standalone_check",
+            referenceSources: hasActiveSources ? activeSourcesMap : undefined,
+            tableCountOverride: canvasSourceFile?.tableCount ?? 0,
+            imageCountOverride: canvasSourceFile?.imageCount ?? 0,
+            equationCountOverride: canvasSourceFile?.equationCount ?? 0,
+          })
+        );
+      }
+    } catch {
+      setCanvasVerificationReport(
+        analyzeDocumentAiAndPlagiarism({
+          title: canvasTitle || canvasSourceFile?.name || "Manuscript",
+          content: canvasContent,
+          mode: "standalone_check",
+          referenceSources: hasActiveSources ? activeSourcesMap : undefined,
+          tableCountOverride: canvasSourceFile?.tableCount ?? 0,
+          imageCountOverride: canvasSourceFile?.imageCount ?? 0,
+          equationCountOverride: canvasSourceFile?.equationCount ?? 0,
+        })
+      );
+    } finally {
+      setIsCheckingAiPlagiarism(false);
+      setCanvasProgressLabel(null);
+    }
+  };
+
+  const handleDownloadVerificationReport = async (reportOverride?: ChetakVerificationReport) => {
+    const activeReport =
+      reportOverride ||
+      canvasVerificationReport ||
+      analyzeDocumentAiAndPlagiarism({
+        title: canvasTitle || canvasSourceFile?.name || "Manuscript",
+        content: canvasContent,
+        mode: canvasPlagiarismReport ? "post_cleaning_audit" : "standalone_check",
+        plagiarismReport: canvasPlagiarismReport,
+        tableCountOverride: canvasSourceFile?.tableCount ?? 0,
+        imageCountOverride: canvasSourceFile?.imageCount ?? 0,
+        equationCountOverride: canvasSourceFile?.equationCount ?? 0,
+      });
+
+    const [chetakLogoDataUri, anantaLogoDataUri] = await Promise.all([
+      loadLogoDataUri("/chetak-logo.png"),
+      loadLogoDataUri("/ananta-logo.jpg"),
+    ]);
+
+    const html = buildChetakVerificationReportHtml(activeReport, {
+      chetakLogoDataUri,
+      anantaLogoDataUri,
+    });
+
+    const safeName =
+      (activeReport.title || "Manuscript")
+        .replace(/\.[^.]+$/, "")
+        .replace(/[^a-zA-Z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 60) || "Manuscript";
+
+    const win = window.open("", "_blank", "width=980,height=820");
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      return;
+    }
+
+    // Fallback when popups are blocked: direct HTML report download with embedded logos & watermarks
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeName}_Chetak_AI_Plagiarism_Report.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handleCanvasExport = async (
@@ -4168,6 +4378,7 @@ export default function ChetakChatInterface() {
         isStreaming={isStreaming}
         isHumanizing={humanizingId === "canvas"}
         isRemovingPlagiarism={isRemovingPlagiarism}
+        isCheckingAiPlagiarism={isCheckingAiPlagiarism}
         isUploadingToCanvas={uploadingCanvasFile}
         canUseChetak12={canUseChetak12}
         sourceDocMeta={
@@ -4187,8 +4398,12 @@ export default function ChetakChatInterface() {
             : null
         }
         plagiarismReport={canvasPlagiarismReport}
+        verificationReport={canvasVerificationReport}
         plagiarismError={canvasPlagiarismError}
         onDismissPlagiarismError={() => setCanvasPlagiarismError(null)}
+        onCheckAiAndPlagiarism={handleCheckAiAndPlagiarismOnCanvas}
+        onDownloadVerificationReport={() => handleDownloadVerificationReport()}
+        onDismissVerificationReport={() => setCanvasVerificationReport(null)}
         referenceSources={canvasReferenceSources}
         onChangeReferenceSources={setCanvasReferenceSources}
         canRestoreOriginal={Boolean(canvasPrePlagiarismSnapshot)}
@@ -4203,6 +4418,7 @@ export default function ChetakChatInterface() {
           if (canvasPrePlagiarismSnapshot !== null) {
             setCanvasContent(canvasPrePlagiarismSnapshot);
             setCanvasPlagiarismReport(null);
+            setCanvasVerificationReport(null);
             setCanvasPlagiarismError(null);
             setCanvasDocxRewrittenMap(null);
             setCanvasDocxManualEdited(false);

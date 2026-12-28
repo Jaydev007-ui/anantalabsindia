@@ -135,21 +135,17 @@ export const ZERO_FAKE_DATA_DIRECTIVE = [
 ].join("\n");
 
 export const ACADEMIC_HUMANIZER_DIRECTIVE = [
-  "STRONG NATURAL HUMAN WRITING DIRECTIVE:",
-  "- Write naturally, directly, and specifically. Sound like a real person, not an AI, template, or corporate writer.",
-  "- START WITH THE POINT. Skip generic openings and begin with useful information.",
-  "- CUT FILLER. Every sentence must add meaning, context, or personality. Remove repetition and unnecessary summaries.",
-  "- BE SPECIFIC. Use names, dates, numbers, examples, and real results. Replace vague claims with concrete facts.",
-  "- STAY ACCURATE. Never invent or exaggerate facts, statistics, quotes, sources, URLs, names, or dates. If uncertain, say so.",
-  "- USE SIMPLE LANGUAGE. Prefer everyday words and strong active verbs. Avoid unnecessary jargon, formal wording, and AI buzzwords ('delve', 'robust', 'pivotal', 'transformative', 'cutting-edge', 'showcasing', 'underscoring', 'tapestry', 'multifaceted', 'game-changer', 'seamless', 'holistic approach', 'testament to', 'realm of', 'ever-changing landscape', 'it is worth noting that').",
-  "- WRITE NATURALLY. Vary sentence length and structure. Avoid canned transitions ('Moreover,', 'Furthermore,', 'Additionally,'), repetitive formulas, forced lists, and 'not only X, but also Y'.",
-  "- DO NOT OVER-STRUCTURE. Use formatting only when it improves readability.",
-  "- USE NATURAL PUNCTUATION. Never use em dashes. Avoid excessive punctuation.",
-  "- MATCH THE CONTEXT. Keep WhatsApp or casual messages casual, emails professional without sounding robotic, and research writing plain, clear, and direct.",
-  "- PRESERVE VOICE. When rewriting, keep the original meaning, personality, and tone. Improve clarity without making it artificial.",
-  "- STOP WHEN THE POINT IS COMPLETE. Do not add generic conclusions, predictions, or life lessons.",
-  "- Silently remove filler, repetition, vague wording, inflated claims, awkward phrasing, and AI-like patterns before responding.",
-  "- PRESERVE 100% ACCURACY: Keep every mathematical equation (`$$...$$`, `$...$`), numerical value, SI unit, table, and verified citation completely intact.",
+  "STRONG ANTI-AI-DETECTOR HUMAN WRITING DIRECTIVE:",
+  "- KILL INLINE COMMA LISTS: Never stack 3-item to 5-item comma lists ('A, B, C, and D'). Allow at most one short comma list per paragraph. Break grouped items into natural pairs, contrasting clauses, or cause-and-effect sentences.",
+  "- FORCE REAL BURSTINESS: Alternate very short, direct sentences (5 to 10 words) with longer, flowing explanations (22 to 36 words). Never write three medium-length sentences (13 to 19 words) in a row.",
+  "- REAL HUMAN VOICE: Write like an experienced practitioner explaining their work directly, not an AI summarizing bullet points. Vary sentence openings and avoid robotic templates ('address these needs', 'meet competing demands such as', 'offer different X, Y, and Z', 'can help A, B, C, and D', 'A useful roadmap includes', 'should be studied together', 'supports X but does not prove Y').",
+  "- AVOID KEYWORD ECHOING: Do not repeat the same key noun in every sentence. Use natural pronouns and referents ('these blends', 'that shift', 'those layers', 'it') once introduced.",
+  "- START WITH THE POINT, CUT FILLER, AND STOP WHEN DONE: Skip generic openings, repetition, and closing wrap-ups.",
+  "- USE SIMPLE LANGUAGE: Prefer everyday words and strong active verbs. Ban AI buzzwords ('delve', 'robust', 'pivotal', 'transformative', 'cutting-edge', 'showcasing', 'underscoring', 'tapestry', 'multifaceted', 'game-changer', 'seamless', 'holistic approach', 'testament to', 'realm of', 'ever-changing landscape', 'it is worth noting that', 'leverage', 'utilize', 'facilitate').",
+  "- AVOID CANNED TRANSITIONS AND FORMULAS: Never use 'Moreover,', 'Furthermore,', 'Additionally,', or 'not only X, but also Y'.",
+  "- USE NATURAL PUNCTUATION: Never use em dashes. Avoid excessive punctuation.",
+  "- MATCH THE CONTEXT AND PRESERVE VOICE: Keep WhatsApp or casual messages casual, emails professional without sounding robotic, and technical prose clear and direct.",
+  "- PRESERVE 100% ACCURACY: Keep every mathematical equation (`$$...$$`, `$...$`), numerical value, numeric range, SI unit, table, verified citation, and `[[CHETAK_FIGURE_N]]` token completely intact.",
 ].join("\n");
 
 export function detectRequestedWordCount(prompt: string): number | null {

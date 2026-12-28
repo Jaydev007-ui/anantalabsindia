@@ -21,10 +21,13 @@ import {
   AlertCircle,
   Plus,
   Trash2,
+  ScanSearch,
+  FileCheck2,
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import { countReadableWords, WORDS_PER_PAGE } from "@/lib/chetakChunker";
 import { PlagiarismAuditReport, countMarkdownTablesClient } from "@/lib/chetakPlagiarismEngine";
+import { ChetakVerificationReport } from "@/lib/chetakAiReport";
 
 type ExportFmt = "docx" | "pdf" | "tex" | "md";
 
@@ -43,12 +46,17 @@ interface ChetakCanvasPanelProps {
   isStreaming: boolean;
   isHumanizing: boolean;
   isRemovingPlagiarism?: boolean;
+  isCheckingAiPlagiarism?: boolean;
   isUploadingToCanvas?: boolean;
   canUseChetak12?: boolean;
   sourceDocMeta?: CanvasSourceDocMeta | null;
   plagiarismReport?: PlagiarismAuditReport | null;
+  verificationReport?: ChetakVerificationReport | null;
   plagiarismError?: string | null;
   onDismissPlagiarismError?: () => void;
+  onCheckAiAndPlagiarism?: () => void;
+  onDownloadVerificationReport?: () => void;
+  onDismissVerificationReport?: () => void;
   referenceSources?: Array<{ id: string; name: string; text: string }>;
   onChangeReferenceSources?: (next: Array<{ id: string; name: string; text: string }>) => void;
   canRestoreOriginal?: boolean;
@@ -71,12 +79,17 @@ export default function ChetakCanvasPanel({
   isStreaming,
   isHumanizing,
   isRemovingPlagiarism = false,
+  isCheckingAiPlagiarism = false,
   isUploadingToCanvas = false,
   canUseChetak12 = false,
   sourceDocMeta = null,
   plagiarismReport = null,
+  verificationReport = null,
   plagiarismError = null,
   onDismissPlagiarismError,
+  onCheckAiAndPlagiarism,
+  onDownloadVerificationReport,
+  onDismissVerificationReport,
   referenceSources = [],
   onChangeReferenceSources,
   canRestoreOriginal = false,
@@ -113,7 +126,7 @@ export default function ChetakCanvasPanel({
     sourceDocMeta?.tableCount ?? 0,
     countMarkdownTablesClient(content)
   );
-  const isBusy = isUploadingToCanvas || isStreaming || isHumanizing || isRemovingPlagiarism;
+  const isBusy = isUploadingToCanvas || isStreaming || isHumanizing || isRemovingPlagiarism || isCheckingAiPlagiarism;
 
   const handleCopy = async () => {
     try {
@@ -241,28 +254,7 @@ export default function ChetakCanvasPanel({
             <span className="leading-snug">{plagiarismError}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {onChangeReferenceSources && (
-            <button
-              type="button"
-              onClick={() => setSourcesPanelOpen((prev) => !prev)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-medium transition ${
-                sourcesPanelOpen || activeSourceCount > 0
-                  ? "bg-amber-500/15 border-amber-500/40 text-amber-200 hover:bg-amber-500/25"
-                  : "bg-slate-900 hover:bg-slate-800 border-slate-700/80 text-slate-300"
-              }`}
-              title="Paste reference sources to detect copied sentences, rewrite them, cite the source, and quote anything needing review"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Compare Sources</span>
-              {activeSourceCount > 0 && (
-                <span className="px-1 py-0.5 rounded bg-amber-500/25 text-[9px] font-mono leading-none text-amber-100">
-                  {activeSourceCount}
-                </span>
-              )}
-            </button>
-          )}
-
-          {onRemovePlagiarism && (
+            {onRemovePlagiarism && (
               <button
                 type="button"
                 onClick={onRemovePlagiarism}
@@ -303,17 +295,113 @@ export default function ChetakCanvasPanel({
                 {sourceDocMeta.docxLosslessReady ? " • Lossless .docx Surgery Ready" : " • Structural Vault Ready"}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={onRemovePlagiarism}
-              disabled={isBusy}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold transition shrink-0 disabled:opacity-50"
-            >
-              {canUseChetak12 ? <ShieldCheck className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-              <span>Remove Plagiarism (Chetak 1.2)</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onCheckAiAndPlagiarism && (
+                <button
+                  type="button"
+                  onClick={onCheckAiAndPlagiarism}
+                  disabled={isBusy}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-cyan-100 text-[11px] font-semibold transition disabled:opacity-50"
+                >
+                  {isCheckingAiPlagiarism ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ScanSearch className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isCheckingAiPlagiarism ? "Checking…" : "Check AI %"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onRemovePlagiarism}
+                disabled={isBusy}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold transition shrink-0 disabled:opacity-50"
+              >
+                {canUseChetak12 ? <ShieldCheck className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>Remove Plagiarism (Chetak 1.2)</span>
+              </button>
+            </div>
           </div>
         )}
+
+      {/* Standalone AI Content & Plagiarism Check Report Banner */}
+      {verificationReport && !plagiarismReport && (
+        <div className="shrink-0 px-3 sm:px-4 py-2.5 bg-gradient-to-r from-cyan-950/90 via-[#0b1526] to-indigo-950/80 border-b border-cyan-500/40 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 font-semibold text-cyan-100">
+              <ScanSearch className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>Chetak AI &amp; Plagiarism Check</span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                  verificationReport.aiContentPct >= 55
+                    ? "bg-rose-500/20 border-rose-500/40 text-rose-200"
+                    : verificationReport.aiContentPct >= 28
+                    ? "bg-amber-500/20 border-amber-500/40 text-amber-200"
+                    : "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
+                }`}
+              >
+                AI Content: {verificationReport.aiContentPct}% • {verificationReport.humanContentPct}% Human
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                  verificationReport.plagiarismSimilarityPct >= 20
+                    ? "bg-rose-500/20 border-rose-500/40 text-rose-200"
+                    : verificationReport.plagiarismSimilarityPct >= 8
+                    ? "bg-amber-500/20 border-amber-500/40 text-amber-200"
+                    : "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
+                }`}
+              >
+                Plagiarism: {verificationReport.plagiarismSimilarityPct}% • {verificationReport.originalityPct}% Original
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onDownloadVerificationReport && (
+                <button
+                  type="button"
+                  onClick={onDownloadVerificationReport}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 text-[11px] font-bold transition shadow-sm"
+                  title="Open & download watermarked official Chetak AI & Plagiarism report (PDF / HTML)"
+                >
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                  <span>Download AI Report</span>
+                </button>
+              )}
+              {onRemovePlagiarism && (
+                <button
+                  type="button"
+                  onClick={onRemovePlagiarism}
+                  disabled={isBusy}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold transition disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>Remove Plagiarism</span>
+                </button>
+              )}
+              {onDismissVerificationReport && (
+                <button
+                  type="button"
+                  onClick={onDismissVerificationReport}
+                  className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition"
+                  title="Dismiss report"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
+            <span className="font-medium text-cyan-200">{verificationReport.aiVerdict}</span>
+            <span>•</span>
+            <span className="font-mono">Matches: {verificationReport.matchedPassages.length}</span>
+            <span>•</span>
+            <span className="font-mono">Burstiness CV: {verificationReport.documentStats.burstinessCv}</span>
+            <span>•</span>
+            <span className="font-mono">Comma Lists: {verificationReport.documentStats.commaListRatioPct}%</span>
+            <span>•</span>
+            <span className="text-slate-400">{verificationReport.plagiarismScope}</span>
+          </div>
+        </div>
+      )}
 
       {/* Verified Plagiarism Removal Audit Report Banner */}
       {plagiarismReport && (
@@ -331,8 +419,32 @@ export default function ChetakCanvasPanel({
               >
                 Scanner Similarity: {plagiarismReport.scannerSimilarityPct}% • {plagiarismReport.originalityScorePct}% Original
               </span>
+              {verificationReport && (
+                <span
+                  className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                    verificationReport.aiContentPct >= 55
+                      ? "bg-rose-500/20 border-rose-500/40 text-rose-200"
+                      : verificationReport.aiContentPct >= 28
+                      ? "bg-amber-500/20 border-amber-500/40 text-amber-200"
+                      : "bg-cyan-500/20 border-cyan-500/40 text-cyan-200"
+                  }`}
+                >
+                  AI Content: {verificationReport.aiContentPct}%
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {onDownloadVerificationReport && (
+                <button
+                  type="button"
+                  onClick={onDownloadVerificationReport}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 text-[11px] font-bold transition shadow-sm"
+                  title="Download official Chetak AI Content % & Plagiarism report with logos and watermarks"
+                >
+                  <FileCheck2 className="w-3 h-3" />
+                  <span>Download AI Report</span>
+                </button>
+              )}
               {plagiarismReport.scannerSimilarityPct > 5 && onRemovePlagiarism && (
                 <button
                   type="button"
@@ -480,6 +592,23 @@ export default function ChetakCanvasPanel({
                   {activeSourceCount}
                 </span>
               )}
+            </button>
+          )}
+
+          {onCheckAiAndPlagiarism && (
+            <button
+              type="button"
+              onClick={onCheckAiAndPlagiarism}
+              disabled={isBusy || !content.trim()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/45 text-cyan-200 text-xs font-semibold transition disabled:opacity-50"
+              title="Check AI content % and plagiarism similarity separately without altering your paper"
+            >
+              {isCheckingAiPlagiarism ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ScanSearch className="w-3.5 h-3.5 text-cyan-400" />
+              )}
+              <span>{isCheckingAiPlagiarism ? "Scanning…" : "Check AI & Plagiarism"}</span>
             </button>
           )}
 
