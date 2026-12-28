@@ -61,9 +61,6 @@ export const metadata: Metadata = {
       "Home of Chetak AI — developing next-generation scientific AI, healthcare diagnostic interfaces, embedded systems, and computer vision systems.",
     images: ["https://anantalabsindia.org/og-image.jpg"],
   },
-  alternates: {
-    canonical: "https://anantalabsindia.org",
-  },
   verification: {
     google: [
       "pjGOOqyHWs-L-j8NwB54FuUXFsQQf0VWmG5DRXy5qcQ",
@@ -101,12 +98,12 @@ export default function RootLayout({
     "name": "Ananta Labs India",
     "url": "https://anantalabsindia.org",
     "logo": "https://anantalabsindia.org/logo.jpg",
-    "sameAs": ["https://anantalabsindia.org/chetak", "https://chetak.anantalabsindia.org"],
+    "sameAs": ["https://chetak.anantalabsindia.org/"],
     "brand": {
       "@type": "Brand",
       "name": "Chetak AI",
-      "url": "https://anantalabsindia.org/chetak",
-      "logo": "https://anantalabsindia.org/chetak-logo.png",
+      "url": "https://chetak.anantalabsindia.org/",
+      "logo": "https://chetak.anantalabsindia.org/chetak-logo.png",
     },
     "description":
       "Ananta Labs India is a founder-led deep-tech R&D lab based in Vadodara, Gujarat, India, developing intelligence for real-world systems across AI, computer vision, medical technology, and manufacturing.",
@@ -144,10 +141,6 @@ export default function RootLayout({
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@300;400;500;600;700&family=Space+Grotesk:wght@300;400;500;600;700&display=swap"
         />
-        <link rel="icon" href="/favicon.ico?v=2" sizes="any" />
-        <link rel="icon" href="/favicon.png?v=2" type="image/png" />
-        <link rel="shortcut icon" href="/favicon.ico?v=2" />
-        <link rel="apple-touch-icon" href="/apple-icon.png?v=2" />
         {process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID && (
           <>
             <script

@@ -9,10 +9,15 @@ export const viewport: Viewport = {
   interactiveWidget: "resizes-content",
 };
 
+const CHETAK_URL = "https://chetak.anantalabsindia.org/";
+const CHETAK_TITLE = "Chetak AI – Research Paper Writing & Journal Finder";
+const CHETAK_DESCRIPTION =
+  "Draft research papers, create scientific diagrams, find Q1–Q4 journals and export to Word, PDF or LaTeX with Chetak AI by Ananta Labs India.";
+const CHETAK_OG_IMAGE = "https://chetak.anantalabsindia.org/chetak-logo.png";
+
 export const metadata: Metadata = {
-  title: "Chetak AI — Scientific Research, Paper Writing & Journal Finder AI | Ananta Labs India",
-  description:
-    "Chetak AI by Ananta Labs India is an advanced scientific AI workspace for writing Springer-format research papers, generating publication-grade diagrams & graphs, finding Q1–Q4 journals with Impact Factor & CiteScore, verifying equations, and exporting watermark-free Word (.docx), PDF & LaTeX documents.",
+  title: CHETAK_TITLE,
+  description: CHETAK_DESCRIPTION,
   keywords: [
     "Chetak AI",
     "Chetak",
@@ -28,7 +33,7 @@ export const metadata: Metadata = {
     "Ananta Labs India",
   ],
   alternates: {
-    canonical: "https://anantalabsindia.org/chetak",
+    canonical: CHETAK_URL,
   },
   icons: {
     icon: [
@@ -40,14 +45,13 @@ export const metadata: Metadata = {
     apple: "/chetak-apple-icon.png",
   },
   openGraph: {
-    title: "Chetak AI — Scientific Research & Paper Writing AI | Ananta Labs India",
-    description:
-      "Write complete Springer-format research papers, generate scientific diagrams, discover Q1–Q4 journals, and export watermark-free Word, PDF & LaTeX manuscripts with Chetak AI.",
-    url: "https://anantalabsindia.org/chetak",
-    siteName: "Chetak AI — Ananta Labs India",
+    title: CHETAK_TITLE,
+    description: CHETAK_DESCRIPTION,
+    url: CHETAK_URL,
+    siteName: "Chetak AI",
     images: [
       {
-        url: "https://anantalabsindia.org/chetak-logo.png",
+        url: CHETAK_OG_IMAGE,
         width: 1200,
         height: 630,
         alt: "Chetak AI by Ananta Labs India",
@@ -58,10 +62,9 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "Chetak AI — Scientific Research & Paper Writing AI | Ananta Labs India",
-    description:
-      "Scientific paper writing, publication-grade diagrams, Q1–Q4 journal matching, and watermark-free Word/PDF/LaTeX exports powered by Chetak AI.",
-    images: ["https://anantalabsindia.org/chetak-logo.png"],
+    title: CHETAK_TITLE,
+    description: CHETAK_DESCRIPTION,
+    images: [CHETAK_OG_IMAGE],
   },
   robots: {
     index: true,
@@ -84,13 +87,11 @@ export default function ChetakPage() {
         "@type": "SoftwareApplication",
         name: "Chetak AI",
         alternateName: ["Chetak", "Chetak Scientific AI", "Chetak AI by Ananta Labs India"],
-        url: "https://anantalabsindia.org/chetak",
-        sameAs: ["https://chetak.anantalabsindia.org"],
-        image: "https://anantalabsindia.org/chetak-logo.png",
+        url: CHETAK_URL,
+        image: CHETAK_OG_IMAGE,
         applicationCategory: "EducationalApplication",
         operatingSystem: "Web",
-        description:
-          "Chetak AI is a scientific research and technical writing AI developed by Ananta Labs India, featuring Springer-format paper drafting in Manuscript Canvas, publication-grade diagrams, Q1–Q4 journal discovery, Academic Humanizer, and watermark-free DOCX/PDF/LaTeX exports.",
+        description: CHETAK_DESCRIPTION,
         creator: {
           "@type": "Organization",
           name: "Ananta Labs India",
@@ -133,7 +134,7 @@ export default function ChetakPage() {
             "@type": "ListItem",
             position: 2,
             name: "Chetak AI",
-            item: "https://anantalabsindia.org/chetak",
+            item: CHETAK_URL,
           },
         ],
       },

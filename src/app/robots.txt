@@ -1,6 +1,5 @@
 User-agent: *
 Allow: /
-Allow: /chetak
 Disallow: /api/
 Disallow: /admin
 Disallow: /chetak/admin

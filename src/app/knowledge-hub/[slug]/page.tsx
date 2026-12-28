@@ -21,6 +21,14 @@ export async function generateMetadata({ params }: ArticlePageProps) {
   return {
     title: `${article.title} | Ananta Knowledge Hub`,
     description: article.summary,
+    alternates: {
+      canonical: `https://anantalabsindia.org/knowledge-hub/${article.slug}`,
+    },
+    openGraph: {
+      title: `${article.title} | Ananta Knowledge Hub`,
+      description: article.summary,
+      url: `https://anantalabsindia.org/knowledge-hub/${article.slug}`,
+    },
   };
 }
 
