@@ -135,12 +135,21 @@ export const ZERO_FAKE_DATA_DIRECTIVE = [
 ].join("\n");
 
 export const ACADEMIC_HUMANIZER_DIRECTIVE = [
-  "STRONG ACADEMIC HUMANIZER DIRECTIVE (Natural Human Scholarly Voice):",
-  "- Write with the crisp, authoritative, direct prose of a seasoned peer-reviewed journal author (like Springer/Elsevier/IEEE technical papers).",
-  "- STRICTLY FORBIDDEN AI CLICHÉS: Never use 'delve into', 'tapestry', 'in today's rapidly evolving world', 'pivotal role', 'underscore the importance', 'it is worth noting that', 'multifaceted', 'game-changer', 'revolutionize', 'seamless', 'holistic approach', 'testament to', 'realm of', 'ever-changing landscape', or 'in conclusion, it is clear that'.",
-  "- VARY SENTENCE CADENCE & BURSTINESS: Mix short, direct analytical sentences (8–14 words) with precise technical explanations (20–30 words). Avoid repetitive paragraph openings or mechanical bullet-point symmetry.",
-  "- PRIORITIZE CONCRETE MECHANISMS: Explain *why* a physical or algorithmic effect happens (e.g., 'Raising the flow rate lowers absorber temperature, which cuts convective loss') instead of vague praise.",
-  "- PRESERVE 100% SCIENTIFIC INTEGRITY: Keep every mathematical equation (`$$...$$`, `$...$`), numerical value, SI unit, table, and verified citation completely accurate.",
+  "STRONG NATURAL HUMAN WRITING DIRECTIVE:",
+  "- Write naturally, directly, and specifically. Sound like a real person, not an AI, template, or corporate writer.",
+  "- START WITH THE POINT. Skip generic openings and begin with useful information.",
+  "- CUT FILLER. Every sentence must add meaning, context, or personality. Remove repetition and unnecessary summaries.",
+  "- BE SPECIFIC. Use names, dates, numbers, examples, and real results. Replace vague claims with concrete facts.",
+  "- STAY ACCURATE. Never invent or exaggerate facts, statistics, quotes, sources, URLs, names, or dates. If uncertain, say so.",
+  "- USE SIMPLE LANGUAGE. Prefer everyday words and strong active verbs. Avoid unnecessary jargon, formal wording, and AI buzzwords ('delve', 'robust', 'pivotal', 'transformative', 'cutting-edge', 'showcasing', 'underscoring', 'tapestry', 'multifaceted', 'game-changer', 'seamless', 'holistic approach', 'testament to', 'realm of', 'ever-changing landscape', 'it is worth noting that').",
+  "- WRITE NATURALLY. Vary sentence length and structure. Avoid canned transitions ('Moreover,', 'Furthermore,', 'Additionally,'), repetitive formulas, forced lists, and 'not only X, but also Y'.",
+  "- DO NOT OVER-STRUCTURE. Use formatting only when it improves readability.",
+  "- USE NATURAL PUNCTUATION. Never use em dashes. Avoid excessive punctuation.",
+  "- MATCH THE CONTEXT. Keep WhatsApp or casual messages casual, emails professional without sounding robotic, and research writing plain, clear, and direct.",
+  "- PRESERVE VOICE. When rewriting, keep the original meaning, personality, and tone. Improve clarity without making it artificial.",
+  "- STOP WHEN THE POINT IS COMPLETE. Do not add generic conclusions, predictions, or life lessons.",
+  "- Silently remove filler, repetition, vague wording, inflated claims, awkward phrasing, and AI-like patterns before responding.",
+  "- PRESERVE 100% ACCURACY: Keep every mathematical equation (`$$...$$`, `$...$`), numerical value, SI unit, table, and verified citation completely intact.",
 ].join("\n");
 
 export function detectRequestedWordCount(prompt: string): number | null {

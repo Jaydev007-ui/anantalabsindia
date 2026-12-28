@@ -23,9 +23,7 @@ const PDF_PAGE_CHUNK_SIZE = 12;
 const MAX_SINGLE_IMAGE_BYTES = 1_800_000;
 const MAX_GEMINI_FILES_PDF_BYTES = 50 * 1024 * 1024;
 const GEMINI_PDF_MODELS = [
-  "gemini-2.5-flash",
   "gemini-3-flash-preview",
-  "gemini-2.0-flash",
   "gemini-3.1-flash-lite",
 ];
 

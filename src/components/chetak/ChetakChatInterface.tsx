@@ -285,6 +285,7 @@ export default function ChetakChatInterface() {
   const [canvasDocxManualEdited, setCanvasDocxManualEdited] = useState(false);
   const [canvasPlagiarismReport, setCanvasPlagiarismReport] = useState<PlagiarismAuditReport | null>(null);
   const [canvasPrePlagiarismSnapshot, setCanvasPrePlagiarismSnapshot] = useState<string | null>(null);
+  const [canvasPlagiarismError, setCanvasPlagiarismError] = useState<string | null>(null);
   const [researchFindings, setResearchFindings] = useState<Array<{ name: string; content: string; pages: number }>>([]);
   const [extractingFindings, setExtractingFindings] = useState(false);
   const [isChetakSubdomain, setIsChetakSubdomain] = useState(false);
@@ -1188,6 +1189,7 @@ export default function ChetakChatInterface() {
     setCanvasOpen(true);
     setSidebarOpen(false);
     setCanvasPlagiarismReport(null);
+    setCanvasPlagiarismError(null);
     setCanvasDocxRewrittenMap(null);
     setCanvasDocxManualEdited(false);
     setCanvasPrePlagiarismSnapshot(null);
@@ -1289,8 +1291,10 @@ export default function ChetakChatInterface() {
       ? modelTier
       : "chetak-1.2-medium";
 
-    setCanvasPrePlagiarismSnapshot(targetContent);
+    setCanvasPrePlagiarismSnapshot((prev) => (override || prev === null ? targetContent : prev));
     setCanvasPlagiarismReport(null);
+    setCanvasPlagiarismError(null);
+    const manualEdited = override ? false : canvasDocxManualEdited;
     setCanvasDocxManualEdited(false);
     setIsRemovingPlagiarism(true);
 
@@ -1299,7 +1303,8 @@ export default function ChetakChatInterface() {
 
     try {
       const isDocxLossless = Boolean(
-        targetSource?.kind === "docx" &&
+        !manualEdited &&
+          targetSource?.kind === "docx" &&
           targetSource.docxProseParagraphs &&
           targetSource.docxProseParagraphs.length > 0 &&
           targetSource.docxPreviewBlocks &&
@@ -1347,13 +1352,16 @@ export default function ChetakChatInterface() {
         return;
       }
 
-      const batches = groupProseBlocksIntoBatches(proseItems, 1200, 14);
+      const batches = groupProseBlocksIntoBatches(proseItems, 650, 8);
       const xmlRewrittenMap: Record<string, string> = {};
       const displayRewrittenMap: Record<string, string> = {};
       const allAudits: BlockAuditResult[] = [];
       let totalSecondPass = 0;
       let totalThirdPass = 0;
       let totalFallbacks = 0;
+      let succeededBatches = 0;
+      let failedBatches = 0;
+      let lastErrorMsg = "";
 
       for (let b = 0; b < batches.length; b++) {
         if (controller.signal.aborted) break;
@@ -1405,6 +1413,8 @@ export default function ChetakChatInterface() {
 
         if (controller.signal.aborted || !res) {
           if (controller.signal.aborted) break;
+          failedBatches += 1;
+          lastErrorMsg = "Could not reach the plagiarism engine (network error or timeout). Please try again.";
           for (const item of batch) {
             totalFallbacks += 1;
             xmlRewrittenMap[item.id] = item.text;
@@ -1430,6 +1440,10 @@ export default function ChetakChatInterface() {
           break;
         }
         if (!res.ok) {
+          failedBatches += 1;
+          lastErrorMsg =
+            String(data?.error || "").trim() ||
+            `Plagiarism removal failed (HTTP ${res.status}). Please try again shortly.`;
           for (const item of batch) {
             totalFallbacks += 1;
             xmlRewrittenMap[item.id] = item.text;
@@ -1440,6 +1454,7 @@ export default function ChetakChatInterface() {
           continue;
         }
 
+        succeededBatches += 1;
         if (data?.usage) {
           setAuthUsage(data.usage as ChetakUsageInfo);
         }
@@ -1483,10 +1498,21 @@ export default function ChetakChatInterface() {
         });
         setCanvasPlagiarismReport(report);
       }
+      if (!controller.signal.aborted && succeededBatches === 0 && failedBatches > 0) {
+        setCanvasPlagiarismError(
+          lastErrorMsg || "Plagiarism removal failed. Please try again shortly."
+        );
+      } else if (!controller.signal.aborted && succeededBatches > 0 && failedBatches > 0) {
+        setCanvasPlagiarismError(
+          `${failedBatches} of ${batches.length} section batch(es) could not be rewritten and were kept original for safety. ${lastErrorMsg ? `(${lastErrorMsg})` : ""}`.trim()
+        );
+      }
       refreshAuthStatus();
     } catch (err: unknown) {
       if ((err as { name?: string })?.name !== "AbortError") {
-        alert("Plagiarism removal was interrupted. Any completed sections are preserved in Canvas.");
+        setCanvasPlagiarismError(
+          "Plagiarism removal was interrupted. Any completed sections are preserved in Canvas."
+        );
       }
     } finally {
       setIsRemovingPlagiarism(false);
@@ -4141,6 +4167,8 @@ export default function ChetakChatInterface() {
             : null
         }
         plagiarismReport={canvasPlagiarismReport}
+        plagiarismError={canvasPlagiarismError}
+        onDismissPlagiarismError={() => setCanvasPlagiarismError(null)}
         canRestoreOriginal={Boolean(canvasPrePlagiarismSnapshot)}
         progressLabel={canvasProgressLabel}
         onStopProgress={handleStopStreaming}
@@ -4153,6 +4181,7 @@ export default function ChetakChatInterface() {
           if (canvasPrePlagiarismSnapshot !== null) {
             setCanvasContent(canvasPrePlagiarismSnapshot);
             setCanvasPlagiarismReport(null);
+            setCanvasPlagiarismError(null);
             setCanvasDocxRewrittenMap(null);
             setCanvasDocxManualEdited(false);
             setCanvasPrePlagiarismSnapshot(null);

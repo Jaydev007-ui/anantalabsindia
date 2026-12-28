@@ -44,6 +44,7 @@ export interface BlockAuditResult {
   scannerRiskPct: number;
   maxConsecutiveMatch: number;
   overlappingPhrases: string[];
+  aiStyleIssues: string[];
   missingTokens: string[];
   missingCitations: string[];
   numbersPreservedPct: number;
@@ -539,22 +540,144 @@ export function buildPlagiarismBatchPayload(items: ProseBatchItem[]): string {
 }
 
 /**
+ * Repairs common LLM bracket drift on protected tokens (e.g., `[[X1]]`, `[X1]`, `⟦ X1 ⟧`, `<<T2>>`)
+ * while ONLY targeting exact token IDs present in `requiredTokens` so numeric citations like `[1]` stay untouched.
+ */
+export function normalizeInlineTokens(text: string, requiredTokens: string[]): string {
+  if (!text || !requiredTokens || requiredTokens.length === 0) return text;
+  let out = text;
+  // Sort longest first so X10 is processed before X1
+  const ordered = [...requiredTokens].sort((a, b) => b.length - a.length);
+  for (const tok of ordered) {
+    if (out.includes(tok)) continue;
+    const m = tok.match(/^⟦([TX])(\d+)⟧$/);
+    if (!m) continue;
+    const prefix = m[1];
+    const num = m[2];
+    const patterns = [
+      new RegExp(`⟦\\s*${prefix}${num}\\s*⟧`, "gi"),
+      new RegExp(`\\[\\[\\s*${prefix}${num}\\s*\\]\\]`, "gi"),
+      new RegExp(`\\{\\{\\s*${prefix}${num}\\s*\\}\\}`, "gi"),
+      new RegExp(`«\\s*${prefix}${num}\\s*»`, "gi"),
+      new RegExp(`<<\\s*${prefix}${num}\\s*>>`, "gi"),
+      new RegExp(`(?<!\\[)\\[\\s*${prefix}${num}\\s*\\](?!\\])`, "gi"),
+    ];
+    for (const re of patterns) {
+      if (re.test(out)) {
+        out = out.replace(re, tok);
+        if (out.includes(tok)) break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Deterministically removes em dashes and spaced double-hyphens outside protected tokens,
+ * collapses excessive punctuation, and normalizes horizontal spacing while preserving en-dashes in numeric ranges.
+ */
+export function sanitizeNaturalPunctuation(text: string): string {
+  if (!text) return text;
+  const stashMap: string[] = [];
+  const stash = (val: string) => {
+    const key = `\uE000STASH${stashMap.length}\uE001`;
+    stashMap.push(val);
+    return key;
+  };
+
+  // Protect inline tokens, URLs, and inline code spans
+  let out = text
+    .replace(/⟦[TX]\d+⟧/g, stash)
+    .replace(/https?:\/\/[^\s<>)\]]+/g, stash)
+    .replace(/`[^`\n]+`/g, stash);
+
+  // Replace em dashes / spaced double-hyphens between words cleanly with a comma and single space
+  out = out.replace(/([,;:])\s*(?:\u2014+|\s--\s)\s*/g, "$1 ");
+  out = out.replace(/([.!?])\s*(?:\u2014+)\s*/g, "$1 ");
+  out = out.replace(/(\S)\s*\u2014+\s*(\S)/g, "$1, $2");
+  out = out.replace(/(\S)[ \t]+--[ \t]+(\S)/g, "$1, $2");
+  out = out.replace(/\u2014+/g, ", ");
+
+  // Clean up accidental double punctuation around replaced dashes
+  out = out.replace(/,\s*,+/g, ",");
+  out = out.replace(/\s+([,.;:!?])/g, "$1");
+
+  // Collapse excessive exclamation / question marks
+  out = out.replace(/!{2,}/g, "!");
+  out = out.replace(/\?{2,}/g, "?");
+
+  // Collapse repeated horizontal spaces without flattening newlines
+  out = out.replace(/[ \t]{2,}/g, " ");
+  out = out.replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+/g, "\n");
+
+  // Restore protected tokens, URLs, and inline code
+  out = out.replace(/\uE000STASH(\d+)\uE001/g, (_, idx) => stashMap[Number(idx)] ?? "");
+  return out.trim();
+}
+
+const AI_CLICHE_CHECKS: Array<{ label: string; re: RegExp }> = [
+  { label: "em dash", re: /\u2014/ },
+  { label: "delve", re: /\bdelv(?:e|es|ed|ing)\b/i },
+  { label: "robust", re: /\brobust(?:ly|ness)?\b/i },
+  { label: "pivotal", re: /\bpivotal\b/i },
+  { label: "transformative", re: /\btransformative\b/i },
+  { label: "cutting-edge", re: /\bcutting[- ]edge\b/i },
+  { label: "showcasing", re: /\bshowcas(?:e|es|ed|ing)\b/i },
+  { label: "underscoring", re: /\bunderscor(?:e|es|ed|ing)\b/i },
+  { label: "underscore the importance", re: /\bunderscore\s+the\s+importance\b/i },
+  { label: "tapestry", re: /\btapestry\b/i },
+  { label: "multifaceted", re: /\bmultifaceted\b/i },
+  { label: "realm of", re: /\brealm\s+of\b/i },
+  { label: "ever-changing landscape", re: /\bever[- ]changing\s+landscape\b/i },
+  { label: "it is worth noting", re: /\bit\s+is\s+worth\s+noting\b/i },
+  { label: "it is important to note", re: /\bit\s+is\s+important\s+to\s+note\b/i },
+  { label: "seamless", re: /\bseamless(?:ly)?\b/i },
+  { label: "holistic approach", re: /\bholistic\s+approach\b/i },
+  { label: "game-changer", re: /\bgame[- ]chang(?:er|ing)\b/i },
+  { label: "testament to", re: /\btestament\s+to\b/i },
+  { label: "in today's rapidly evolving", re: /\bin\s+today'?s\s+rapidly\s+evolving\b/i },
+  { label: "in conclusion, it is clear", re: /\bin\s+conclusion,\s+it\s+is\s+clear\b/i },
+  { label: "not only ... but also", re: /\bnot\s+only\b[\s\S]{1,120}\bbut\s+also\b/i },
+  { label: "canned transition (Moreover/Furthermore/Additionally/Consequently)", re: /(?:^|[.!?]\s+)(?:moreover|furthermore|additionally|consequently|in\s+summary|in\s+conclusion),/i },
+];
+
+/**
+ * Scans rewritten prose (excluding protected tokens) for em dashes, AI clichés,
+ * formulaic contrasts, and canned transition openers.
+ */
+export function detectAiStyleIssues(text: string): string[] {
+  if (!text) return [];
+  const cleaned = text.replace(/⟦[TX]\d+⟧/g, " ");
+  const found: string[] = [];
+  for (const check of AI_CLICHE_CHECKS) {
+    if (check.re.test(cleaned)) {
+      found.push(check.label);
+      if (found.length >= 8) break;
+    }
+  }
+  return Array.from(new Set(found));
+}
+
+/**
  * Parses `<<<ID>>>...<<<END_ID>>>` blocks from the LLM response.
  */
 export function parsePlagiarismBatchResponse(
   raw: string,
   expectedIds: string[]
 ): Record<string, string> {
-  const cleaned = (raw || "")
+  let cleaned = (raw || "")
     .replace(/^```(?:markdown|md|text)?\s*\n/i, "")
     .replace(/\n```\s*$/, "")
     .trim();
+
+  // Strip optional markdown bold/backtick wrappers around <<<...>>> delimiters
+  cleaned = cleaned.replace(/(?:\*\*|`|__)\s*(<<<[^>]+>>>)\s*(?:\*\*|`|__)/g, "$1");
 
   const result: Record<string, string> = {};
   for (const id of expectedIds) {
     const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const exactRe = new RegExp(
-      `<<<\\s*${escapedId}\\s*>>>\\s*([\\s\\S]*?)\\s*<<<\\s*END_${escapedId}\\s*>>>`,
+      `<<<\\s*${escapedId}\\s*>>>\\s*([\\s\\S]*?)\\s*<<<\\s*(?:END[_\\-\\s]?|/)${escapedId}\\s*>>>`,
       "i"
     );
     const match = cleaned.match(exactRe);
@@ -564,7 +687,7 @@ export function parsePlagiarismBatchResponse(
     }
     // Tolerant fallback: up to next <<< marker or end of string
     const openRe = new RegExp(
-      `<<<\\s*${escapedId}\\s*>>>\\s*([\\s\\S]*?)(?=<<<\\s*(?:END_)?[A-Z]\\d+\\s*>>>|$)`,
+      `<<<\\s*${escapedId}\\s*>>>\\s*([\\s\\S]*?)(?=<<<\\s*(?:END[_\\-\\s]?|/)?[A-Z]\\d+\\s*>>>|$)`,
       "i"
     );
     const openMatch = cleaned.match(openRe);
@@ -572,6 +695,17 @@ export function parsePlagiarismBatchResponse(
       result[id] = openMatch[1].trim();
     }
   }
+
+  // Single-block unwrapped fallback if the model returned clean prose with no tags at all
+  if (
+    expectedIds.length === 1 &&
+    Object.keys(result).length === 0 &&
+    cleaned.length > 0 &&
+    !cleaned.includes("<<<")
+  ) {
+    result[expectedIds[0]] = cleaned;
+  }
+
   return result;
 }
 
@@ -883,6 +1017,7 @@ export function auditRewrittenBlock(
       scannerRiskPct: 100,
       maxConsecutiveMatch: countPlainWords(cleanOrig),
       overlappingPhrases: [],
+      aiStyleIssues: [],
       missingTokens: [...requiredTokens],
       missingCitations: extractCitations(cleanOrig),
       numbersPreservedPct: 0,
@@ -892,6 +1027,7 @@ export function auditRewrittenBlock(
   }
 
   const sim = computeScannerSimilarity(cleanOrig, cleanNew);
+  const aiStyleIssues = detectAiStyleIssues(cleanNew);
   const missingTokens = requiredTokens.filter((tok) => !cleanNew.includes(tok));
   const origCitations = extractCitations(cleanOrig);
   const missingCitations = origCitations.filter((c) => !cleanNew.includes(c));
@@ -901,7 +1037,7 @@ export function auditRewrittenBlock(
   let preservedNums = 0;
   for (const num of origNumbers) {
     const escaped = num.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const numRe = new RegExp(`(?<![a-zA-Z0-9.])${escaped}(?![a-zA-Z0-9.])`);
+    const numRe = new RegExp(`(?<![a-zA-Z0-9.])${escaped}(?![a-zA-Z0-9]|\\.\\d)`);
     if (numRe.test(normalizedNewForNums)) preservedNums++;
   }
   const numbersPreservedPct =
@@ -914,15 +1050,18 @@ export function auditRewrittenBlock(
   const wordRatio = Math.round((newWords / origWords) * 100) / 100;
 
   if (sim.overlap4GramPct > 2) reasons.push(`4-gram overlap ${sim.overlap4GramPct}% exceeds 2%`);
-  if (sim.overlap3GramPct > 8) reasons.push(`3-gram overlap ${sim.overlap3GramPct}% exceeds 8%`);
-  if (sim.contentTrigramOverlapPct > 8) {
-    reasons.push(`Content-word trigram overlap ${sim.contentTrigramOverlapPct}% exceeds 8% (mosaic risk)`);
+  if (sim.overlap3GramPct > 10) reasons.push(`3-gram overlap ${sim.overlap3GramPct}% exceeds 10%`);
+  if (sim.contentTrigramOverlapPct > 10) {
+    reasons.push(`Content-word trigram overlap ${sim.contentTrigramOverlapPct}% exceeds 10% (mosaic risk)`);
   }
   if (sim.maxConsecutiveMatch >= 4) {
     reasons.push(`Longest consecutive match is ${sim.maxConsecutiveMatch} words (max allowed: 3)`);
   }
-  if (sim.origContentWordCount >= 12 && sim.lexicalOverlapPct > 48) {
-    reasons.push(`Lexical similarity ${sim.lexicalOverlapPct}% exceeds 48%`);
+  if (sim.origContentWordCount >= 14 && sim.lexicalOverlapPct > 55) {
+    reasons.push(`Lexical similarity ${sim.lexicalOverlapPct}% exceeds 55%`);
+  }
+  if (aiStyleIssues.length > 0) {
+    reasons.push(`Remove AI-like phrasing or em dashes: ${aiStyleIssues.slice(0, 5).join(", ")}`);
   }
   if (missingTokens.length > 0) {
     reasons.push(`Missing protected inline tokens: ${missingTokens.join(", ")}`);
@@ -933,8 +1072,8 @@ export function auditRewrittenBlock(
   if (numbersPreservedPct < 100 && origNumbers.length > 0) {
     reasons.push(`Only ${numbersPreservedPct}% of original empirical numbers preserved`);
   }
-  if (origWords >= 12 && (wordRatio < 0.55 || wordRatio > 1.75)) {
-    reasons.push(`Word ratio ${wordRatio}x outside safe range (0.55x–1.75x)`);
+  if (origWords >= 15 && (wordRatio < 0.45 || wordRatio > 1.65)) {
+    reasons.push(`Word ratio ${wordRatio}x outside safe range (0.45x-1.65x)`);
   }
 
   const passed = reasons.length === 0;
@@ -950,6 +1089,7 @@ export function auditRewrittenBlock(
     scannerRiskPct: sim.scannerRiskPct,
     maxConsecutiveMatch: sim.maxConsecutiveMatch,
     overlappingPhrases: sim.overlappingPhrases,
+    aiStyleIssues,
     missingTokens,
     missingCitations,
     numbersPreservedPct,

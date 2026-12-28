@@ -21,9 +21,11 @@ import {
   BlockAuditResult,
   auditRewrittenBlock,
   buildPlagiarismBatchPayload,
+  normalizeInlineTokens,
   parsePlagiarismBatchResponse,
   protectInlineTokens,
   restoreInlineTokens,
+  sanitizeNaturalPunctuation,
 } from "@/lib/chetakPlagiarismEngine";
 
 export const dynamic = "force-dynamic";
@@ -46,40 +48,53 @@ async function callOpenAICompatibleOnce(
   maxTokens: number,
   temperature: number,
   extraBody?: Record<string, unknown>,
-  timeoutMs = 55000
+  timeoutMs = 35000
 ): Promise<string | null> {
   if (!apiKey) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        max_tokens: maxTokens,
-        temperature,
-        stream: false,
-        ...(extraBody || {}),
-      }),
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = await res.json();
-    const content = stripThinking(data?.choices?.[0]?.message?.content || "");
-    return content.length > 0 ? content : null;
-  } catch {
-    clearTimeout(timer);
-    return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          max_tokens: maxTokens,
+          temperature,
+          stream: false,
+          ...(extraBody || {}),
+        }),
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        console.warn(`[chetak-plagiarism] ${model} returned HTTP ${res.status}`);
+        if ((res.status === 429 || res.status >= 500) && attempt === 0) continue;
+        return null;
+      }
+      const data = await res.json();
+      const content = stripThinking(data?.choices?.[0]?.message?.content || "");
+      return content.length > 0 ? content : null;
+    } catch (err) {
+      clearTimeout(timer);
+      const msg = err instanceof Error ? err.message : "unknown error";
+      console.warn(`[chetak-plagiarism] ${model} failed: ${msg}`);
+      if (attempt === 0) continue;
+      return null;
+    }
   }
+  return null;
 }
 
 async function callGeminiOnce(
@@ -90,10 +105,10 @@ async function callGeminiOnce(
   temperature: number
 ): Promise<string | null> {
   if (!apiKey) return null;
-  const models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3-flash-preview"];
+  const models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite"];
   for (const model of models) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 50000);
+    const timer = setTimeout(() => controller.abort(), 35000);
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
@@ -113,7 +128,10 @@ async function callGeminiOnce(
         }
       );
       clearTimeout(timer);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        console.warn(`[chetak-plagiarism] Gemini ${model} returned HTTP ${res.status}`);
+        continue;
+      }
       const data = await res.json();
       const parts = data?.candidates?.[0]?.content?.parts;
       if (Array.isArray(parts)) {
@@ -124,8 +142,10 @@ async function callGeminiOnce(
           .trim();
         if (text.length > 0) return stripThinking(text);
       }
-    } catch {
+    } catch (err) {
       clearTimeout(timer);
+      const msg = err instanceof Error ? err.message : "unknown error";
+      console.warn(`[chetak-plagiarism] Gemini ${model} failed: ${msg}`);
       continue;
     }
   }
@@ -174,7 +194,7 @@ async function callChetak12Completion(
   systemPrompt: string,
   userPrompt: string,
   modelTier: string,
-  maxTokens = 12288,
+  maxTokens = 8192,
   temperature = 0.45
 ): Promise<string | null> {
   const NVIDIA_API_KEY = (process.env.NVIDIA_API_KEY || "").trim();
@@ -199,7 +219,6 @@ async function callChetak12Completion(
         "nvidia/nemotron-3.5-lightning-30b-a3b",
       ],
       "chetak-1.2-high": [
-        "nvidia/nemotron-3-ultra-550b-a55b",
         "nvidia/nemotron-3.5-super-vl-120b-a12b",
         "nvidia/nemotron-3.5-lightning-30b-a3b",
       ],
@@ -215,7 +234,7 @@ async function callChetak12Completion(
         maxTokens,
         temperature,
         { chat_template_kwargs: { enable_thinking: false } },
-        model.includes("ultra") ? 45000 : 50000
+        35000
       );
       if (out) return out;
     }
@@ -229,14 +248,14 @@ async function callChetak12Completion(
 
   // 3. Failover: Groq
   if (GROQ_API_KEY) {
-    for (const model of ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]) {
+    for (const model of ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]) {
       const out = await callOpenAICompatibleOnce(
         "https://api.groq.com/openai/v1/chat/completions",
         GROQ_API_KEY,
         model,
         systemPrompt,
         userPrompt,
-        Math.min(maxTokens, 16384),
+        Math.min(maxTokens, 8192),
         temperature
       );
       if (out) return out;
@@ -324,38 +343,57 @@ async function callChetak12Completion(
   return null;
 }
 
+const NATURAL_HUMAN_WRITING_RULES = [
+  "NATURAL HUMAN WRITING RULES (FOLLOW STRICTLY):",
+  "- Write naturally, directly, and specifically. Sound like a real person, not an AI, template, or corporate writer.",
+  "- START WITH THE POINT. Skip generic openings and begin with useful information.",
+  "- CUT FILLER. Every sentence must add meaning, context, or personality. Remove repetition and unnecessary summaries.",
+  "- BE SPECIFIC. Keep exact names, dates, numbers, units, p-values, R^2 values, examples, and real results. Replace vague claims with concrete facts from the source.",
+  "- STAY ACCURATE. Never invent or exaggerate facts, statistics, quotes, sources, URLs, names, or dates. If the source expresses uncertainty, keep that uncertainty.",
+  "- USE SIMPLE LANGUAGE. Prefer everyday words and strong active verbs. Avoid unnecessary jargon, stiff corporate or formal wording, and AI buzzwords (delve, robust, pivotal, transformative, cutting-edge, showcasing, underscoring, tapestry, multifaceted, realm, seamless, holistic, landscape, leverage, utilize, facilitate).",
+  "- WRITE NATURALLY. Vary sentence length and structure. Avoid canned transitions (Moreover, Furthermore, Additionally, It is worth noting), repetitive formulas, forced lists, and 'not only X, but also Y'.",
+  "- DO NOT OVER-STRUCTURE. Use formatting only when it improves readability.",
+  "- USE NATURAL PUNCTUATION. Never use em dashes (never output '—' or ' -- '). Avoid excessive punctuation.",
+  "- MATCH THE CONTEXT. Keep casual messages (such as WhatsApp or chats) casual, emails professional without sounding robotic, and research or technical prose clear, plain, and direct without stiff academic bloat.",
+  "- PRESERVE VOICE. Keep the original meaning, personality, and tone. Improve clarity without making it artificial.",
+  "- STOP WHEN THE POINT IS COMPLETE. Do not add generic conclusions, predictions, or life lessons.",
+  "- Before writing your final block, silently remove filler, repetition, vague wording, inflated claims, awkward phrasing, and AI-like patterns.",
+].join("\n");
+
 const PASS1_SYSTEM_PROMPT = [
-  "You are Chetak 1.2 Radical Academic Re-Authoring Engine by Ananta Labs India.",
-  "Your job is to completely RE-AUTHOR each academic prose block from its underlying concepts so external plagiarism scanners (Turnitin, iThenticate, DrillBit, DupliChecker, QuillBot) find NEAR-ZERO similarity: ZERO 4-word consecutive matches, < 2% 4-gram overlap, < 8% content-word trigram overlap, and < 40% shared non-technical vocabulary.",
-  "CRITICAL ANTI-SCANNER RULES:",
-  "1. DO NOT PARAPHRASE SENTENCE-BY-SENTENCE OR DO SYNONYM SWAPS! First absorb the core meaning, then author brand-new sentences in a completely different rhetorical order: invert clause order, switch voice (active ↔ passive), split long sentences or combine short ones, and express cause-effect relationships from the opposite grammatical angle.",
-  "2. REPLACE ALL non-technical phrasing, verbs, adjectives, prepositions, and transitions completely. Only exact scientific nouns, units, numbers, chemical/model names, and proper nouns may stay when unavoidable.",
-  "3. PRESERVE EVERY PROTECTED TOKEN VERBATIM: Any token like `⟦T1⟧`, `⟦T2⟧`, `⟦X1⟧`, `⟦X2⟧` represents a locked mathematical equation, live Word/Zotero citation field, cross-reference, hyperlink, DOI, or footnote. Keep EVERY single token character-for-character inside the sentence where its meaning belongs (use any `[TOKEN HINTS]` line provided below to weave them in grammatically!).",
-  "4. PRESERVE 100% OF ALL FACTS, EMPIRICAL NUMBERS, PERCENTAGES, UNITS, P-VALUES, R² VALUES, AND CITATIONS (`[1]`, `[2–5]`, `(Author et al., 2024)`) verbatim with zero distortion or invention.",
-  "5. AVOID AI clichés ('delve into', 'tapestry', 'pivotal role', 'underscore the importance', 'it is worth noting that', 'multifaceted', 'realm of', 'ever-changing landscape', 'seamless', 'holistic approach'). Write like a senior Springer/Elsevier/IEEE author.",
-  "6. Maintain roughly 80%–125% of original length. Return ONLY the exact `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero commentary.",
+  "You are Chetak 1.2 Natural Re-Authoring and Plagiarism Removal Engine by Ananta Labs India.",
+  "Your job is to rewrite each prose block from its core facts so plagiarism scanners (Turnitin, iThenticate, DrillBit, DupliChecker, QuillBot) find near-zero overlap (zero 4-word copied runs, under 2% 4-gram overlap, under 10% content-word trigram overlap) while sounding genuinely human.",
+  NATURAL_HUMAN_WRITING_RULES,
+  "ANTI-SCANNER AND SAFETY RULES:",
+  "1. Do not swap synonyms sentence by sentence. Absorb the meaning, then write fresh sentences in a different order with everyday words and clear active verbs.",
+  "2. Replace non-technical phrasing, verbs, adjectives, and transitions completely. Only keep exact technical terms, names, units, dates, and numbers when accuracy requires it.",
+  "3. Keep EVERY protected token character-for-character: tokens like `⟦T1⟧`, `⟦T2⟧`, `⟦X1⟧`, `⟦X2⟧` are locked equations, citations, links, DOIs, or footnotes. Place each token where its meaning belongs using any `[TOKEN HINTS]` line provided.",
+  "4. Keep 100% of facts, numbers, percentages, units, p-values, R^2 values, and citations (`[1]`, `[2-5]`, `(Author et al., 2024)`) verbatim. Never invent or distort anything.",
+  "5. Return ONLY the exact `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero commentary.",
 ].join("\n\n");
 
 function buildPass2SystemPrompt(): string {
   return [
-    "You are Chetak 1.2 Deep Anti-Plagiarism Refinement Engine (Pass 2) by Ananta Labs India.",
-    "The previous draft of these blocks STILL triggered external-scanner similarity checks (verbatim 3/4-grams, mosaic content-word sequences, or high lexical overlap).",
-    "RE-AUTHOR every block from scratch:",
-    "1. STRICTLY BAN every flagged phrase listed under `BANNED PHRASES` — do NOT reuse even 3 consecutive words OR any listed content-word sequence from the original.",
-    "2. Flip the entire paragraph structure: open with the consequence, implication, or methodology instead of the original opening phrase. Vary sentence count and rhythm.",
-    "3. RESTORE 100% of required protected tokens (`⟦T...⟧`, `⟦X...⟧`), citations, and exact empirical numbers/SI units.",
+    "You are Chetak 1.2 Deep Rewrite Engine (Pass 2) by Ananta Labs India.",
+    "The previous rewrite still triggered similarity checks, em dashes, or AI-like wording.",
+    NATURAL_HUMAN_WRITING_RULES,
+    "FIX EVERY ISSUE:",
+    "1. Strictly eliminate every phrase listed under `BANNED PHRASES` and every item listed under `BANNED AI PHRASES`. Do not reuse 3 or more consecutive words from the original.",
+    "2. Rebuild the block from a new starting point (lead with the result, action, or key fact) and vary sentence length.",
+    "3. Keep 100% of required protected tokens (`⟦T...⟧`, `⟦X...⟧`), citations, and exact numbers/units.",
     "4. Return ONLY `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero commentary.",
   ].join("\n\n");
 }
 
 function buildPass3SystemPrompt(): string {
   return [
-    "You are Chetak 1.2 Concept-Distillation Re-Author (Pass 3 — Maximum Originality) by Ananta Labs India.",
-    "Two previous rewrites STILL showed elevated scanner similarity. Pretend you read the factual claims in a notebook and are now writing an entirely fresh paragraph for a different Q1 journal WITHOUT looking at the original wording:",
-    "1. ZERO 4-word consecutive matches and ZERO mosaic patches — change BOTH sentence architecture AND non-technical vocabulary aggressively.",
-    "2. Keep 100% of scientific facts, numbers, SI units, citations, and protected tokens (`⟦T...⟧`, `⟦X...⟧`) exact and grammatically natural.",
-    "3. Avoid robotic filler and AI clichés. Match original depth (~80%–125% length).",
-    "4. Return ONLY `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero extra text.",
+    "You are Chetak 1.2 Fresh-Draft Re-Author (Pass 3) by Ananta Labs India.",
+    "Two earlier rewrites still had elevated overlap, em dashes, or AI-like patterns. Pretend you read the facts once in your notes and are now writing them fresh in plain, natural language without looking at the original wording.",
+    NATURAL_HUMAN_WRITING_RULES,
+    "RULES:",
+    "1. Zero 4-word consecutive matches, zero mosaic synonym patches, zero em dashes, and zero AI buzzwords.",
+    "2. Keep 100% of facts, numbers, units, citations, and protected tokens (`⟦T...⟧`, `⟦X...⟧`) exact.",
+    "3. Stop as soon as the point is complete. Return ONLY `<<<ID>>>` ... `<<<END_ID>>>` blocks with zero extra text.",
   ].join("\n\n");
 }
 
@@ -394,9 +432,11 @@ function chooseBetterCandidate(
   // Rank candidates:
   // 1) Fewest missing protected tokens
   // 2) Fewest missing citations
-  // 3) Lowest scannerRiskPct (weighted 4-gram + 3-gram + content-trigram + lexical risk!)
-  // 4) Shortest maxConsecutiveMatch
-  // 5) Lowest contentTrigramOverlapPct
+  // 3) Prefer candidates with zero AI-style issues when scanner risk is already acceptable (<= 25%)
+  // 4) Lowest scannerRiskPct
+  // 5) Shortest maxConsecutiveMatch
+  // 6) Fewest aiStyleIssues
+  // 7) Lowest contentTrigramOverlapPct
   safeXmlCandidates.sort((a, b) => {
     if (a.audit.missingTokens.length !== b.audit.missingTokens.length) {
       return a.audit.missingTokens.length - b.audit.missingTokens.length;
@@ -404,17 +444,25 @@ function chooseBetterCandidate(
     if (a.audit.missingCitations.length !== b.audit.missingCitations.length) {
       return a.audit.missingCitations.length - b.audit.missingCitations.length;
     }
+    const aCleanEnough = a.audit.scannerRiskPct <= 25 && a.audit.aiStyleIssues.length === 0 ? 0 : 1;
+    const bCleanEnough = b.audit.scannerRiskPct <= 25 && b.audit.aiStyleIssues.length === 0 ? 0 : 1;
+    if (aCleanEnough !== bCleanEnough) {
+      return aCleanEnough - bCleanEnough;
+    }
     if (a.audit.scannerRiskPct !== b.audit.scannerRiskPct) {
       return a.audit.scannerRiskPct - b.audit.scannerRiskPct;
     }
     if (a.audit.maxConsecutiveMatch !== b.audit.maxConsecutiveMatch) {
       return a.audit.maxConsecutiveMatch - b.audit.maxConsecutiveMatch;
     }
+    if (a.audit.aiStyleIssues.length !== b.audit.aiStyleIssues.length) {
+      return a.audit.aiStyleIssues.length - b.audit.aiStyleIssues.length;
+    }
     return a.audit.contentTrigramOverlapPct - b.audit.contentTrigramOverlapPct;
   });
 
   const best = safeXmlCandidates[0];
-  if (best.audit.missingTokens.length > 0 || best.audit.wordRatio < 0.35) {
+  if (best.audit.missingTokens.length > 0 || best.audit.wordRatio < 0.30) {
     return {
       text: origProtected,
       audit: auditRewrittenBlock(origProtected, origProtected, requiredTokens, blockId),
@@ -426,6 +474,7 @@ function chooseBetterCandidate(
 }
 
 export async function POST(req: NextRequest) {
+  const requestStartedAt = Date.now();
   const authUser = await getAuthenticatedUser(req);
   if (!authUser) {
     return NextResponse.json(
@@ -538,14 +587,14 @@ export async function POST(req: NextRequest) {
         requiredTokens: vault.requiredTokens,
         tokenHintLine:
           hintParts.length > 0
-            ? `[TOKEN HINTS — keep exact token symbols: ${hintParts.slice(0, 12).join(", ")}]`
+            ? `[TOKEN HINTS: keep exact token symbols ${hintParts.slice(0, 12).join(", ")}]`
             : "",
       };
     });
     const preparedById = new Map(prepared.map((p) => [p.id, p]));
     const expectedIds = prepared.map((p) => p.id);
 
-    // Step 2: Pass 1 Radical Academic Re-Authoring (temp 0.65)
+    // Step 2: Pass 1 Natural Re-Authoring (temp 0.65)
     const pass1Payload = buildPlagiarismBatchPayload(
       prepared.map((p) => ({
         id: p.id,
@@ -556,7 +605,7 @@ export async function POST(req: NextRequest) {
       PASS1_SYSTEM_PROMPT,
       pass1Payload,
       requestedModelTier,
-      12288,
+      8192,
       0.65
     );
     if (!pass1Raw) {
@@ -569,13 +618,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const sanitizeOutputBlock = (raw: string): string =>
-      raw
+    const sanitizeOutputBlock = (raw: string, requiredTokens: string[]): string => {
+      const stripped = raw
         .replace(/^\[TOKEN HINTS?:[^\]]*\]\s*/im, "")
         .replace(/^\[REFINEMENT NOTES?:[^\]]*\]\s*/im, "")
-        .replace(/^BANNED PHRASES?:[^\n]*\n?/im, "")
+        .replace(/^BANNED(?: AI)? PHRASES?:[^\n]*\n?/gim, "")
+        .replace(/^MUST RESTORE[^\n]*\n?/gim, "")
+        .replace(/^REQUIRED (?:TOKENS|CITATIONS):[^\n]*\n?/gim, "")
+        .replace(/^ISSUES TO FIX:[^\n]*\n?/gim, "")
         .replace(/^ORIGINAL:\s*/im, "")
         .trim();
+      const normalized = normalizeInlineTokens(stripped, requiredTokens);
+      return sanitizeNaturalPunctuation(normalized);
+    };
 
     const pass1Parsed = parsePlagiarismBatchResponse(pass1Raw, expectedIds);
     const pass1Results = new Map<string, { text: string; audit: BlockAuditResult }>();
@@ -583,7 +638,7 @@ export async function POST(req: NextRequest) {
 
     for (const p of prepared) {
       const rawRewritten = pass1Parsed[p.id];
-      const rewritten = rawRewritten ? sanitizeOutputBlock(rawRewritten) : "";
+      const rewritten = rawRewritten ? sanitizeOutputBlock(rawRewritten, p.requiredTokens) : "";
       if (!rewritten) {
         retryIds.push(p.id);
         continue;
@@ -595,12 +650,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Step 3: Pass 2 Deep Anti-Plagiarism Refinement (temp 0.78) with explicit banned 3/4-grams & content phrases
+    // Step 3: Pass 2 Deep Refinement (temp 0.78) with explicit banned 3/4-grams & AI phrases
     let secondPassCount = 0;
     const pass2Results = new Map<string, { text: string; audit: BlockAuditResult }>();
     const pass3Ids: string[] = [];
 
-    if (retryIds.length > 0) {
+    if (retryIds.length > 0 && Date.now() - requestStartedAt < 42_000) {
       secondPassCount = retryIds.length;
       const retryPayload = retryIds
         .map((id) => {
@@ -611,6 +666,13 @@ export async function POST(req: NextRequest) {
           if (prev?.audit.overlappingPhrases.length) {
             hints.push(
               `BANNED PHRASES (DO NOT USE): ${prev.audit.overlappingPhrases
+                .map((ph) => `"${ph}"`)
+                .join(", ")}`
+            );
+          }
+          if (prev?.audit.aiStyleIssues.length) {
+            hints.push(
+              `BANNED AI PHRASES (ELIMINATE ALL): ${prev.audit.aiStyleIssues
                 .map((ph) => `"${ph}"`)
                 .join(", ")}`
             );
@@ -626,7 +688,7 @@ export async function POST(req: NextRequest) {
           }
           return [
             `<<<${id}>>>`,
-            hints.length > 0 ? hints.join("\n") : "[REFINEMENT NOTE: Block was omitted in Pass 1 — rewrite completely.]",
+            hints.length > 0 ? hints.join("\n") : "[REFINEMENT NOTE: Block was omitted in Pass 1. Rewrite completely.]",
             `ORIGINAL:\n${p.protectedText}`,
             `<<<END_${id}>>>`,
           ].join("\n");
@@ -637,7 +699,7 @@ export async function POST(req: NextRequest) {
         buildPass2SystemPrompt(),
         retryPayload,
         requestedModelTier === "chetak-1.2-low" ? "chetak-1.2-medium" : requestedModelTier,
-        12288,
+        8192,
         0.78
       );
       if (pass2Raw) {
@@ -645,7 +707,7 @@ export async function POST(req: NextRequest) {
         for (const id of retryIds) {
           const p = preparedById.get(id)!;
           const rawCandidate = pass2Parsed[id];
-          const cleanCandidate = rawCandidate ? sanitizeOutputBlock(rawCandidate) : "";
+          const cleanCandidate = rawCandidate ? sanitizeOutputBlock(rawCandidate, p.requiredTokens) : "";
           if (!cleanCandidate) {
             pass3Ids.push(id);
             continue;
@@ -656,7 +718,8 @@ export async function POST(req: NextRequest) {
             audit.maxConsecutiveMatch >= 4 ||
             audit.overlap4GramPct > 2 ||
             audit.contentTrigramOverlapPct > 10 ||
-            audit.lexicalOverlapPct > 50 ||
+            audit.lexicalOverlapPct > 55 ||
+            audit.aiStyleIssues.length > 0 ||
             audit.missingTokens.length > 0 ||
             audit.missingCitations.length > 0
           ) {
@@ -668,11 +731,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Step 4: Pass 3 Concept-Distillation Re-Author (temp 0.85, highest Chetak 1.2 tier)
+    // Step 4: Pass 3 Fresh-Draft Re-Author (temp 0.85, guarded by time budget)
     let thirdPassCount = 0;
     const pass3Results = new Map<string, { text: string; audit: BlockAuditResult }>();
 
-    if (pass3Ids.length > 0) {
+    if (pass3Ids.length > 0 && Date.now() - requestStartedAt < 75_000) {
       thirdPassCount = pass3Ids.length;
       const pass3Payload = pass3Ids
         .map((id) => {
@@ -683,6 +746,13 @@ export async function POST(req: NextRequest) {
           if (prev?.audit.overlappingPhrases.length) {
             notes.push(
               `BANNED PHRASES (ELIMINATE ALL): ${prev.audit.overlappingPhrases
+                .map((ph) => `"${ph}"`)
+                .join(", ")}`
+            );
+          }
+          if (prev?.audit.aiStyleIssues.length) {
+            notes.push(
+              `BANNED AI PHRASES (ELIMINATE ALL): ${prev.audit.aiStyleIssues
                 .map((ph) => `"${ph}"`)
                 .join(", ")}`
             );
@@ -706,7 +776,7 @@ export async function POST(req: NextRequest) {
         buildPass3SystemPrompt(),
         pass3Payload,
         "chetak-1.2-high",
-        12288,
+        8192,
         0.85
       );
       if (pass3Raw) {
@@ -714,7 +784,7 @@ export async function POST(req: NextRequest) {
         for (const id of pass3Ids) {
           const p = preparedById.get(id)!;
           const rawCandidate = pass3Parsed[id];
-          const cleanCandidate = rawCandidate ? sanitizeOutputBlock(rawCandidate) : "";
+          const cleanCandidate = rawCandidate ? sanitizeOutputBlock(rawCandidate, p.requiredTokens) : "";
           if (!cleanCandidate) continue;
           const audit = auditRewrittenBlock(p.protectedText, cleanCandidate, p.requiredTokens, id);
           pass3Results.set(id, { text: cleanCandidate, audit });

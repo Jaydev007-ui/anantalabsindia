@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Lock,
   RotateCcw,
+  AlertCircle,
 } from "lucide-react";
 import ChetakMarkdown from "./ChetakMarkdown";
 import { countReadableWords, WORDS_PER_PAGE } from "@/lib/chetakChunker";
@@ -44,6 +45,8 @@ interface ChetakCanvasPanelProps {
   canUseChetak12?: boolean;
   sourceDocMeta?: CanvasSourceDocMeta | null;
   plagiarismReport?: PlagiarismAuditReport | null;
+  plagiarismError?: string | null;
+  onDismissPlagiarismError?: () => void;
   canRestoreOriginal?: boolean;
   progressLabel?: string | null;
   onStopProgress?: () => void;
@@ -68,6 +71,8 @@ export default function ChetakCanvasPanel({
   canUseChetak12 = false,
   sourceDocMeta = null,
   plagiarismReport = null,
+  plagiarismError = null,
+  onDismissPlagiarismError,
   canRestoreOriginal = false,
   progressLabel = null,
   onStopProgress,
@@ -214,6 +219,39 @@ export default function ChetakCanvasPanel({
               Stop
             </button>
           )}
+        </div>
+      )}
+
+      {/* Plagiarism Error / Partial Warning Banner */}
+      {plagiarismError && (
+        <div className="shrink-0 px-3 sm:px-4 py-2 bg-rose-500/12 border-b border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-rose-200 min-w-0 flex-1">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="leading-snug">{plagiarismError}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onRemovePlagiarism && (
+              <button
+                type="button"
+                onClick={onRemovePlagiarism}
+                disabled={isBusy}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 text-[11px] font-semibold transition disabled:opacity-50"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+            )}
+            {onDismissPlagiarismError && (
+              <button
+                type="button"
+                onClick={onDismissPlagiarismError}
+                className="p-1 rounded text-rose-300 hover:text-white hover:bg-rose-500/20 transition"
+                title="Dismiss error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       )}
 
