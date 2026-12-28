@@ -233,6 +233,43 @@ async function callGeminiOnce(
   return null;
 }
 
+async function callRapidApiParaphraserOnce(
+  text: string,
+  strength: 1 | 2 | 3,
+  apiKey: string,
+  clientSignal?: AbortSignal
+): Promise<string | null> {
+  if (!apiKey || !text.trim()) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  const onAbort = () => controller.abort();
+  clientSignal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const res = await fetch(
+      "https://rewriter-paraphraser-text-changer-multi-language.p.rapidapi.com/rewrite",
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "x-rapidapi-key": apiKey,
+          "x-rapidapi-host": "rewriter-paraphraser-text-changer-multi-language.p.rapidapi.com",
+        },
+        body: JSON.stringify({ language: "en", strength, text }),
+      }
+    );
+    clearTimeout(timer);
+    clientSignal?.removeEventListener("abort", onAbort);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { rewrite?: string };
+    return typeof data?.rewrite === "string" && data.rewrite.trim() ? data.rewrite.trim() : null;
+  } catch {
+    clearTimeout(timer);
+    clientSignal?.removeEventListener("abort", onAbort);
+    return null;
+  }
+}
+
 async function callAnthropicOnce(
   apiKey: string,
   systemPrompt: string,
@@ -670,6 +707,15 @@ export async function POST(req: NextRequest) {
       typeof body?.model_tier === "string" && body.model_tier.startsWith("chetak-1.2")
         ? body.model_tier
         : "chetak-1.2-medium";
+    const rawStrength = Number(body?.strength);
+    const rewriteStrength: 1 | 2 | 3 = rawStrength === 1 ? 1 : rawStrength === 2 ? 2 : 3;
+    const pass1Temperature = rewriteStrength === 1 ? 0.60 : rewriteStrength === 2 ? 0.78 : 0.90;
+    const strengthInstruction =
+      rewriteStrength === 1
+        ? "\n\nREWRITE STRENGTH 1 (LIGHT POLISH): Keep phrasing close to the original flow while fixing clarity and awkward repetition."
+        : rewriteStrength === 2
+        ? "\n\nREWRITE STRENGTH 2 (BALANCED REWRITE): Restructure sentences moderately with fresh everyday verbs while keeping the original argument order."
+        : "\n\nREWRITE STRENGTH 3 (DEEP RE-AUTHOR): Rebuild sentences completely from their underlying facts with new structure and varied sentence lengths.";
     const { sources: referenceSources, warnings: sourceWarnings } = parseReferenceSources(
       body?.sources
     );
@@ -929,15 +975,30 @@ export async function POST(req: NextRequest) {
       }))
     );
     const requestDeadlineMs = requestStartedAt + 140_000;
-    const pass1Raw = await callChetak12Completion(
-      PASS1_SYSTEM_PROMPT,
+    let pass1Raw = await callChetak12Completion(
+      PASS1_SYSTEM_PROMPT + strengthInstruction,
       pass1Payload,
       requestedModelTier,
       8192,
-      0.90,
+      pass1Temperature,
       requestDeadlineMs,
       req.signal
     );
+
+    // Optional opt-in fallback inspired by biswadeep-roy/plagarism-remover (MIT):
+    // runs ONLY when RAPIDAPI_REWRITER_KEY is explicitly configured and all primary LLMs failed.
+    if (!pass1Raw && process.env.RAPIDAPI_REWRITER_KEY?.trim() && !req.signal.aborted) {
+      const rapidKey = process.env.RAPIDAPI_REWRITER_KEY.trim();
+      const rapidRebuilt: string[] = [];
+      for (const p of prepared) {
+        if (req.signal.aborted || Date.now() >= requestDeadlineMs - 2000) break;
+        const r = await callRapidApiParaphraserOnce(p.protectedText, rewriteStrength, rapidKey, req.signal);
+        if (r) rapidRebuilt.push(`<<<${p.id}>>>\n${r}\n<<<END_${p.id}>>>`);
+      }
+      if (rapidRebuilt.length > 0) {
+        pass1Raw = rapidRebuilt.join("\n\n");
+      }
+    }
     if (!pass1Raw) {
       if (creditReserved) {
         await refundUsageCredit(accountKey, usageWindowKey).catch(() => undefined);

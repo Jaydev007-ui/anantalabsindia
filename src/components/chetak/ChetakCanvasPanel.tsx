@@ -76,6 +76,8 @@ interface ChetakCanvasPanelProps {
   onExport: (title: string, content: string, fmt: ExportFmt) => void;
   onHumanizeCanvas: () => void;
   onRemovePlagiarism?: () => void;
+  rewriteStrength?: 1 | 2 | 3;
+  onChangeRewriteStrength?: (strength: 1 | 2 | 3) => void;
   onRestoreOriginal?: () => void;
   onUploadToCanvas?: (file: File) => void;
   onUploadForPlagiarism?: (file: File) => void;
@@ -111,6 +113,8 @@ export default function ChetakCanvasPanel({
   onExport,
   onHumanizeCanvas,
   onRemovePlagiarism,
+  rewriteStrength = 3,
+  onChangeRewriteStrength,
   onRestoreOriginal,
   onUploadToCanvas,
   onUploadForPlagiarism,
@@ -814,25 +818,43 @@ export default function ChetakCanvasPanel({
           )}
 
           {onRemovePlagiarism && (
-            <button
-              type="button"
-              onClick={onRemovePlagiarism}
-              disabled={isBusy || !content.trim()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 text-emerald-200 text-xs font-semibold transition disabled:opacity-50"
-              title="Chetak 1.2 Plagiarism Remover — deeply rewrites prose while keeping 100% of diagrams, figures, tables, equations, and references untouched"
-            >
-              {isRemovingPlagiarism ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : canUseChetak12 ? (
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-300" />
+            <div className="inline-flex items-center gap-1">
+              {onChangeRewriteStrength && (
+                <select
+                  value={rewriteStrength}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    onChangeRewriteStrength(v === 1 ? 1 : v === 2 ? 2 : 3);
+                  }}
+                  disabled={isBusy}
+                  title="Rewrite intensity (1 = Light Polish, 2 = Balanced, 3 = Deep Re-Author)"
+                  className="px-1.5 py-1 rounded-lg bg-slate-900 border border-emerald-500/35 text-[11px] text-emerald-200 focus:outline-none disabled:opacity-50"
+                >
+                  <option value={1}>Light</option>
+                  <option value={2}>Balanced</option>
+                  <option value={3}>Deep</option>
+                </select>
               )}
-              <span>{isRemovingPlagiarism ? "Cleaning…" : "Remove Plagiarism"}</span>
-              <span className="px-1 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[9px] font-mono leading-none text-emerald-300">
-                1.2
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={onRemovePlagiarism}
+                disabled={isBusy || !content.trim()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 text-emerald-200 text-xs font-semibold transition disabled:opacity-50"
+                title="Chetak 1.2 Plagiarism Remover — deeply rewrites prose while keeping 100% of diagrams, figures, tables, equations, and references untouched"
+              >
+                {isRemovingPlagiarism ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : canUseChetak12 ? (
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-300" />
+                )}
+                <span>{isRemovingPlagiarism ? "Cleaning…" : "Remove Plagiarism"}</span>
+                <span className="px-1 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[9px] font-mono leading-none text-emerald-300">
+                  1.2
+                </span>
+              </button>
+            </div>
           )}
 
           <button

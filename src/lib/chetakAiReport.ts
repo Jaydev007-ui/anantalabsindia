@@ -415,6 +415,20 @@ export function analyzeDocumentAiAndPlagiarism(
 /**
  * Blends a forensic LLM AI % estimate (50/50) with the deterministic report.
  */
+function normalizeSignalKey(raw: string): string {
+  const s = raw.toLowerCase().trim();
+  if (s.includes("comma list")) return "comma_list";
+  if (s.includes("uniform sentence") || s.includes("sentence rhythm") || s.includes("repetitive sentence")) {
+    return "uniform_rhythm";
+  }
+  if (s.includes("citation-heavy") || s.includes("citation heavy")) {
+    return "ignore_citation_tone";
+  }
+  if (s.includes("personal voice")) return "lack_personal_voice";
+  if (s.includes("robotic")) return "robotic_template";
+  return s.replace(/\s+/g, " ");
+}
+
 export function blendLlmAiAssessment(
   base: ChetakVerificationReport,
   llm: { aiPct: number; signals?: string[]; summary?: string }
@@ -424,14 +438,23 @@ export function blendLlmAiAssessment(
 
   const blendedAi = round1(base.aiContentPct * 0.5 + safeLlmPct * 0.5);
   const blendedHuman = round1(100 - blendedAi);
-  const mergedSignals = Array.from(
-    new Set([
-      ...base.detectedAiSignals,
-      ...(Array.isArray(llm.signals)
-        ? llm.signals.map((s) => String(s || "").trim()).filter(Boolean)
-        : []),
-    ])
-  ).slice(0, 12);
+  const seenKeys = new Set<string>();
+  const mergedSignals: string[] = [];
+  const rawList = [
+    ...base.detectedAiSignals,
+    ...(Array.isArray(llm.signals)
+      ? llm.signals.map((s) => String(s || "").trim()).filter(Boolean)
+      : []),
+  ];
+  for (const sig of rawList) {
+    const key = normalizeSignalKey(sig);
+    // Do not penalize legitimate citation density in academic/review papers
+    if (key === "ignore_citation_tone") continue;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    mergedSignals.push(sig);
+    if (mergedSignals.length >= 10) break;
+  }
   const cleanSummary =
     typeof llm.summary === "string" && llm.summary.trim().length > 0
       ? llm.summary.replace(/\u2014/g, ", ").trim()

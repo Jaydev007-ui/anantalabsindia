@@ -10,6 +10,7 @@ import {
   PlagiarismChecker,
 } from "@/lib/chetakPlagiarismEngine";
 import { runOriginalityAnalysis } from "@/lib/originality/engine";
+import { discoverOpenSourcesForDocument } from "@/lib/originality/openWebDiscovery";
 import type { SourceDocument } from "@/lib/originality/types";
 
 export const dynamic = "force-dynamic";
@@ -136,6 +137,7 @@ async function runGeminiForensicAiCheck(
     "You are an objective AI-writing forensic reviewer.",
     "Evaluate how likely the provided text was generated or heavily rewritten by an AI model (0 = completely human, 100 = clearly AI-generated).",
     "Look closely at: stacked inline comma lists (A, B, C, and D), uniform sentence length / low burstiness, lack of personal voice, repetitive keywords, robotic summary templates, AI buzzwords, and em dashes.",
+    "IMPORTANT: Do NOT penalize normal academic citations ([1], [2-5], (Author, 2024)) or required domain terminology in research/review papers as AI signals.",
     "Return ONLY valid JSON with no markdown fences and no extra text:",
     '{"ai_pct": <number 0-100>, "signals": ["short phrase", ...], "summary": "2 plain direct sentences with no em dashes"}',
   ].join("\n");
@@ -263,7 +265,7 @@ export async function POST(req: NextRequest) {
         })
       : null;
 
-    const sourceDocs: SourceDocument[] = Object.entries(sources).map(([name, text], idx) => ({
+    const userSourceDocs: SourceDocument[] = Object.entries(sources).map(([name, text], idx) => ({
       id: `user_src_${idx + 1}`,
       title: name,
       sourceType: "user_text",
@@ -271,36 +273,66 @@ export async function POST(req: NextRequest) {
       text,
     }));
 
-    const [llmEval, plagCheck, originalityReport] = await Promise.all([
+    const shouldAutoDiscoverOpen =
+      mode === "standalone_check" && body?.searchOpenRepos !== false && proseText.trim().length >= 80;
+
+    const [llmEval, discoveryRes] = await Promise.all([
       runGeminiForensicAiCheck(proseSample),
-      checker
-        ? hasSources
-          ? checker.check(proseText, sources)
-          : checker.checkInternal(proseText)
+      shouldAutoDiscoverOpen
+        ? discoverOpenSourcesForDocument(proseText, {
+            maxQueries: 6,
+            timeBudgetMs: 9000,
+            excludeQuotes: true,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const discoveredDocs = discoveryRes?.sources ?? [];
+    const allSourceDocs: SourceDocument[] = [...userSourceDocs, ...discoveredDocs];
+    const mergedSourcesRecord: Record<string, string> = { ...sources };
+    for (const d of discoveredDocs) {
+      if (!mergedSourcesRecord[d.title]) mergedSourcesRecord[d.title] = d.text;
+    }
+    const hasAnySources = allSourceDocs.length > 0;
+    const shouldRunCheckerNow = !plagiarismReport && (mode === "standalone_check" || hasAnySources);
+    const activeChecker = shouldRunCheckerNow
+      ? new PlagiarismChecker({
+          n: 5,
+          exact: 0.4,
+          meaning: 0.88,
+          embed: embedSentencesWithGemini,
+        })
+      : null;
+
+    const [plagCheck, originalityReport] = await Promise.all([
+      activeChecker
+        ? hasAnySources
+          ? activeChecker.check(proseText, mergedSourcesRecord)
+          : activeChecker.checkInternal(proseText)
         : Promise.resolve(null),
       runOriginalityAnalysis({
         title,
         documentText: content,
-        sources: sourceDocs,
-        extraWarnings: sourceWarnings,
+        sources: allSourceDocs,
+        extraWarnings: [...sourceWarnings, ...(discoveryRes?.warnings ?? [])],
         config: {
-          embedder: hasSources ? embedSentencesWithGemini : undefined,
+          embedder: hasAnySources ? embedSentencesWithGemini : undefined,
         },
       }),
     ]);
 
     if (plagCheck) {
       const methodLabel = plagCheck.meaning_check
-        ? "Exact 5-gram + Multilingual Meaning Check"
-        : "Exact 5-gram Check";
-      const scopeLabel = hasSources
-        ? `${methodLabel} against ${Object.keys(sources).length} supplied reference source(s). External web databases were not queried.`
-        : `${methodLabel} for internal document repetition (add Reference Sources in Canvas to compare external papers).`;
+        ? "Exact 5-gram + Bridged 5-shingle + Meaning Check"
+        : "Exact 5-gram + Bridged 5-shingle Check";
+      const scopeLabel = hasAnySources
+        ? `${methodLabel} across ${userSourceDocs.length} user source(s) and ${discoveredDocs.length} open academic/public source(s) (OpenAlex, Europe PMC, Crossref, Wikipedia; ${discoveryRes?.queriesExecuted ?? 0}/${discoveryRes?.queriesPlanned ?? 0} segment queries). Turnitin/iThenticate proprietary databases are not queried.`
+        : `${methodLabel} for internal document repetition (add Reference Sources in Canvas to compare additional papers).`;
       report = applyPlagiarismCheckResult(
         report,
         plagCheck,
         scopeLabel,
-        hasSources ? sources : undefined
+        hasAnySources ? mergedSourcesRecord : undefined
       );
     }
 

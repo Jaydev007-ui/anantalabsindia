@@ -293,6 +293,7 @@ export default function ChetakChatInterface() {
   const [canvasPlagiarismReport, setCanvasPlagiarismReport] = useState<PlagiarismAuditReport | null>(null);
   const [canvasVerificationReport, setCanvasVerificationReport] = useState<ChetakVerificationReport | null>(null);
   const [canvasOriginalityReport, setCanvasOriginalityReport] = useState<OriginalityReport | null>(null);
+  const [rewriteStrength, setRewriteStrength] = useState<1 | 2 | 3>(3);
   const [canvasPrePlagiarismSnapshot, setCanvasPrePlagiarismSnapshot] = useState<string | null>(null);
   const [canvasPlagiarismError, setCanvasPlagiarismError] = useState<string | null>(null);
   const logoDataUriCacheRef = useRef<Record<string, string | null>>({});
@@ -1428,6 +1429,7 @@ export default function ChetakChatInterface() {
                 totalBatches: batches.length,
                 jobToken: b > 0 ? plagiarismJobToken : undefined,
                 model_tier: effectivePlagTier,
+                strength: rewriteStrength,
                 tokenHints: batchTokenHints,
                 sources: hasActiveSources ? activeSourcesMap : undefined,
               }),
@@ -1765,10 +1767,14 @@ export default function ChetakChatInterface() {
       loadLogoDataUri("/ananta-logo.jpg"),
     ]);
 
-    const html = buildChetakVerificationReportHtml(activeReport, {
-      chetakLogoDataUri,
-      anantaLogoDataUri,
-    });
+    const html = buildChetakVerificationReportHtml(
+      activeReport,
+      {
+        chetakLogoDataUri,
+        anantaLogoDataUri,
+      },
+      canvasOriginalityReport
+    );
 
     const safeName =
       (activeReport.title || "Manuscript")
@@ -4462,6 +4468,8 @@ export default function ChetakChatInterface() {
           handleUploadToCanvas(file, { autoRemovePlagiarism: true })
         }
         onRemovePlagiarism={() => handleRemovePlagiarismOnCanvas()}
+        rewriteStrength={rewriteStrength}
+        onChangeRewriteStrength={setRewriteStrength}
         onRestoreOriginal={() => {
           if (canvasPrePlagiarismSnapshot !== null) {
             setCanvasContent(canvasPrePlagiarismSnapshot);

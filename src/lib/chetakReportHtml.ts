@@ -2,6 +2,7 @@
 // Pure TypeScript, browser-safe, XSS-escaped, print-to-PDF ready.
 
 import { ChetakVerificationReport } from "./chetakAiReport";
+import type { OriginalityReport } from "./originality/types";
 
 function escHtml(raw: string): string {
   return String(raw || "")
@@ -39,7 +40,8 @@ export function buildChetakVerificationReportHtml(
   assets?: {
     chetakLogoDataUri?: string | null;
     anantaLogoDataUri?: string | null;
-  }
+  },
+  originalityReport?: OriginalityReport | null
 ): string {
   const chetakLogoSrc = assets?.chetakLogoDataUri || "/chetak-logo.png";
   const anantaLogoSrc = assets?.anantaLogoDataUri || "/ananta-logo.jpg";
@@ -517,6 +519,42 @@ export function buildChetakVerificationReportHtml(
       <h2 class="section-title">Plagiarism &amp; Similarity Findings (Separate Report)</h2>
       <p style="font-size:12px;color:#475569;margin:0 0 10px;"><b>Comparison Scope:</b> ${escHtml(report.plagiarismScope)}</p>
       ${
+        originalityReport
+          ? `<div class="stats-grid" style="grid-template-columns:repeat(6,1fr);margin-bottom:12px;">
+              <div class="stat-tile"><div class="stat-num">${originalityReport.scores.overallSimilarityPct}%</div><div class="stat-lbl">Overall (Dedup)</div></div>
+              <div class="stat-tile"><div class="stat-num">${originalityReport.scores.exactMatchPct}%</div><div class="stat-lbl">Exact Match</div></div>
+              <div class="stat-tile"><div class="stat-num">${originalityReport.scores.fuzzyMatchPct}%</div><div class="stat-lbl">Fuzzy Match</div></div>
+              <div class="stat-tile"><div class="stat-num">${originalityReport.scores.semanticSimilarityPct}%</div><div class="stat-lbl">Semantic</div></div>
+              <div class="stat-tile"><div class="stat-num">${originalityReport.scores.citationCoveragePct}%</div><div class="stat-lbl">Citations</div></div>
+              <div class="stat-tile"><div class="stat-num">${originalityReport.scores.sourceAttributionCoveragePct}%</div><div class="stat-lbl">Attribution</div></div>
+            </div>
+            ${
+              originalityReport.sources.length > 0
+                ? `<table style="margin-bottom:12px;">
+                    <thead><tr><th>#</th><th>Matched Academic / Public Source</th><th>Type</th><th>DOI / Link</th><th style="text-align:right;">Matches</th></tr></thead>
+                    <tbody>${originalityReport.sources
+                      .slice(0, 20)
+                      .map(
+                        (s, i) => `<tr>
+                          <td style="width:36px;color:#64748b;font-weight:600;">[${i + 1}]</td>
+                          <td><b>${escHtml(s.sourceTitle)}</b>${s.sourceAuthor ? `<br/><span style="font-size:10px;color:#64748b;">${escHtml(s.sourceAuthor)}${s.year ? ` (${s.year})` : ""}</span>` : ""}</td>
+                          <td style="width:82px;font-size:10px;text-transform:uppercase;">${escHtml(s.sourceType || "source")}</td>
+                          <td style="width:155px;font-size:10px;word-break:break-all;">${s.sourceUrl ? `<a href="${escHtml(s.sourceUrl)}" style="color:#0369a1;">${escHtml(s.doi || s.sourceUrl.slice(0, 38))}</a>` : escHtml(s.doi || "—")}</td>
+                          <td style="width:74px;text-align:right;font-weight:700;">${s.matchCount} (${Math.round(s.maxSimilarity * 100)}%)</td>
+                        </tr>`
+                      )
+                      .join("")}</tbody>
+                  </table>`
+                : ""
+            }
+            ${
+              originalityReport.warnings.length > 0
+                ? `<p style="font-size:11px;color:#b45309;margin:0 0 10px;"><b>Coverage notes:</b> ${originalityReport.warnings.map((w) => escHtml(w)).join(" • ")}</p>`
+                : ""
+            }`
+          : ""
+      }
+      ${
         report.matchedPassages.length > 0
           ? `<table>
               <thead><tr><th>#</th><th>Matched Sentence</th><th style="text-align:center;">Type</th><th>Source</th><th style="text-align:right;">Score</th></tr></thead>
@@ -526,6 +564,11 @@ export function buildChetakVerificationReportHtml(
       }
 
       <h2 class="section-title">Sentence-by-Sentence AI Signal Map</h2>
+      ${
+        report.sentenceBreakdown.length < report.documentStats.totalSentences
+          ? `<p style="font-size:11px;color:#64748b;margin:0 0 8px;">Showing first <b>${report.sentenceBreakdown.length}</b> of <b>${report.documentStats.totalSentences}</b> eligible sentences for print readability.</p>`
+          : ""
+      }
       <div class="legend">
         <span><i class="dot" style="background:#dcfce7;border:1px solid #86efac;"></i>Likely Human (&lt;30%)</span>
         <span><i class="dot" style="background:#fef9c3;border:1px solid #fde047;"></i>Mixed Signals (30–59%)</span>

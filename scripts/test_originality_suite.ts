@@ -53,7 +53,20 @@ import {
   isSafePublicUrl,
 } from "@/lib/originality/sourceIngestion";
 import { buildChetakVerificationReportHtml } from "@/lib/chetakReportHtml";
-import { analyzeDocumentAiAndPlagiarism } from "@/lib/chetakAiReport";
+import { analyzeDocumentAiAndPlagiarism, blendLlmAiAssessment } from "@/lib/chetakAiReport";
+import {
+  buildDocIndex,
+  findSourceRuns,
+  planSegments,
+  resolveSpans,
+  spreadOrder,
+  tokenizeDocument,
+  tokenizeSource,
+} from "@/lib/originality/turnitinMatcher";
+import {
+  createOpenDiscoveryProvider,
+  discoverOpenSourcesForDocument,
+} from "@/lib/originality/openWebDiscovery";
 import type { SourceDocument } from "@/lib/originality/types";
 
 interface TestResult {
@@ -456,6 +469,121 @@ await test("PARSE-PERF", "parseDocumentBlocks handles 270KB document quickly", (
   const ms = Math.round(performance.now() - t0);
   assert.equal(parsed.stats.prose, 450);
   assert.ok(ms < 50, `parseDocumentBlocks took ${ms}ms`);
+});
+
+await test("TURNITIN-1", "5-shingle diagonal matcher bridges 1-2 edited words inside copied run", () => {
+  const srcText = "Functionally graded titanium hydroxyapatite composite scaffolds exhibit improved mechanical strength and bone ingrowth across multiple sintering temperatures.";
+  const docText = "Functionally graded titanium hydroxyapatite composite scaffolds display improved mechanical strength and bone ingrowth across multiple sintering temperatures.";
+  const doc = tokenizeDocument(docText, { excludeQuotes: false });
+  const idx = buildDocIndex(doc);
+  const runs = findSourceRuns(doc, idx, tokenizeSource(srcText, doc), { minRun: 7, maxGap: 2 });
+  assert.equal(runs.length, 1);
+  assert.ok(runs[0].end - runs[0].start >= 16, `Expected bridged run >=16 words, got ${runs[0].end - runs[0].start}`);
+});
+
+await test("TURNITIN-2", "resolveSpans assigns each word to the primary source with largest coverage", () => {
+  const docText = "Functionally graded titanium hydroxyapatite composite scaffolds improve bone integration across multiple sintering temperatures during mechanical testing.";
+  const doc = tokenizeDocument(docText, { excludeQuotes: false });
+  const idx = buildDocIndex(doc);
+  const fullSrc = docText;
+  const partialSrc = "Functionally graded titanium hydroxyapatite composite scaffolds improve bone integration.";
+  const resolved = resolveSpans(doc, [
+    { key: "mirror", title: "Partial Mirror", runs: findSourceRuns(doc, idx, tokenizeSource(partialSrc, doc)) },
+    { key: "primary", title: "Primary Full Paper", runs: findSourceRuns(doc, idx, tokenizeSource(fullSrc, doc)) },
+  ]);
+  assert.equal(resolved.sources.length, 1);
+  assert.equal(resolved.sources[0].key, "primary");
+  assert.equal(resolved.stats.overallPercent, 100);
+});
+
+await test("TURNITIN-3", "van der Corput spreadOrder distributes queries evenly across manuscript segments", () => {
+  const text = Array.from({ length: 12 }, (_, i) => `Section ${i} experimental investigation explores distinct composite microstructure characterization number ${i}.`).join(" ");
+  const doc = tokenizeDocument(text, { excludeQuotes: true });
+  const segs = planSegments(doc, { segmentWords: 20, queryWords: 6 });
+  const order = spreadOrder(segs.length);
+  assert.equal(order.length, segs.length);
+  assert.equal(new Set(order).size, segs.length);
+});
+
+await test("DISC-1", "openWebDiscovery circuit-breaks blocked engine and reports warning instead of silent 0%", async () => {
+  let blockedCalls = 0;
+  const provider = createOpenDiscoveryProvider({
+    failureLimit: 2,
+    engines: [
+      {
+        name: "MockBlocked",
+        gapMs: 0,
+        run: async () => {
+          blockedCalls++;
+          return { sources: [], blocked: true, message: "HTTP 429 rate limit" };
+        },
+      },
+      {
+        name: "MockGood",
+        gapMs: 0,
+        run: async () => ({
+          sources: [
+            {
+              id: "mock:1",
+              title: "Mock FGM Study",
+              sourceType: "openalex",
+              retrievedAt: new Date().toISOString(),
+              text: "Functionally graded titanium hydroxyapatite composite scaffolds improve mechanical strength across sintering temperatures.",
+            },
+          ],
+        }),
+      },
+    ],
+  });
+  const docText = Array.from({ length: 4 }, (_, i) =>
+    `Segment ${i}: Functionally graded titanium hydroxyapatite composite scaffolds improve mechanical strength across sintering temperatures. ` +
+    `Additional characterization evaluates corrosion resistance and fatigue durability across biomedical loading cycles in orthopedic devices ${i}. ` +
+    `Further measurements verify pore connectivity and fluid permeability throughout graded ceramic layers under physiological saline conditions.`
+  ).join(" ");
+  const res = await discoverOpenSourcesForDocument(docText, { maxQueries: 4, provider });
+  assert.equal(blockedCalls, 2, "Circuit breaker should stop calling blocked engine after failureLimit=2");
+  assert.ok(res.warnings.some((w) => w.includes("MockBlocked")));
+  assert.ok(res.resolved.stats.matchedWords >= 7);
+});
+
+await test("DOCX-SUP", "Word superscript/subscript runs convert to readable Unicode ((z/h)ⁿ, H₂O)", () => {
+  const xml = `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Volume fraction follows (z/h)</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>n</w:t></w:r><w:r><w:t> inside aqueous H</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r><w:r><w:t>O media during testing.</w:t></w:r></w:p></w:body></w:document>`;
+  const ext = extractDocxStructureFromXml({ documentXml: xml });
+  assert.ok(ext.text.includes("(z/h)ⁿ"), `Expected (z/h)ⁿ in "${ext.text}"`);
+  assert.ok(ext.text.includes("H₂O"), `Expected H₂O in "${ext.text}"`);
+});
+
+await test("REPORT-1", "Deduplicates AI signals, drops citation-heavy false positive, and embeds 5-layer table in HTML report", async () => {
+  const base = analyzeDocumentAiAndPlagiarism({
+    title: "Biomedical FGM",
+    content: "Biomedical devices adjust composition, porosity, and microstructure. Engineers balance load transfer, fracture resistance, and integration.",
+  });
+  const blended = blendLlmAiAssessment(base, {
+    aiPct: 40,
+    signals: ["stacked inline comma lists", "excessive citation-heavy academic tone"],
+    summary: "Short direct summary.",
+  });
+  assert.equal(blended.detectedAiSignals.filter((s) => s.toLowerCase().includes("comma list")).length, 1);
+  assert.equal(blended.detectedAiSignals.some((s) => s.toLowerCase().includes("citation-heavy")), false);
+
+  const origRep = await runOriginalityAnalysis({
+    title: "Biomedical FGM",
+    documentText: "Biomedical devices adjust composition, porosity, and microstructure.",
+    sources: [
+      {
+        id: "oa:1",
+        title: "OpenAlex FGM Paper",
+        sourceType: "openalex",
+        doi: "10.1000/oa.1",
+        url: "https://doi.org/10.1000/oa.1",
+        retrievedAt: new Date().toISOString(),
+        text: "Biomedical devices adjust composition, porosity, and microstructure.",
+      },
+    ],
+  });
+  const html = buildChetakVerificationReportHtml(blended, undefined, origRep);
+  assert.ok(html.includes("Overall (Dedup)"));
+  assert.ok(html.includes("OpenAlex FGM Paper"));
 });
 
 const passed = results.filter((r) => r.passed).length;

@@ -10,6 +10,14 @@ import {
   segmentSentencesWithOffsets,
   tokenizeWordsWithOffsets,
 } from "./textNormalizer";
+import {
+  MAX_BRIDGE_GAP,
+  MIN_RUN_WORDS,
+  buildDocIndex,
+  findSourceRuns,
+  tokenizeDocument,
+  tokenizeSource,
+} from "./turnitinMatcher";
 import type { SourceDocument, SourceMatch, TextSpan } from "./types";
 
 interface IndexedSource {
@@ -242,6 +250,52 @@ export function runLayer1ExactMatching(
       }
 
       if (bestMatch) matches.push(bestMatch);
+    }
+
+    // 2b. Bridged 5-shingle diagonal run matching (catches 1-2 word mosaic edits inside 7+ word copied runs)
+    const cleanForBridge = sources.filter((s) => s.text && s.text.trim().length > 0);
+    if (cleanForBridge.length > 0) {
+      const tokDoc = tokenizeDocument(documentText, { excludeQuotes: false });
+      const tokIndex = buildDocIndex(tokDoc);
+      for (const srcDoc of cleanForBridge) {
+        const srcIds = tokenizeSource(srcDoc.text, tokDoc);
+        const runs = findSourceRuns(tokDoc, tokIndex, srcIds, {
+          minRun: MIN_RUN_WORDS,
+          maxGap: MAX_BRIDGE_GAP,
+        });
+        for (const run of runs) {
+          const start = tokDoc.starts[run.start];
+          const end = tokDoc.ends[run.end - 1];
+          if (isSpanExcluded(start, end, excludedSpans)) continue;
+          const runLen = Math.max(1, end - start);
+          const alreadyCovered = matches.some((m) => {
+            const lo = Math.max(start, m.startOffset);
+            const hi = Math.min(end, m.endOffset);
+            return hi > lo && (hi - lo) / runLen >= 0.55;
+          });
+          if (alreadyCovered) continue;
+          const excerpt = documentText.slice(start, end);
+          if (suppressCommon && run.end - run.start <= 8 && commonPhraseCoverage(excerpt) >= 0.75) {
+            continue;
+          }
+          matches.push({
+            sourceId: srcDoc.id,
+            sourceTitle: srcDoc.title,
+            sourceAuthor: srcDoc.author,
+            sourceUrl: srcDoc.url,
+            doi: srcDoc.doi,
+            matchedText: excerpt,
+            originalText: excerpt,
+            matchType: "exact",
+            similarityScore: Math.round(Math.min(1, 0.72 + ((run.end - run.start) / 60)) * 1000) / 1000,
+            startOffset: start,
+            endOffset: end,
+            attributionStatus: "uncertain",
+            explanation: `Bridged 5-shingle matching run (${run.end - run.start} words; tolerates up to ${MAX_BRIDGE_GAP} edited words).`,
+            layer: 1,
+          });
+        }
+      }
     }
   }
 

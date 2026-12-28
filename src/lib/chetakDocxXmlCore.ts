@@ -304,6 +304,34 @@ interface InlineVaultedParagraph {
   primaryRPrXml: string;
 }
 
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+  "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+  "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
+  "n": "ⁿ", "m": "ᵐ", "i": "ⁱ", "x": "ˣ", "y": "ʸ",
+};
+const SUBSCRIPT_MAP: Record<string, string> = {
+  "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
+  "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+  "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+  "a": "ₐ", "e": "ₑ", "h": "ₕ", "i": "ᵢ", "j": "ⱼ",
+  "k": "ₖ", "l": "ₗ", "m": "ₘ", "n": "ₙ", "o": "ₒ",
+  "p": "ₚ", "r": "ᵣ", "s": "ₛ", "t": "ₜ", "u": "ᵤ", "v": "ᵥ", "x": "ₓ",
+};
+
+function applyVerticalAlignUnicode(text: string, runXml: string): string {
+  if (!text) return text;
+  if (/<w:vertAlign\s+w:val="superscript"\s*\/>/.test(runXml)) {
+    const mapped = [...text].map((ch) => SUPERSCRIPT_MAP[ch] ?? ch).join("");
+    return mapped !== text ? mapped : `^${text}`;
+  }
+  if (/<w:vertAlign\s+w:val="subscript"\s*\/>/.test(runXml)) {
+    const mapped = [...text].map((ch) => SUBSCRIPT_MAP[ch] ?? ch).join("");
+    return mapped !== text ? mapped : `_${text}`;
+  }
+  return text;
+}
+
 function extractParagraphWithInlineVault(pXml: string): InlineVaultedParagraph {
   const openGt = findTagEnd(pXml, 0);
   if (openGt === -1 || pXml.slice(0, openGt + 1).trimEnd().endsWith("/>")) {
@@ -484,7 +512,7 @@ function extractParagraphWithInlineVault(pXml: string): InlineVaultedParagraph {
         continue;
       }
 
-      const t = extractPlainFromXml(el.xml);
+      const t = applyVerticalAlignUnicode(extractPlainFromXml(el.xml), el.xml);
       textParts.push(t);
       displayParts.push(t);
       idx++;
