@@ -281,7 +281,7 @@ export async function POST(req: NextRequest) {
       shouldAutoDiscoverOpen
         ? discoverOpenSourcesForDocument(proseText, {
             maxQueries: 6,
-            timeBudgetMs: 9000,
+            timeBudgetMs: 20000,
             excludeQuotes: true,
           })
         : Promise.resolve(null),

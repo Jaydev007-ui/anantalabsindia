@@ -79,7 +79,7 @@ async function openAlexQuery(query: string, signal?: AbortSignal) {
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=3&select=id,doi,title,publication_year,authorships,abstract_inverted_index,primary_location`;
   const res = await fetch(url, {
     headers: { "User-Agent": BOT_UA, Accept: "application/json" },
-    signal: combineSignal(signal, 6000),
+    signal: combineSignal(signal, 5000),
   });
   if (res.status === 429) {
     return { sources: [], blocked: true, message: "OpenAlex rate limited this server" };
@@ -132,7 +132,7 @@ async function europePmcQuery(query: string, signal?: AbortSignal) {
   const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&resultType=core&pageSize=3`;
   const res = await fetch(url, {
     headers: { "User-Agent": BOT_UA, Accept: "application/json" },
-    signal: combineSignal(signal, 6000),
+    signal: combineSignal(signal, 5000),
   });
   if (res.status === 429) {
     return { sources: [], blocked: true, message: "Europe PMC rate limited this server" };
@@ -182,7 +182,7 @@ async function crossrefQuery(query: string, signal?: AbortSignal) {
   const url = `https://api.crossref.org/works?query=${encodeURIComponent(query)}&rows=3&select=DOI,title,author,published,abstract,URL`;
   const res = await fetch(url, {
     headers: { "User-Agent": BOT_UA, Accept: "application/json" },
-    signal: combineSignal(signal, 6000),
+    signal: combineSignal(signal, 5000),
   });
   if (res.status === 429) {
     return { sources: [], blocked: true, message: "Crossref rate limited this server" };
@@ -242,7 +242,7 @@ async function wikipediaQuery(query: string, signal?: AbortSignal) {
   });
   const res = await fetch(`https://en.wikipedia.org/w/api.php?${params}`, {
     headers: { "User-Agent": BOT_UA, Accept: "application/json" },
-    signal: combineSignal(signal, 6000),
+    signal: combineSignal(signal, 5000),
   });
   if (res.status === 429) {
     return { sources: [], blocked: true, message: "Wikipedia API rate limited this server" };
@@ -314,10 +314,18 @@ export function createOpenDiscoveryProvider(options?: {
     signal?: AbortSignal
   ): Promise<{ sources: SourceDocument[]; error?: string }> {
     if (entry.disabled || signal?.aborted) return { sources: [] };
-    entry.queries += 1;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const out = await schedule(entry, () => entry.engine.run(query, signal));
+        const out = await schedule(entry, () => {
+          if (entry.disabled || signal?.aborted) {
+            return Promise.resolve({ sources: [] as SourceDocument[], skipped: true as const });
+          }
+          if (attempt === 0) entry.queries += 1;
+          return entry.engine.run(query, signal);
+        });
+        if ("skipped" in out && out.skipped) {
+          return { sources: [] };
+        }
         if (out.blocked) {
           entry.blocked += 1;
           entry.consecutive += 1;
@@ -406,24 +414,35 @@ export async function discoverOpenSourcesForDocument(
   const discovered: SourceDocument[] = [];
   const warnings: string[] = [];
   let queriesExecuted = 0;
+  let cursor = 0;
+  let timedOut = false;
 
-  for (const q of queries) {
-    if (options?.signal?.aborted || Date.now() >= deadline - 800) {
-      if (Date.now() >= deadline - 800 && queriesExecuted < queries.length) {
-        warnings.push(
-          `Open source discovery stopped at time budget after ${queriesExecuted}/${queries.length} segment queries.`
-        );
+  const workerCount = Math.min(3, queries.length);
+  const worker = async () => {
+    while (cursor < queries.length) {
+      if (options?.signal?.aborted) break;
+      if (Date.now() >= deadline - 800) {
+        timedOut = true;
+        break;
       }
-      break;
+      const q = queries[cursor++];
+      queriesExecuted += 1;
+      const res = await provider.search(q, options?.signal);
+      for (const src of res.sources) {
+        const k = (src.doi || src.url || src.title).toLowerCase();
+        if (seenKeys.has(k)) continue;
+        seenKeys.add(k);
+        discovered.push(src);
+      }
     }
-    queriesExecuted += 1;
-    const res = await provider.search(q, options?.signal);
-    for (const src of res.sources) {
-      const k = (src.doi || src.url || src.title).toLowerCase();
-      if (seenKeys.has(k)) continue;
-      seenKeys.add(k);
-      discovered.push(src);
-    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  if (timedOut && queriesExecuted < queries.length) {
+    warnings.push(
+      `Open source discovery stopped at time budget after ${queriesExecuted}/${queries.length} segment queries.`
+    );
   }
 
   const engineStats = provider.stats();

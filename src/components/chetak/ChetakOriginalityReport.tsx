@@ -165,15 +165,17 @@ export default function ChetakOriginalityReport({
       </div>
 
       {/* Transparency Disclaimer & Warnings */}
-      <div className="px-3 sm:px-4 py-1.5 bg-slate-950/60 border-b border-slate-800/80 text-[10px] text-slate-400 flex flex-wrap items-center gap-1.5">
-        <Info className="w-3 h-3 text-sky-400 shrink-0" />
-        <span>{scores.disclaimer}</span>
-        {(exclusions.bibliographyExcludedChars > 0 || exclusions.quotesExcludedChars > 0) && (
-          <span className="text-slate-300">
-            Exclusions: {exclusions.bibliographyExcludedChars.toLocaleString()} bibliography chars,{" "}
-            {exclusions.quotesExcludedChars.toLocaleString()} quoted chars.
-          </span>
-        )}
+      <div className="px-3 sm:px-4 py-1.5 bg-slate-950/60 border-b border-slate-800/80 text-[10px] text-slate-400 flex items-start gap-2">
+        <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+        <div className="min-w-0 flex-1 space-y-0.5 break-words leading-snug">
+          <div>{scores.disclaimer}</div>
+          {(exclusions.bibliographyExcludedChars > 0 || exclusions.quotesExcludedChars > 0) && (
+            <div className="text-slate-300">
+              Exclusions: {exclusions.bibliographyExcludedChars.toLocaleString()} bibliography chars,{" "}
+              {exclusions.quotesExcludedChars.toLocaleString()} quoted chars.
+            </div>
+          )}
+        </div>
       </div>
 
       {report.warnings.length > 0 && (
